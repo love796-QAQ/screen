@@ -22,7 +22,6 @@ network-manager-gnome
 wpasupplicant
 dbus-x11
 polkitd
-ukui-polkit
 zenity
 unclutter-xfixes
 wmctrl

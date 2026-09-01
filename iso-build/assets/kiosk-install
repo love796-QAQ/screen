@@ -135,6 +135,16 @@ echo '完成'
 printf '  [ 90%% ] 清理安装器组件 ... '
 chroot /mnt env DEBIAN_FRONTEND=noninteractive apt-get purge -y parted squashfs-tools rsync live-boot live-config live-config-systemd >/dev/null 2>&1 || true
 chroot /mnt apt-get clean >/dev/null 2>&1 || true
+# 已装系统不承担离线安装软件的职责，删除软件源索引以减少磁盘占用；
+# 日后手工执行 apt update 会自动重新下载，不影响正常使用。
+rm -rf /mnt/var/lib/apt/lists/*
+# 大屏设备只保留有限的故障日志，避免长期运行时日志无限占用磁盘。
+mkdir -p /mnt/etc/systemd/journald.conf.d
+cat > /mnt/etc/systemd/journald.conf.d/10-kiosk-size.conf <<'EOF'
+[Journal]
+SystemMaxUse=32M
+RuntimeMaxUse=16M
+EOF
 # 重建 initramfs：去掉 live-boot 脚本，否则从硬盘正常引导会失败
 chroot /mnt update-initramfs -u >/dev/null 2>&1 || true
 # 生成 SSH 主机密钥（缺失会导致 sshd 无法启动：no hostkeys available）
