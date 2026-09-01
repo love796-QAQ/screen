@@ -1,0 +1,14 @@
+[Unit]
+Description=Screen kiosk offline installer (headless)
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+TTYReset=yes
+StandardInput=tty
+ExecStart=/usr/local/bin/auto-install
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

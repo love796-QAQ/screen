@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+if ! id screen >/dev/null 2>&1; then
+  adduser --disabled-password --gecos 'Public Screen Kiosk' screen
+fi
+install -d -m 0755 /home/screen/.config/openbox /var/lib/screen-kiosk
+cp /etc/skel/.config/openbox/rc.xml /home/screen/.config/openbox/rc.xml
+usermod -aG video,audio,render screen
+chown -R screen:screen /home/screen /var/lib/screen-kiosk
+chmod 0755 /usr/local/bin/screen-kiosk-session \
+  /usr/local/bin/screen-type \
+  /usr/local/bin/kiosk-install /usr/local/bin/auto-install \
+  /usr/local/bin/configure-display-url /usr/local/bin/open-network-settings \
+  /usr/local/bin/close-config-on-browser-focus
+ln -sf /etc/systemd/system/screen-installer-live.service /etc/systemd/system/multi-user.target.wants/screen-installer-live.service
+systemctl set-default multi-user.target
+
+# 大屏不依赖网络已经就绪才启动；否则未连接 Wi-Fi 时会无意义地等待约一分钟。
+# 屏幕、NetworkManager 和 SSH 仍照常启动，网络连通后会自行恢复。
+ln -sf /dev/null /etc/systemd/system/NetworkManager-wait-online.service
+
+# 图形网络设置仅由 kiosk 会话启动；允许该专用账户直接修改 NetworkManager
+# 连接，避免出现无可选管理员账户的 Polkit 授权弹窗。
+mkdir -p /etc/polkit-1/rules.d
+cat > /etc/polkit-1/rules.d/49-screen-network.rules <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (subject.user == "screen" &&
+        action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+
+# 设置 root 密码 + 允许 SSH 登录（维护用）
+echo 'root:zyxkj1688' | chpasswd
+mkdir -p /etc/ssh/sshd_config.d
+echo 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/10-root-login.conf
+
+# 生成中文 locale：zenity/网络设置等处理中文必需。
+# 用 localedef（locale-gen 在此环境不可靠），并生成到 /usr/lib/locale。
+localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 >/dev/null 2>&1 || true
+localedef -i en_US -f UTF-8 en_US.UTF-8 >/dev/null 2>&1 || true
+
+# 防止 Ctrl+Alt+Backspace 误杀 X，并禁用 Ctrl+Alt+Fx 切换到其它 VT。
+# 本机只运行大屏；维护通过 SSH 完成。
+mkdir -p /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/10-kiosk.conf <<'EOF'
+Section "ServerFlags"
+    Option "DontZap" "true"
+    Option "DontVTSwitch" "true"
+EndSection
+EOF

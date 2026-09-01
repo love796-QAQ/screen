@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+export LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8
+# 若 zh_CN 未生成（locales 缺失时），退回 C.UTF-8——zenity 处理中文参数需要可用 UTF-8 locale
+if ! locale -a 2>/dev/null | grep -qi 'zh_CN'; then
+  export LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE=C
+fi
+export XDG_CONFIG_HOME=/home/screen/.config XDG_CACHE_HOME=/home/screen/.cache XDG_DATA_HOME=/home/screen/.local/share
+xset s off
+xset -dpms
+xset s noblank
+openbox &
+unclutter --timeout 1 --hide-on-touch &
+url_file=/var/lib/screen-kiosk/kiosk-url
+default_url=http://bucea.base.bjzyix.com/bucea
+while :; do
+  # 每次重启都重新读取网址，保证 configure-display-url 的修改能生效
+  url=$(cat "$url_file" 2>/dev/null || printf '%s' "$default_url")
+  case "$url" in http://*|https://*) ;; *) url="$default_url";; esac
+  # 不用 --incognito：大屏网页的配置（localStorage/cookie）需要持久保存在本地
+  chromium --kiosk --disable-background-networking --disable-sync --disable-translate --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication --no-pings --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir=/var/lib/screen-kiosk/chromium-profile "$url"
+  sleep 3
+done

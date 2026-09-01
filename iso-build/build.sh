@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+
+root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$root_dir"
+
+rm -rf config auto clean binary cache chroot .build
+# firmware-linux is explicitly included in kiosk.list.chroot. Avoid b43
+# installer packages, which download firmware at build time and are not offline-capable.
+lb config \
+  --architectures amd64 \
+  --distribution trixie \
+  --archive-areas 'main contrib non-free non-free-firmware' \
+  --mirror-bootstrap 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
+  --mirror-chroot 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
+  --mirror-chroot-security 'https://mirrors.tuna.tsinghua.edu.cn/debian-security/' \
+  --mirror-binary 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
+  --mirror-binary-security 'https://mirrors.tuna.tsinghua.edu.cn/debian-security/' \
+  --binary-images iso-hybrid \
+  --bootloader grub-efi \
+  --uefi-secure-boot enable \
+  --apt-recommends false \
+  --firmware-chroot false \
+  --firmware-binary true \
+  --iso-application 'Screen Kiosk Offline Installer' \
+  --iso-publisher 'Screen Kiosk' \
+  --iso-volume 'SCREEN_KIOSK' \
+  --bootappend-live 'boot=live components locales=zh_CN.UTF-8'
+
+mkdir -p config/package-lists config/includes.chroot/usr/local/bin \
+  config/includes.chroot/etc/systemd/system \
+  config/includes.chroot/etc/systemd/system/graphical.target.wants \
+  config/includes.chroot/etc/NetworkManager/system-connections \
+  config/includes.chroot/etc/skel/.config/openbox
+
+cp assets/kiosk.list.chroot config/package-lists/kiosk.list.chroot
+cp assets/screen-kiosk-session config/includes.chroot/usr/local/bin/
+cp assets/screen-type config/includes.chroot/usr/local/bin/
+cp assets/close-config-on-browser-focus config/includes.chroot/usr/local/bin/
+cp assets/kiosk-install config/includes.chroot/usr/local/bin/
+cp assets/auto-install config/includes.chroot/usr/local/bin/
+cp assets/configure-display-url config/includes.chroot/usr/local/bin/
+cp assets/open-network-settings config/includes.chroot/usr/local/bin/
+cp assets/screen-installer-live.service config/includes.chroot/etc/systemd/system/
+cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
+cp assets/openbox-rc.xml config/includes.chroot/etc/skel/.config/openbox/rc.xml
+
+mkdir -p config/hooks/live
+cp assets/0100-kiosk-config.hook.chroot config/hooks/live/
+chmod +x config/hooks/live/0100-kiosk-config.hook.chroot
+
+# 素材可能来自 Windows（CRLF 行尾）：shebang 带 \r 会导致脚本无法执行，统一转为 LF
+sed -i 's/\r$//' config/includes.chroot/usr/local/bin/* \
+  config/includes.chroot/etc/systemd/system/*.service \
+  config/includes.chroot/etc/skel/.config/openbox/rc.xml \
+  config/hooks/live/* config/package-lists/*
+
+lb build

@@ -1,0 +1,26 @@
+#!/bin/sh
+# SSH 交互式文字输入：把每一行 UTF-8 文本粘贴到大屏当前焦点。
+set -eu
+export DISPLAY=:0
+export XAUTHORITY=/home/screen/.Xauthority
+
+echo '大屏输入工具已启动：请先让大屏浏览器的目标输入框获得焦点。'
+echo '直接输入文字后回车即可粘贴；/enter 发送回车，/clear 清空，/quit 退出。'
+while :; do
+  printf '> '
+  if ! IFS= read -r text; then
+    echo
+    exit 0
+  fi
+  case "$text" in
+    /quit|/exit) exit 0 ;;
+    /enter) runuser -u screen -- env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" xdotool key --clearmodifiers Return ;;
+    /clear) runuser -u screen -- env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" xdotool key --clearmodifiers ctrl+a BackSpace ;;
+    *)
+      # Chromium 会先查询剪贴板格式、再读取文本；保留 5 秒后自动退出。
+      printf '%s' "$text" | timeout 5 runuser -u screen -- env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" xclip -selection clipboard -in >/dev/null 2>&1 &
+      sleep 0.5
+      runuser -u screen -- env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" xdotool key --clearmodifiers ctrl+v
+      ;;
+  esac
+done

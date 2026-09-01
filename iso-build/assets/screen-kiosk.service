@@ -1,0 +1,25 @@
+[Unit]
+Description=Public screen kiosk
+After=network-online.target NetworkManager.service systemd-user-sessions.service
+Wants=network-online.target
+Conflicts=getty@tty1.service
+
+[Service]
+User=screen
+Group=screen
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+StandardInput=tty
+Environment=HOME=/home/screen
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=LANG=zh_CN.UTF-8
+Environment=LANGUAGE=zh_CN:zh
+Environment=LC_ALL=zh_CN.UTF-8
+WorkingDirectory=/home/screen
+ExecStart=/usr/bin/startx /usr/local/bin/screen-kiosk-session -- :0 vt1 -keeptty -nolisten tcp
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

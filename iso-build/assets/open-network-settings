@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+export DISPLAY=${DISPLAY:-:0}
+export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
+
+show_status() {
+  ips=$(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4, a, "/"); printf "  %s：%s\\n", $2, a[1]}')
+  [ -n "$ips" ] || ips='  未获取到 IPv4 地址（请检查网线、Wi-Fi 或 DHCP）'
+  zenity --info --title='网络状态' --text="当前 IPv4 地址：\n$ips\n\n请记录此地址用于 SSH 维护。"
+}
+
+connect_wifi() {
+  device=$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="wifi" {print $1; exit}')
+  if [ -z "$device" ] || ! nmcli -t -f DEVICE,STATE device status 2>/dev/null | awk -F: -v d="$device" '$1==d && $2!="unavailable" {ok=1} END {exit !ok}'; then
+    zenity --error --title='Wi-Fi 不可用' --text='未检测到可用的 Wi-Fi 设备。请确认无线网卡和 wpasupplicant 已正常安装。'
+    return
+  fi
+
+  networks=$(nmcli -t -f SSID device wifi list --rescan yes 2>/dev/null | sed '/^$/d' | sort -u)
+  if [ -z "$networks" ]; then
+    zenity --error --title='未发现 Wi-Fi' --text='没有扫描到 Wi-Fi。请靠近无线路由器后重试；隐藏网络需在高级设置中手动添加。'
+    return
+  fi
+  set --
+  while IFS= read -r network; do
+    [ -n "$network" ] && set -- "$@" "$network"
+  done <<EOF
+$networks
+EOF
+  ssid=$(zenity --list --title='选择 Wi-Fi' --text='请选择要连接的 Wi-Fi：' --column='Wi-Fi 名称' --width=600 --height=480 "$@") || return
+  password=$(zenity --entry --hide-text --title='Wi-Fi 密码' --text="请输入“$ssid”的密码（开放网络留空）：" --width=520) || return
+
+  if [ -n "$password" ]; then
+    result=$(nmcli device wifi connect "$ssid" ifname "$device" password "$password" 2>&1) || {
+      zenity --error --title='连接失败' --text="无法连接到“$ssid”。请确认密码后重试。\n\n$result"
+      return
+    }
+  else
+    result=$(nmcli device wifi connect "$ssid" ifname "$device" 2>&1) || {
+      zenity --error --title='连接失败' --text="无法连接到“$ssid”。如果这是加密 Wi-Fi，请重新输入密码。\n\n$result"
+      return
+    }
+  fi
+  zenity --info --title='Wi-Fi 已连接' --text="已连接到“$ssid”。"
+}
+
+while :; do
+  action=$(zenity --list --title='网络设置' --text='请选择操作：' --column='操作' \
+    '连接 Wi-Fi（扫描并选择）' \
+    '配置有线 / 固定 IP / DNS' \
+    '查看当前 IP 地址' \
+    --width=540 --height=330) || exit 0
+  case "$action" in
+    '连接 Wi-Fi（扫描并选择）') connect_wifi ;;
+    '配置有线 / 固定 IP / DNS')
+      nm-connection-editor &
+      editor_pid=$!
+      /usr/local/bin/close-config-on-browser-focus "$editor_pid" 'Nm-connection-editor'
+      wait "$editor_pid" || true
+      exit 0
+      ;;
+    '查看当前 IP 地址') show_status ;;
+  esac
+done

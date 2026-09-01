@@ -1,0 +1,28 @@
+#!/bin/sh
+# While a configuration window is open, close it when the user clicks back to
+# Chromium.  The helper exits with the configuration program, so it has no
+# background cost during ordinary kiosk operation.
+set -eu
+pid=${1:?missing pid}
+popup_class=${2:?missing popup class}
+export DISPLAY=${DISPLAY:-:0}
+export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
+started=$(date +%s)
+
+while kill -0 "$pid" 2>/dev/null; do
+  active=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
+  class=$(xprop -id "$active" WM_CLASS 2>/dev/null || true)
+  # Allow the requested window up to 3 seconds to map.  Afterwards, Chromium
+  # being active is sufficient: some GTK windows can map without ever becoming
+  # _NET_ACTIVE_WINDOW, which previously left their process behind.
+  now=$(date +%s)
+  case "$class" in
+    *Chromium*)
+      if [ $((now - started)) -ge 3 ]; then
+        kill "$pid" 2>/dev/null || true
+        break
+      fi
+      ;;
+  esac
+  sleep 0.2
+done

@@ -1,0 +1,160 @@
+#!/bin/sh
+# 大屏离线安装器（无人值守，控制台友好输出）
+set -eu
+export LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh LC_ALL=zh_CN.UTF-8
+if ! locale -a 2>/dev/null | grep -qi 'zh_CN'; then
+  export LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE=C
+fi
+
+if [ "${1:-}" = --check-installed ]; then
+  # 检测目标硬盘是否已安装本系统（防自动重装循环）：退出码 0 = 已安装（静默）
+  boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
+  boot_parent=$(lsblk -no PKNAME "$boot_source" 2>/dev/null || true)
+  disk=$(lsblk -dn -o NAME,TYPE,RM | awk -v boot="$boot_parent" '$2=="disk" && $3==0 && $1!=boot {print "/dev/" $1; exit}')
+  [ -n "$disk" ] || exit 1
+  case "$disk" in *nvme*|*mmcblk*) root="${disk}p2";; *) root="${disk}2";; esac
+  if mount -o ro "$root" /mnt 2>/dev/null; then
+    installed=0
+    if [ -f /mnt/var/lib/screen-kiosk/kiosk-url ]; then installed=1; fi
+    umount /mnt 2>/dev/null || true
+    [ "$installed" = 1 ] && exit 0
+  fi
+  exit 1
+fi
+
+# ---- 前置检查 ----
+url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
+case "$url" in
+  http://*|https://*) ;;
+  *) echo ''; echo '错误：安装介质中缺少有效的大屏网址（screen-kiosk-url.txt）。'; sleep 3600; exit 1;;
+esac
+
+boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
+boot_parent=$(lsblk -no PKNAME "$boot_source" 2>/dev/null || true)
+disk=$(lsblk -dn -o NAME,TYPE,RM | awk -v boot="$boot_parent" '$2=="disk" && $3==0 && $1!=boot {print "/dev/" $1; exit}')
+[ -n "$disk" ] || { echo ''; echo '错误：未发现可安装的内置硬盘。请检查硬盘连接后重新启动安装。'; sleep 3600; exit 1; }
+
+# ---- 失败处理：显示清晰错误并停留，不重启不循环 ----
+fail() {
+  echo ''
+  echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
+  echo "  安装失败：$1"
+  echo '  系统将保持不动，请记录上方信息后联系维护人员处理。'
+  echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
+  echo ''
+  sleep 3600
+  exit 1
+}
+
+# ---- 标题 ----
+echo ''
+echo '========================================================'
+echo '                   大屏离线安装器'
+echo '========================================================'
+echo "  目标磁盘: $disk"
+echo "  大屏网址: $url"
+echo '  本安装会清空上述磁盘的全部数据。'
+echo '========================================================'
+echo ''
+
+# ---- 步骤执行 ----
+# step <描述> <命令...>：输出 "  [ 百分比 ] 描述 ... 完成/失败"
+step() {
+  pct=$1; desc=$2; shift 2
+  printf '  [ %s ] %-30s ... ' "$pct" "$desc"
+  if "$@" >/dev/null 2>&1; then
+    echo '完成'
+  else
+    echo '失败'
+    return 1
+  fi
+}
+
+# 1. 清空并分区（多条命令合并执行）
+printf '  [  5%% ] 清空磁盘并创建 UEFI 分区 ... '
+if ! { wipefs -af "$disk" &&
+        parted -s "$disk" mklabel gpt &&
+        parted -s "$disk" mkpart ESP fat32 1MiB 513MiB &&
+        parted -s "$disk" set 1 esp on &&
+        parted -s "$disk" mkpart primary ext4 513MiB 100%; } >/dev/null 2>&1; then
+  echo '失败'; fail '无法初始化磁盘分区（磁盘可能正在使用或已损坏）'
+fi
+echo '完成'
+partprobe "$disk" || true
+sleep 2
+case "$disk" in *nvme*|*mmcblk*) efi="${disk}p1"; root="${disk}p2";; *) efi="${disk}1"; root="${disk}2";; esac
+
+# 2. 格式化
+step ' 15%' '格式化 ESP 与根分区' sh -c "mkfs.vfat -F32 '$efi' && mkfs.ext4 -F '$root'" || fail '无法格式化分区'
+
+# 3. 复制系统
+printf '  [ 30%% ] 复制系统文件（可能需要几分钟） ... '
+if ! { mount "$root" /mnt &&
+        mkdir -p /mnt/boot/efi &&
+        mount "$efi" /mnt/boot/efi &&
+        unsquashfs -f -d /mnt /run/live/medium/live/filesystem.squashfs; } >/dev/null 2>&1; then
+  echo '失败'; fail '复制系统文件失败（介质或磁盘可能异常）'
+fi
+echo '完成'
+
+# 4. 写入配置
+printf '  [ 55%% ] 写入系统配置 ... '
+if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
+        chown screen:screen /mnt/var/lib/screen-kiosk/kiosk-url &&
+        rm -f /mnt/etc/systemd/system/graphical.target.wants/screen-installer-live.service &&
+        ln -sf /etc/systemd/system/screen-kiosk.service /mnt/etc/systemd/system/multi-user.target.wants/screen-kiosk.service &&
+        mkdir -p /mnt/etc/NetworkManager/system-connections; } >/dev/null 2>&1; then
+  echo '失败'; fail '写入系统配置失败'
+fi
+cp -a /etc/NetworkManager/system-connections/. /mnt/etc/NetworkManager/system-connections/ 2>/dev/null || true
+root_uuid=$(blkid -s UUID -o value "$root")
+efi_uuid=$(blkid -s UUID -o value "$efi")
+printf 'UUID=%s / ext4 defaults,noatime 0 1\nUUID=%s /boot/efi vfat umask=0077 0 1\n' "$root_uuid" "$efi_uuid" > /mnt/etc/fstab
+for d in /dev /dev/pts /proc /sys /run; do mount --bind "$d" "/mnt$d"; done
+echo '完成'
+
+# 5. 安装引导（Secure Boot + 可移除回退路径 EFI/BOOT/BOOTX64.EFI。
+#    虚拟化环境（PVE/OVMF）NVRAM 引导项常失效，回退路径最可靠）
+printf '  [ 75%% ] 安装引导程序 ... '
+if ! { mkdir -p /mnt/etc/default/grub.d &&
+        cat > /mnt/etc/default/grub.d/99-screen-kiosk.cfg <<'EOF'
+# Kiosk: 直接启动默认系统，不显示 GRUB 倒计时菜单。
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_TIMEOUT=0
+GRUB_RECORDFAIL_TIMEOUT=0
+# 启动阶段保持黑屏：图形大屏接管前不显示内核和 systemd 状态信息。
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
+EOF
+        chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck --uefi-secure-boot &&
+        chroot /mnt update-grub; } >/dev/null 2>&1; then
+  echo '失败'; fail '引导程序安装失败'
+fi
+echo '完成'
+
+# 6. 清理安装组件
+printf '  [ 90%% ] 清理安装器组件 ... '
+chroot /mnt env DEBIAN_FRONTEND=noninteractive apt-get purge -y parted squashfs-tools rsync live-boot live-config live-config-systemd >/dev/null 2>&1 || true
+chroot /mnt apt-get clean >/dev/null 2>&1 || true
+# 重建 initramfs：去掉 live-boot 脚本，否则从硬盘正常引导会失败
+chroot /mnt update-initramfs -u >/dev/null 2>&1 || true
+# 生成 SSH 主机密钥（缺失会导致 sshd 无法启动：no hostkeys available）
+chroot /mnt ssh-keygen -A >/dev/null 2>&1 || true
+rm -f /mnt/usr/local/bin/kiosk-install /mnt/usr/local/bin/auto-install /mnt/usr/local/bin/screen-installer-session
+rm -f /mnt/etc/systemd/system/screen-installer-live.service
+# live-build writes this marker into the live root; leaving it makes every SSH
+# shell display "(live)" even after the system has been installed to disk.
+rm -f /mnt/etc/debian_chroot
+echo '完成'
+
+for d in /run /sys /proc /dev/pts /dev; do umount -l "/mnt$d" 2>/dev/null || true; done
+umount /mnt/boot/efi 2>/dev/null || true
+umount /mnt 2>/dev/null || true
+
+echo ''
+echo '========================================================'
+echo '                   安装完成！'
+echo '  请拔出安装介质，15 秒后自动重启。'
+echo '========================================================'
+echo ''
+sleep 15
+reboot

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <theme>
+    <name>Clearlooks</name>
+    <!-- 标题栏只保留关闭按钮（去掉最小化/最大化）：
+         N=图标菜单 L=标题 I=最小化 M=最大化 C=关闭 -->
+    <titleLayout>LC</titleLayout>
+  </theme>
+  <keyboard>
+    <keybind key="C-A-n"><action name="Execute"><command>/usr/local/bin/open-network-settings</command></action></keybind>
+    <keybind key="C-A-u"><action name="Execute"><command>/usr/local/bin/configure-display-url</command></action></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+    <context name="Close">
+      <mousebind button="Left" action="Click"><action name="Close"/></mousebind>
+    </context>
+  </mouse>
+  <placement>
+    <policy>Smart</policy>
+    <center>yes</center>
+    <monitor>Any</monitor>
+  </placement>
+  <menu/>
+  <applications>
+    <!-- 配置窗口可由标题栏关闭；点回浏览器时对应脚本会退出并清理后台进程。 -->
+    <application name="zenity">
+      <focus>yes</focus>
+      <position force="yes"><x>center</x><y>center</y></position>
+    </application>
+    <application name="nm-connection-editor">
+      <focus>yes</focus>
+      <position force="yes"><x>center</x><y>center</y></position>
+    </application>
+  </applications>
+</openbox_config>
