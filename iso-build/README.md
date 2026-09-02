@@ -34,3 +34,21 @@ ISO 的 UEFI 引导使用 shim + Debian 签名 grub，开启 Secure Boot 的机�
 ## 硬盘规则
 
 安装器只寻找 `RM=0` 的内置磁盘，排除 USB 安装介质。若检测到多块内置磁盘，会在图形界面中要求选择。安装会删除该磁盘的全部分区与数据。
+
+## 可复刻构建与发布检查
+
+构建机必须是联网 Debian 13 x86_64，建议工作盘至少有 30 GB 可用空间。安装依赖：
+
+```sh
+sudo apt-get update
+sudo apt-get install -y live-build xorriso debootstrap isolinux syslinux-common shim-signed grub-efi-amd64-signed dosfstools mtools squashfs-tools python3 p7zip-full
+```
+
+严格按顺序执行：
+
+```sh
+sudo ./build.sh
+sudo ./manual-package.sh
+```
+
+`live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付；最终交付是 `screen-kiosk-offline-installer-amd64.iso` 及 `.sha256`。ISO 内必须存在 `boot/grub/grub.cfg`、`EFI/BOOT/grub.cfg`、`live/vmlinuz`、`live/initrd.img`、`live/filesystem.squashfs` 和根目录 `screen-kiosk-url.txt`。ISO 与 PXE 必须由同一版本最终 ISO 生成。
