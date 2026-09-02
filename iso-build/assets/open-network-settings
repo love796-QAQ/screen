@@ -48,7 +48,6 @@ while :; do
   action=$(zenity --list --title='网络设置' --text='请选择操作：' --column='操作' \
     '连接 Wi-Fi（扫描并选择）' \
     '配置有线 / 固定 IP / DNS' \
-    '查看当前 IP 地址' \
     --width=540 --height=330) || exit 0
   case "$action" in
     '连接 Wi-Fi（扫描并选择）') connect_wifi ;;
@@ -59,6 +58,5 @@ while :; do
       wait "$editor_pid" || true
       exit 0
       ;;
-    '查看当前 IP 地址') show_status ;;
   esac
 done

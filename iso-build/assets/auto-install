@@ -7,7 +7,7 @@ if ! locale -a 2>/dev/null | grep -qi 'zh_CN'; then
 fi
 
 echo '=================================================='
-echo '  大屏离线安装器（无人值守）'
+echo '  SCREEN KIOSK INSTALLER (AUTOMATIC)'
 echo '=================================================='
 
 # 防重装循环：硬盘上已安装本系统时绝不自动重装。
@@ -17,26 +17,26 @@ case "$(cat /proc/cmdline)" in *kiosk.force=1*) force_install=1;; esac
 if [ "$force_install" = 0 ] && /usr/local/bin/kiosk-install --check-installed; then
   echo ''
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
-  echo '检测到硬盘上已安装大屏系统，为避免重复重装，'
-  echo '本次跳过自动安装，即将关机。'
-  echo '如需重新安装：GRUB 菜单选择“强制重装”。'
+  echo 'Installed kiosk detected; installation skipped.'
+  echo 'The machine will reboot in 15 seconds.'
+  echo 'Use kiosk.force=1 only for an intentional reinstall.'
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo ''
   sleep 15
-  poweroff
+  reboot
 fi
 
 # 等待存储设备稳定
 sleep 8
 
 echo ''
-echo '将自动清空第一块内置硬盘并安装大屏系统。'
-echo '10 秒后开始，全程无需操作。'
+echo 'The first internal disk will be erased and installed.'
+echo 'Installation starts in 10 seconds. No input is required.'
 echo ''
 sleep 10
 
 if /usr/local/bin/kiosk-install; then
-  echo '安装程序已结束。'
+  echo 'Installer finished.'
 fi
 # kiosk-install 成功时内部会 reboot；失败时停在此处便于查看错误
 sleep 3600

@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+iso=${1:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
+url=${2:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
+out=${3:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
+case "$url" in http://*|https://*) ;; *) echo 'SCREEN_URL 必须是 http(s) URL' >&2; exit 2;; esac
+command -v 7z >/dev/null 2>&1 || { echo '需要 p7zip-full（用于读取 ISO）' >&2; exit 1; }
+rm -rf "$out"
+mkdir -p "$out"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+7z x -y -o"$tmp" "$iso" >/dev/null
+cp "$tmp/live/vmlinuz" "$out/"
+cp "$tmp/live/initrd.img" "$out/initrd"
+cp "$tmp/live/filesystem.squashfs" "$out/"
+# 将当前源码中的 PXE 网址兼容安装器注入 v3 文件系统，普通 v3 ISO 不受影响。
+unsquashfs -d "$tmp/rootfs" "$tmp/live/filesystem.squashfs" >/dev/null
+cp "$(dirname "$0")/../iso-build/assets/kiosk-install" "$tmp/rootfs/usr/local/bin/kiosk-install"
+cp "$(dirname "$0")/../iso-build/assets/auto-install" "$tmp/rootfs/usr/local/bin/auto-install"
+cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"
+cp "$(dirname "$0")/../iso-build/assets/screen-settings" "$tmp/rootfs/usr/local/bin/screen-settings"
+cp "$(dirname "$0")/../iso-build/assets/screen-kiosk.service" "$tmp/rootfs/etc/systemd/system/screen-kiosk.service"
+cp "$(dirname "$0")/../iso-build/assets/screen-installer-live.service" "$tmp/rootfs/etc/systemd/system/screen-installer-live.service"
+cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"
+cp "$(dirname "$0")/../iso-build/assets/openbox-rc.xml" "$tmp/rootfs/etc/skel/.config/openbox/rc.xml"
+cp "$(dirname "$0")/../iso-build/assets/close-config-on-browser-focus" "$tmp/rootfs/usr/local/bin/close-config-on-browser-focus"
+cp "$(dirname "$0")/../iso-build/assets/open-network-settings" "$tmp/rootfs/usr/local/bin/open-network-settings"
+cp "$(dirname "$0")/../iso-build/assets/configure-display-url" "$tmp/rootfs/usr/local/bin/configure-display-url"
+cp "$(dirname "$0")/../iso-build/assets/screen-type" "$tmp/rootfs/usr/local/bin/screen-type"
+chmod 755 "$tmp/rootfs/usr/local/bin/close-config-on-browser-focus" "$tmp/rootfs/usr/local/bin/open-network-settings" "$tmp/rootfs/usr/local/bin/configure-display-url" "$tmp/rootfs/usr/local/bin/screen-type"
+chmod 755 "$tmp/rootfs/usr/local/bin/screen-settings"
+mkdir -p "$tmp/rootfs/etc/skel/.config/gtk-3.0"
+cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/etc/skel/.config/gtk-3.0/gtk.css"
+cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/home/screen/.config/gtk-3.0/gtk.css" 2>/dev/null || true
+sed -i '/^url=$(cat \/run\/live\/medium\/screen-kiosk-url.txt/a if [ -z "$url" ]; then url=$(tr " " "\\n" < /proc/cmdline | sed -n "s/^kiosk\\.url=//p" | head -n 1); fi' "$tmp/rootfs/usr/local/bin/kiosk-install"
+chmod 755 "$tmp/rootfs/usr/local/bin/kiosk-install"
+rm -f "$out/filesystem.squashfs"
+mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend >/dev/null
+printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
+sha256sum "$out/filesystem.squashfs" "$out/vmlinuz" "$out/initrd" > "$out/SHA256SUMS"
+cat > "$out/boot.ipxe" <<EOF
+#!ipxe
+dhcp
+set base http://\${next-server}
+kernel \${base}/vmlinuz boot=live components fetch=\${base}/filesystem.squashfs kiosk.url=$url
+initrd \${base}/initrd
+boot
+EOF
+echo "PXE 文件已生成：$out"

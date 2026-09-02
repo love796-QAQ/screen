@@ -1,11 +1,11 @@
-# 极简 Linux 大屏终端（x86 / Debian 12）
+# 极简 Linux 大屏终端（x86 / Debian 13）
 
 本套件把一台普通 x86 小主机部署为单用途大屏：启动后自动进入 Chromium 全屏展示指定网址；浏览器退出或崩溃会自动恢复。桌面不显示菜单、面板或屏保。
 
 ## 适用范围
 
 - 设备：x86_64 小主机、迷你 PC 或旧电脑；建议 2 核 CPU、4 GB RAM、32 GB SSD。
-- 系统：Debian 12（Bookworm）**最小安装**，安装时勾选 SSH server 和 standard system utilities，不选桌面环境。
+- 系统：Debian 13（Trixie）**最小安装**，安装时勾选 SSH server 和 standard system utilities，不选桌面环境。
 - 网络：优先有线 DHCP；Wi-Fi 可由管理员在终端执行 `nmtui` 配置。
 
 ## 部署前修改

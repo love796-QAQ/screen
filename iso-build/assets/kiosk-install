@@ -22,24 +22,29 @@ if [ "${1:-}" = --check-installed ]; then
   exit 1
 fi
 
+# Keep the installer console focused on its own progress display.  Kernel and
+# udev messages are still written to the journal and remain available when a
+# failure needs diagnosis, but they should not interleave with progress lines.
+dmesg -n 1 2>/dev/null || true
+
 # ---- 前置检查 ----
 url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
 case "$url" in
   http://*|https://*) ;;
-  *) echo ''; echo '错误：安装介质中缺少有效的大屏网址（screen-kiosk-url.txt）。'; sleep 3600; exit 1;;
+  *) echo ''; echo 'ERROR: missing valid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1;;
 esac
 
 boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
 boot_parent=$(lsblk -no PKNAME "$boot_source" 2>/dev/null || true)
 disk=$(lsblk -dn -o NAME,TYPE,RM | awk -v boot="$boot_parent" '$2=="disk" && $3==0 && $1!=boot {print "/dev/" $1; exit}')
-[ -n "$disk" ] || { echo ''; echo '错误：未发现可安装的内置硬盘。请检查硬盘连接后重新启动安装。'; sleep 3600; exit 1; }
+[ -n "$disk" ] || { echo ''; echo 'ERROR: no internal disk found.'; sleep 3600; exit 1; }
 
 # ---- 失败处理：显示清晰错误并停留，不重启不循环 ----
 fail() {
   echo ''
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
-  echo "  安装失败：$1"
-  echo '  系统将保持不动，请记录上方信息后联系维护人员处理。'
+  echo "  INSTALL FAILED: $1"
+  echo '  The system is unchanged. Record the message and contact support.'
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo ''
   sleep 3600
@@ -49,11 +54,12 @@ fail() {
 # ---- 标题 ----
 echo ''
 echo '========================================================'
-echo '                   大屏离线安装器'
+echo '                   SCREEN KIOSK INSTALLER'
 echo '========================================================'
-echo "  目标磁盘: $disk"
-echo "  大屏网址: $url"
-echo '  本安装会清空上述磁盘的全部数据。'
+echo "  Target disk: $disk"
+echo "  Screen URL: $url"
+echo "  Internal disks: $(lsblk -dn -o NAME,TYPE,RM | awk '$2=="disk" && $3==0' | wc -l) (selected: $disk)"
+echo '  WARNING: all data on the target disk will be erased.'
 echo '========================================================'
 echo ''
 
@@ -63,59 +69,73 @@ step() {
   pct=$1; desc=$2; shift 2
   printf '  [ %s ] %-30s ... ' "$pct" "$desc"
   if "$@" >/dev/null 2>&1; then
-    echo '完成'
+    echo 'DONE'
   else
-    echo '失败'
+    echo 'FAILED'
     return 1
   fi
 }
 
 # 1. 清空并分区（多条命令合并执行）
-printf '  [  5%% ] 清空磁盘并创建 UEFI 分区 ... '
+printf '  [  5%% ] Wipe disk and create UEFI partitions ... '
 if ! { wipefs -af "$disk" &&
         parted -s "$disk" mklabel gpt &&
         parted -s "$disk" mkpart ESP fat32 1MiB 513MiB &&
         parted -s "$disk" set 1 esp on &&
         parted -s "$disk" mkpart primary ext4 513MiB 100%; } >/dev/null 2>&1; then
-  echo '失败'; fail '无法初始化磁盘分区（磁盘可能正在使用或已损坏）'
+  echo 'FAILED'; fail 'cannot initialize disk partitions'
 fi
-echo '完成'
+echo 'DONE'
 partprobe "$disk" || true
 sleep 2
 case "$disk" in *nvme*|*mmcblk*) efi="${disk}p1"; root="${disk}p2";; *) efi="${disk}1"; root="${disk}2";; esac
 
 # 2. 格式化
-step ' 15%' '格式化 ESP 与根分区' sh -c "mkfs.vfat -F32 '$efi' && mkfs.ext4 -F '$root'" || fail '无法格式化分区'
+step ' 15%' 'Format ESP and root partitions' sh -c "mkfs.vfat -F32 '$efi' && mkfs.ext4 -F '$root'" || fail 'cannot format partitions'
 
 # 3. 复制系统
-printf '  [ 30%% ] 复制系统文件（可能需要几分钟） ... '
+printf '  [ 30%% ] Copy system files (may take minutes) ... '
 if ! { mount "$root" /mnt &&
         mkdir -p /mnt/boot/efi &&
         mount "$efi" /mnt/boot/efi &&
         unsquashfs -f -d /mnt /run/live/medium/live/filesystem.squashfs; } >/dev/null 2>&1; then
-  echo '失败'; fail '复制系统文件失败（介质或磁盘可能异常）'
+  echo 'FAILED'; fail 'cannot copy system files'
 fi
-echo '完成'
+echo 'DONE'
+
+# Ensure an existing live user's configuration cannot preserve obsolete
+# shortcuts when installing over a previous kiosk system.
+if [ -f /mnt/etc/skel/.config/openbox/rc.xml ]; then
+  mkdir -p /mnt/home/screen/.config/openbox
+  cp /mnt/etc/skel/.config/openbox/rc.xml /mnt/home/screen/.config/openbox/rc.xml
+fi
+chown screen:screen /mnt/home/screen/.config/openbox/rc.xml 2>/dev/null || true
+if [ -f /mnt/etc/skel/.config/gtk-3.0/gtk.css ]; then
+  mkdir -p /mnt/home/screen/.config/gtk-3.0
+  cp /mnt/etc/skel/.config/gtk-3.0/gtk.css /mnt/home/screen/.config/gtk-3.0/gtk.css
+  chown screen:screen /mnt/home/screen/.config/gtk-3.0/gtk.css 2>/dev/null || true
+fi
 
 # 4. 写入配置
-printf '  [ 55%% ] 写入系统配置 ... '
+printf '  [ 55%% ] Write system configuration ... '
 if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
+        printf 'v4\ncommit=v4\ninstall-mode=offline-or-pxe\n' > /mnt/var/lib/screen-kiosk/version &&
         chown screen:screen /mnt/var/lib/screen-kiosk/kiosk-url &&
         rm -f /mnt/etc/systemd/system/graphical.target.wants/screen-installer-live.service &&
         ln -sf /etc/systemd/system/screen-kiosk.service /mnt/etc/systemd/system/multi-user.target.wants/screen-kiosk.service &&
         mkdir -p /mnt/etc/NetworkManager/system-connections; } >/dev/null 2>&1; then
-  echo '失败'; fail '写入系统配置失败'
+  echo 'FAILED'; fail 'cannot write system configuration'
 fi
 cp -a /etc/NetworkManager/system-connections/. /mnt/etc/NetworkManager/system-connections/ 2>/dev/null || true
 root_uuid=$(blkid -s UUID -o value "$root")
 efi_uuid=$(blkid -s UUID -o value "$efi")
 printf 'UUID=%s / ext4 defaults,noatime 0 1\nUUID=%s /boot/efi vfat umask=0077 0 1\n' "$root_uuid" "$efi_uuid" > /mnt/etc/fstab
 for d in /dev /dev/pts /proc /sys /run; do mount --bind "$d" "/mnt$d"; done
-echo '完成'
+echo 'DONE'
 
 # 5. 安装引导（Secure Boot + 可移除回退路径 EFI/BOOT/BOOTX64.EFI。
 #    虚拟化环境（PVE/OVMF）NVRAM 引导项常失效，回退路径最可靠）
-printf '  [ 75%% ] 安装引导程序 ... '
+printf '  [ 75%% ] Install UEFI bootloader ... '
 if ! { mkdir -p /mnt/etc/default/grub.d &&
         cat > /mnt/etc/default/grub.d/99-screen-kiosk.cfg <<'EOF'
 # Kiosk: 直接启动默认系统，不显示 GRUB 倒计时菜单。
@@ -123,16 +143,16 @@ GRUB_TIMEOUT_STYLE=hidden
 GRUB_TIMEOUT=0
 GRUB_RECORDFAIL_TIMEOUT=0
 # 启动阶段保持黑屏：图形大屏接管前不显示内核和 systemd 状态信息。
-GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 rd.udev.log_level=3 vt.global_cursor_default=0"
 EOF
         chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck --uefi-secure-boot &&
         chroot /mnt update-grub; } >/dev/null 2>&1; then
-  echo '失败'; fail '引导程序安装失败'
+  echo 'FAILED'; fail 'bootloader installation failed'
 fi
-echo '完成'
+echo 'DONE'
 
 # 6. 清理安装组件
-printf '  [ 90%% ] 清理安装器组件 ... '
+printf '  [ 90%% ] Clean installer components ... '
 chroot /mnt env DEBIAN_FRONTEND=noninteractive apt-get purge -y parted squashfs-tools rsync live-boot live-config live-config-systemd >/dev/null 2>&1 || true
 chroot /mnt apt-get clean >/dev/null 2>&1 || true
 # 已装系统不承担离线安装软件的职责，删除软件源索引以减少磁盘占用；
@@ -154,7 +174,7 @@ rm -f /mnt/etc/systemd/system/screen-installer-live.service
 # live-build writes this marker into the live root; leaving it makes every SSH
 # shell display "(live)" even after the system has been installed to disk.
 rm -f /mnt/etc/debian_chroot
-echo '完成'
+echo 'DONE'
 
 for d in /run /sys /proc /dev/pts /dev; do umount -l "/mnt$d" 2>/dev/null || true; done
 umount /mnt/boot/efi 2>/dev/null || true
@@ -162,8 +182,8 @@ umount /mnt 2>/dev/null || true
 
 echo ''
 echo '========================================================'
-echo '                   安装完成！'
-echo '  请拔出安装介质，15 秒后自动重启。'
+echo '                   INSTALLATION COMPLETE'
+echo '  Remove the boot media. The system will reboot in 15 seconds.'
 echo '========================================================'
 echo ''
 sleep 15

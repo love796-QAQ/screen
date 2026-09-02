@@ -7,8 +7,7 @@
     <titleLayout>LC</titleLayout>
   </theme>
   <keyboard>
-    <keybind key="C-A-n"><action name="Execute"><command>/usr/local/bin/open-network-settings</command></action></keybind>
-    <keybind key="C-A-u"><action name="Execute"><command>/usr/local/bin/configure-display-url</command></action></keybind>
+    <keybind key="C-A-s"><action name="Execute"><command>/usr/local/bin/screen-settings</command></action></keybind>
     <keybind key="A-F4"><action name="Close"/></keybind>
   </keyboard>
   <mouse>

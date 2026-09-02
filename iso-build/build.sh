@@ -25,13 +25,14 @@ lb config \
   --iso-application 'Screen Kiosk Offline Installer' \
   --iso-publisher 'Screen Kiosk' \
   --iso-volume 'SCREEN_KIOSK' \
-  --bootappend-live 'boot=live components locales=zh_CN.UTF-8'
+  --bootappend-live 'boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 locales=zh_CN.UTF-8'
 
 mkdir -p config/package-lists config/includes.chroot/usr/local/bin \
   config/includes.chroot/etc/systemd/system \
   config/includes.chroot/etc/systemd/system/graphical.target.wants \
   config/includes.chroot/etc/NetworkManager/system-connections \
-  config/includes.chroot/etc/skel/.config/openbox
+  config/includes.chroot/etc/skel/.config/openbox \
+  config/includes.chroot/etc/skel/.config/gtk-3.0
 
 cp assets/kiosk.list.chroot config/package-lists/kiosk.list.chroot
 cp assets/screen-kiosk-session config/includes.chroot/usr/local/bin/
@@ -41,9 +42,11 @@ cp assets/kiosk-install config/includes.chroot/usr/local/bin/
 cp assets/auto-install config/includes.chroot/usr/local/bin/
 cp assets/configure-display-url config/includes.chroot/usr/local/bin/
 cp assets/open-network-settings config/includes.chroot/usr/local/bin/
+cp assets/screen-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-installer-live.service config/includes.chroot/etc/systemd/system/
 cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
 cp assets/openbox-rc.xml config/includes.chroot/etc/skel/.config/openbox/rc.xml
+cp assets/gtk.css config/includes.chroot/etc/skel/.config/gtk-3.0/gtk.css
 
 mkdir -p config/hooks/live
 cp assets/0100-kiosk-config.hook.chroot config/hooks/live/

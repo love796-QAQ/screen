@@ -18,6 +18,6 @@ while :; do
   url=$(cat "$url_file" 2>/dev/null || printf '%s' "$default_url")
   case "$url" in http://*|https://*) ;; *) url="$default_url";; esac
   # 不用 --incognito：大屏网页的配置（localStorage/cookie）需要持久保存在本地
-  chromium --kiosk --disable-background-networking --disable-sync --disable-translate --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication --no-pings --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir=/var/lib/screen-kiosk/chromium-profile "$url"
+  chromium --kiosk --disk-cache-size=268435456 --media-cache-size=67108864 --disable-background-networking --disable-sync --disable-translate --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication --no-pings --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir=/var/lib/screen-kiosk/chromium-profile "$url"
   sleep 3
 done

@@ -10,7 +10,7 @@ ISO 启动后进入安装器：
 4. 系统直接从 ISO 内置的 squashfs 解压到硬盘，并安装 UEFI 引导（Secure Boot 兼容）；
 5. 安装完成后提示拔出 U 盘，15 秒后自动重启。
 
-**防重装循环**：若检测到硬盘上已安装本系统（标记文件 `/var/lib/screen-kiosk/kiosk-url`），安装器不会自动重装，只显示手动菜单，需明确点"开始安装"才会重装。
+**防重装循环**：若检测到硬盘上已安装本系统（标记文件 `/var/lib/screen-kiosk/kiosk-url`），安装器不会自动重装，提示 15 秒后自动重启；需要使用 `kiosk.force=1` 明确强制重装。
 
 安装时会在目标系统内清理安装器残留（卸载 `parted`、`squashfs-tools`、`rsync`、`live-boot`、`live-config`，删除安装器脚本与服务），已装系统只保留大屏、网络管理与硬件兼容所需组件。硬盘引导使用 shim + Debian 签名 grub（`grub-install --uefi-secure-boot`），Secure Boot 开启时可直接启动。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Debian 12 x86_64 public-screen kiosk installer. Run as root with: sudo bash install-screen.sh
+# Debian 13 x86_64 public-screen kiosk installer. Run as root with: sudo bash install-screen.sh
 set -Eeuo pipefail
 
 SCREEN_URL='https://example.com/public-screen'
@@ -11,12 +11,12 @@ if [[ ${EUID} -ne 0 ]]; then
   exit 1
 fi
 if [[ ! -r /etc/os-release ]]; then
-  echo '未识别的系统。此脚本仅面向 Debian 12。' >&2
+  echo '未识别的系统。此脚本仅面向 Debian 13。' >&2
   exit 1
 fi
 . /etc/os-release
-if [[ ${ID:-} != debian || ${VERSION_CODENAME:-} != bookworm ]]; then
-  echo "当前系统为 ${PRETTY_NAME:-未知}；请在 Debian 12 (bookworm) 上运行。" >&2
+if [[ ${ID:-} != debian || ${VERSION_CODENAME:-} != trixie ]]; then
+  echo "当前系统为 ${PRETTY_NAME:-未知}；请在 Debian 13 (trixie) 上运行。" >&2
   exit 1
 fi
 if ! id "$ADMIN_USER" &>/dev/null; then
@@ -37,8 +37,14 @@ fi
 usermod -aG video,audio,render "$SCREEN_USER"
 
 install -d -m 0755 /etc/xdg/openbox
+install -d -m 0755 /home/screen/.config/gtk-3.0
 install -d -m 0755 /etc/X11/xorg.conf.d
 install -d -m 0755 /var/lib/screen-kiosk
+install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings" /usr/local/bin/screen-settings
+install -m 0755 "$(dirname "$0")/iso-build/assets/open-network-settings" /usr/local/bin/open-network-settings
+install -m 0755 "$(dirname "$0")/iso-build/assets/configure-display-url" /usr/local/bin/configure-display-url
+install -m 0644 "$(dirname "$0")/iso-build/assets/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
+printf 'v4\ncommit=v4\ninstall-mode=online\n' > /var/lib/screen-kiosk/version
 
 cat > /etc/screen-kiosk.conf <<EOF
 # 修改后执行：sudo systemctl restart screen-kiosk
@@ -83,7 +89,9 @@ cat > /etc/xdg/openbox/rc.xml <<'EOF'
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <focus> <focusNew>yes</focusNew> </focus>
   <desktops> <number>1</number> </desktops>
-  <keyboard/>
+  <keyboard>
+    <keybind key="C-A-s"><action name="Execute"><command>/usr/local/bin/screen-settings</command></action></keybind>
+  </keyboard>
   <mouse/>
   <menu/>
   <applications/>
@@ -105,7 +113,7 @@ TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 StandardInput=tty
-StandardOutput=journal
+StandardOutput=null
 StandardError=journal
 Environment=HOME=/home/$SCREEN_USER
 WorkingDirectory=/home/$SCREEN_USER

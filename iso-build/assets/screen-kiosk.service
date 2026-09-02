@@ -11,6 +11,8 @@ PAMName=login
 TTYPath=/dev/tty1
 TTYReset=yes
 StandardInput=tty
+StandardOutput=null
+StandardError=journal
 Environment=HOME=/home/screen
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=LANG=zh_CN.UTF-8
