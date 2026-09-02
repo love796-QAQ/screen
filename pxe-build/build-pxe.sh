@@ -10,8 +10,8 @@ mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 7z x -y -o"$tmp" "$iso" >/dev/null
-cp "$tmp/live/vmlinuz" "$out/"
-cp "$tmp/live/initrd.img" "$out/initrd"
+cp "$(find "$tmp/live" -maxdepth 1 -name 'vmlinuz*' | head -n 1)" "$out/vmlinuz"
+cp "$(find "$tmp/live" -maxdepth 1 -name 'initrd.img*' | head -n 1)" "$out/initrd"
 cp "$tmp/live/filesystem.squashfs" "$out/"
 # 将当前源码中的 PXE 网址兼容安装器注入 v3 文件系统，普通 v3 ISO 不受影响。
 unsquashfs -d "$tmp/rootfs" "$tmp/live/filesystem.squashfs" >/dev/null
