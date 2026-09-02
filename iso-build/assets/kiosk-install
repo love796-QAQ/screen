@@ -29,6 +29,12 @@ dmesg -n 1 2>/dev/null || true
 
 # ---- 前置检查 ----
 url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
+# PXE boots do not always mount the HTTP root at /run/live/medium.  In that
+# case the launcher passes the URL as a kernel parameter, so use it as the
+# canonical fallback just like the ISO root file.
+if [ -z "$url" ]; then
+  url=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^kiosk\.url=//p' | head -n 1)
+fi
 case "$url" in
   http://*|https://*) ;;
   *) echo ''; echo 'ERROR: missing valid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1;;
