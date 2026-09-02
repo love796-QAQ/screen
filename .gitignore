@@ -5,6 +5,7 @@
 *.deb
 *.tar
 *.tar.gz
+screen-pxe-build-*/
 
 # live-build 生成的工作目录和缓存
 iso-build/binary/
