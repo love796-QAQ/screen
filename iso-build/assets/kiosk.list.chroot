@@ -18,7 +18,6 @@ xinit
 openbox
 chromium
 network-manager
-network-manager-gnome
 wpasupplicant
 dbus-x11
 polkitd

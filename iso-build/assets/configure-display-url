@@ -1,33 +1,9 @@
 #!/bin/sh
 set -eu
-config=/var/lib/screen-kiosk/kiosk-url
-current=$(cat "$config" 2>/dev/null || printf '%s' 'http://bucea.base.bjzyix.com/bucea')
-# --modal：模态窗口，必须显式确定/取消/ESC 才能关闭，避免被大屏遮住后进程残留
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-zenity --entry --title='大屏地址设置' --text='请输入完整网址（以 http:// 或 https:// 开头）：' --entry-text="$current" --width=760 >"$tmp" &
-dialog_pid=$!
-# Zenity does not reliably honor Openbox placement hints in this minimal session.
-# Move its actual X window to the center after it maps.
-i=0
-while [ "$i" -lt 30 ] && kill -0 "$dialog_pid" 2>/dev/null; do
-  win=$(wmctrl -lx 2>/dev/null | awk '/[Zz]enity\.[Zz]enity/ {print $1; exit}')
-  if [ -n "$win" ]; then
-    set -- $(wmctrl -lG 2>/dev/null | awk -v id="$win" '$1==id {print $3, $4, $5, $6; exit}')
-    desk=$(wmctrl -d 2>/dev/null | awk '$2=="*" {sub(/^DG:/, "", $4); print $4; exit}')
-    if [ "$#" -eq 4 ] && [ -n "$desk" ]; then
-      sw=${desk%x*}; sh=${desk#*x}
-      x=$(( (sw - $3) / 2 )); y=$(( (sh - $4) / 2 ))
-      [ "$x" -lt 0 ] && x=0; [ "$y" -lt 0 ] && y=0
-      wmctrl -i -r "$win" -e "0,$x,$y,-1,-1" 2>/dev/null || true
-      break
-    fi
-  fi
-  i=$((i + 1)); sleep 0.1
-done
-/usr/local/bin/close-config-on-browser-focus "$dialog_pid" 'Zenity'
-wait "$dialog_pid" || exit 0
-new_url=$(cat "$tmp")
-case "$new_url" in http://*|https://*) ;; *) zenity --error --text='地址必须以 http:// 或 https:// 开头。'; exit 1;; esac
-printf '%s\n' "$new_url" > "$config"
-pkill -u screen -x chromium 2>/dev/null || true
+
+# Keep the address editor in the same custom GTK interface as the settings
+# center. This wrapper remains the stable runtime entrypoint.
+export DISPLAY=${DISPLAY:-:0}
+export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
+export GTK_THEME=${GTK_THEME:-Adwaita:light}
+exec python3 /usr/local/bin/screen-settings-gtk.py url

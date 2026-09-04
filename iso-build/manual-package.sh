@@ -37,13 +37,14 @@ cp "$initrd" "$STAGE/live/initrd.img"
 cp "$BUILD/screen-kiosk-url.txt" "$STAGE/screen-kiosk-url.txt"
 cat > "$STAGE/boot/grub/grub.cfg" <<'EOF'
 set default=0
-set timeout=3
+set timeout_style=hidden
+set timeout=0
 menuentry '启动大屏离线安装器' {
-    linux /live/vmlinuz boot=live components locales=zh_CN.UTF-8
+    linux /live/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 locales=zh_CN.UTF-8
     initrd /live/initrd.img
 }
 menuentry '强制重装（覆盖硬盘已有系统）' {
-    linux /live/vmlinuz boot=live components locales=zh_CN.UTF-8 kiosk.force=1
+    linux /live/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 locales=zh_CN.UTF-8 kiosk.force=1
     initrd /live/initrd.img
 }
 EOF

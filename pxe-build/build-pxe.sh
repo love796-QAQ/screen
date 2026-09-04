@@ -43,7 +43,7 @@ cat > "$out/boot.ipxe" <<EOF
 #!ipxe
 dhcp
 set base http://\${next-server}
-kernel \${base}/vmlinuz boot=live components fetch=\${base}/filesystem.squashfs kiosk.url=$url
+kernel \${base}/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 vt.global_cursor_default=0 fetch=\${base}/filesystem.squashfs kiosk.url=$url
 initrd \${base}/initrd
 boot
 EOF

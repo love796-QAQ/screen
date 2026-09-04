@@ -30,9 +30,5 @@
       <focus>yes</focus>
       <position force="yes"><x>center</x><y>center</y></position>
     </application>
-    <application name="nm-connection-editor">
-      <focus>yes</focus>
-      <position force="yes"><x>center</x><y>center</y></position>
-    </application>
   </applications>
 </openbox_config>

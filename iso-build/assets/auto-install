@@ -23,7 +23,7 @@ if [ "$force_install" = 0 ] && /usr/local/bin/kiosk-install --check-installed; t
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo ''
   sleep 15
-  reboot
+  systemctl --no-wall reboot
 fi
 
 # 等待存储设备稳定

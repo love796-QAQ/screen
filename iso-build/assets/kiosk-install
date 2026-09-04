@@ -193,4 +193,4 @@ echo '  Remove the boot media. The system will reboot in 15 seconds.'
 echo '========================================================'
 echo ''
 sleep 15
-reboot
+systemctl --no-wall reboot
