@@ -38,7 +38,10 @@ chmod 755 "$tmp/rootfs/usr/local/bin/kiosk-install"
 rm -f "$out/filesystem.squashfs"
 mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
-sha256sum "$out/filesystem.squashfs" "$out/vmlinuz" "$out/initrd" > "$out/SHA256SUMS"
+(
+  cd "$out"
+  sha256sum filesystem.squashfs vmlinuz initrd > SHA256SUMS
+)
 cat > "$out/boot.ipxe" <<EOF
 #!ipxe
 dhcp
