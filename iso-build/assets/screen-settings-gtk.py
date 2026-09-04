@@ -150,6 +150,19 @@ window, window.settings-window, window.dialog-window {
 .primary-button:hover, .primary-button:focus {
   background-color: #245eaf;
 }
+/* GTK draws an extra native focus ring around clicked buttons.  The panels
+ * already provide their own borders and active/hover feedback, so suppress
+ * only that ring while keeping the :active visual response intact. */
+.card:focus,
+.option-card:focus,
+.close-button:focus,
+.secondary-button:focus,
+.dialog-ok:focus,
+.primary-button:focus {
+  outline: none;
+  outline-width: 0;
+  box-shadow: none;
+}
 .network-scroll {
   background-color: transparent;
   border: 0;

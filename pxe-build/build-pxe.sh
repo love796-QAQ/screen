@@ -4,17 +4,27 @@ iso=${1:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 url=${2:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 out=${3:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 case "$url" in http://*|https://*) ;; *) echo 'SCREEN_URL 必须是 http(s) URL' >&2; exit 2;; esac
-command -v 7z >/dev/null 2>&1 || { echo '需要 p7zip-full（用于读取 ISO）' >&2; exit 1; }
+extract_iso() {
+  if command -v 7z >/dev/null 2>&1; then
+    7z x -y -o"$tmp" "$iso" >/dev/null
+  elif command -v xorriso >/dev/null 2>&1; then
+    mkdir -p "$tmp/live"
+    xorriso -osirrox on -indev "$iso" -extract /live "$tmp/live" >/dev/null 2>&1 || true
+  else
+    echo '需要 p7zip-full 或 xorriso（用于读取 ISO）' >&2; exit 1
+  fi
+}
 rm -rf "$out"
 mkdir -p "$out"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d -p "${TMPDIR:-/root}")
 trap 'rm -rf "$tmp"' EXIT
-7z x -y -o"$tmp" "$iso" >/dev/null
-cp "$(find "$tmp/live" -maxdepth 1 -name 'vmlinuz*' | head -n 1)" "$out/vmlinuz"
-cp "$(find "$tmp/live" -maxdepth 1 -name 'initrd.img*' | head -n 1)" "$out/initrd"
-cp "$tmp/live/filesystem.squashfs" "$out/"
+extract_iso
+live_dir="$tmp/live"; [ -d "$live_dir" ] || live_dir="$tmp"
+cp "$(find "$live_dir" -maxdepth 1 -name 'vmlinuz*' | head -n 1)" "$out/vmlinuz"
+cp "$(find "$live_dir" -maxdepth 1 -name 'initrd.img*' | head -n 1)" "$out/initrd"
+cp "$live_dir/filesystem.squashfs" "$out/"
 # 将当前源码中的 PXE 网址兼容安装器注入 v3 文件系统，普通 v3 ISO 不受影响。
-unsquashfs -d "$tmp/rootfs" "$tmp/live/filesystem.squashfs" >/dev/null
+unsquashfs -d "$tmp/rootfs" "$live_dir/filesystem.squashfs" >/dev/null
 cp "$(dirname "$0")/../iso-build/assets/kiosk-install" "$tmp/rootfs/usr/local/bin/kiosk-install"
 cp "$(dirname "$0")/../iso-build/assets/auto-install" "$tmp/rootfs/usr/local/bin/auto-install"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"

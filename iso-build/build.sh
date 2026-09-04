@@ -4,7 +4,10 @@ set -eu
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$root_dir"
 
-rm -rf config auto clean binary cache chroot .build
+# Keep live-build's package cache between builds.  The generated config,
+# chroot and binary trees are still rebuilt from scratch, while cached Debian
+# packages avoid repeating the slow downloads on the dedicated build host.
+rm -rf config auto clean binary chroot .build
 # firmware-linux is explicitly included in kiosk.list.chroot. Avoid b43
 # installer packages, which download firmware at build time and are not offline-capable.
 lb config \
