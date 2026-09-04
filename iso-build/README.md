@@ -44,7 +44,7 @@ sudo apt-get update
 sudo apt-get install -y live-build xorriso debootstrap isolinux syslinux-common shim-signed grub-efi-amd64-signed dosfstools mtools squashfs-tools python3 p7zip-full
 ```
 
-严格按顺序执行：
+严格按顺序执行（v5）：
 
 ```sh
 sudo ./build.sh

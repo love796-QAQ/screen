@@ -1,12 +1,12 @@
 # 极简 Linux 大屏终端（x86 / Debian 13）
 
-## v4 构建基线与状态
+## v5 构建基线与状态
 
 最终交付必须使用 `iso-build/build.sh` 后再运行 `iso-build/manual-package.sh`。`live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付。`manual-package.sh` 会自动执行 `verify-iso.sh`；只有打印 `ISO_RELEASE_CHECK=PASS` 的最终 ISO 才可交付。ISO 与 PXE 必须从同一最终 ISO 生成；功能配置应一致，但 Debian 软件包变化会导致字节哈希不同。
 
 已实现：统一设置菜单与 `Ctrl+Alt+S`、删除旧快捷键和“返回大屏”、独立的 GTK 设置面板（无系统标题栏、圆角卡片、留白布局、底部关闭按钮）、Chromium 256/64 MB 缓存、已安装系统启动静默、服务输出隐藏、自动安装与检测后 15 秒重启、安装器清理、APT/journald 限制，以及按约定保留 root 登录/密码/自动安装流程。
 
-后续实现（当前 ISO/PXE 均未完成或不一致）：安装器 GRUB 菜单和 3 秒倒计时隐藏；安装器内核启动及安装完成重启阶段隐藏 `OK`/内核/systemd 输出；PXE `boot.ipxe` 与交付目录 `grub.cfg` 统一完整静默参数并移除旧 v3 文本；安装器进度/错误界面的字体和视觉一致性验证。
+当前版本已统一设置界面、安装器和 PXE 的静默启动参数；安装器与已安装系统的重启行为、字体和网络配置逻辑保持一致。ISO 与 PXE 必须从同一份最终 ISO 生成。
 
 完整复刻步骤和发布检查见 [`iso-build/README.md`](iso-build/README.md) 与 [`pxe-build/README.md`](pxe-build/README.md)。
 
@@ -55,3 +55,4 @@ sudo bash install-screen.sh
 浏览器以无管理员权限的 `screen` 用户运行，禁用首次运行提示、密码保存和下载提示；不保存浏览器会话。系统没有常规桌面菜单。仍应在路由器或防火墙侧限制该设备访问范围，并定期安装安全更新。
 
 脚本不会改动磁盘分区、不会删除用户数据；它会安装必需软件并写入列出的 `/etc` 配置文件。
+
