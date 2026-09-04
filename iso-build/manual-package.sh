@@ -96,6 +96,9 @@ xorriso -as mkisofs -r -V SCREEN_KIOSK -o "$OUT" \
   -isohybrid-mbr "$isohdpfx" \
   -eltorito-alt-boot -e EFI/BOOT/efiboot.img -no-emul-boot \
   -isohybrid-gpt-basdat "$STAGE" >/dev/null
-sha256sum "$OUT" > "$OUT.sha256"
-xorriso -indev "$OUT" -report_el_torito plain
+(
+  cd "$(dirname -- "$OUT")"
+  sha256sum "$(basename -- "$OUT")" > "$(basename -- "$OUT").sha256"
+)
+sh "$root_dir/verify-iso.sh" "$OUT"
 ls -lh "$OUT" "$OUT.sha256"

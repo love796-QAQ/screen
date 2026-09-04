@@ -2,7 +2,7 @@
 
 ## v4 构建基线与状态
 
-最终交付必须使用 `iso-build/build.sh` 后再运行 `iso-build/manual-package.sh`。`live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付。ISO 与 PXE 必须从同一最终 ISO 生成；功能配置应一致，但 Debian 软件包变化会导致字节哈希不同。
+最终交付必须使用 `iso-build/build.sh` 后再运行 `iso-build/manual-package.sh`。`live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付。`manual-package.sh` 会自动执行 `verify-iso.sh`；只有打印 `ISO_RELEASE_CHECK=PASS` 的最终 ISO 才可交付。ISO 与 PXE 必须从同一最终 ISO 生成；功能配置应一致，但 Debian 软件包变化会导致字节哈希不同。
 
 已实现：统一设置菜单与 `Ctrl+Alt+S`、删除旧快捷键和“返回大屏”、GTK 主题、Chromium 256/64 MB 缓存、已安装系统启动静默、服务输出隐藏、自动安装与检测后 15 秒重启、安装器清理、APT/journald 限制，以及按约定保留 root 登录/密码/自动安装流程。
 

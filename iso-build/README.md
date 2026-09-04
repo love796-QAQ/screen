@@ -52,3 +52,9 @@ sudo ./manual-package.sh
 ```
 
 `live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付；最终交付是 `screen-kiosk-offline-installer-amd64.iso` 及 `.sha256`。ISO 内必须存在 `boot/grub/grub.cfg`、`EFI/BOOT/grub.cfg`、`live/vmlinuz`、`live/initrd.img`、`live/filesystem.squashfs` 和根目录 `screen-kiosk-url.txt`。ISO 与 PXE 必须由同一版本最终 ISO 生成。
+
+`manual-package.sh` 完成时会自动运行 `verify-iso.sh`。只有显示 `ISO_RELEASE_CHECK=PASS` 的 ISO 才允许发布或复制到 U 盘；它会验证 SHA-256、上述关键文件可读、UEFI El Torito 启动项，以及 ISO hybrid 的 MBR/GPT 引导结构。复制到另一台机器后可再次执行：
+
+```sh
+./verify-iso.sh /path/to/screen-kiosk-offline-installer-amd64.iso
+```
