@@ -2,6 +2,7 @@
 set -eu
 export DISPLAY=${DISPLAY:-:0}
 export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
+export GTK_THEME=${GTK_THEME:-Adwaita:dark}
 
 show_status() {
   ips=$(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4, a, "/"); printf "  %s：%s\\n", $2, a[1]}')

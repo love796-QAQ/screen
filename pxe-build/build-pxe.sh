@@ -19,6 +19,7 @@ cp "$(dirname "$0")/../iso-build/assets/kiosk-install" "$tmp/rootfs/usr/local/bi
 cp "$(dirname "$0")/../iso-build/assets/auto-install" "$tmp/rootfs/usr/local/bin/auto-install"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"
 cp "$(dirname "$0")/../iso-build/assets/screen-settings" "$tmp/rootfs/usr/local/bin/screen-settings"
+cp "$(dirname "$0")/../iso-build/assets/screen-settings-gtk.py" "$tmp/rootfs/usr/local/bin/screen-settings-gtk.py"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk.service" "$tmp/rootfs/etc/systemd/system/screen-kiosk.service"
 cp "$(dirname "$0")/../iso-build/assets/screen-installer-live.service" "$tmp/rootfs/etc/systemd/system/screen-installer-live.service"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"
@@ -28,7 +29,7 @@ cp "$(dirname "$0")/../iso-build/assets/open-network-settings" "$tmp/rootfs/usr/
 cp "$(dirname "$0")/../iso-build/assets/configure-display-url" "$tmp/rootfs/usr/local/bin/configure-display-url"
 cp "$(dirname "$0")/../iso-build/assets/screen-type" "$tmp/rootfs/usr/local/bin/screen-type"
 chmod 755 "$tmp/rootfs/usr/local/bin/close-config-on-browser-focus" "$tmp/rootfs/usr/local/bin/open-network-settings" "$tmp/rootfs/usr/local/bin/configure-display-url" "$tmp/rootfs/usr/local/bin/screen-type"
-chmod 755 "$tmp/rootfs/usr/local/bin/screen-settings"
+chmod 755 "$tmp/rootfs/usr/local/bin/screen-settings" "$tmp/rootfs/usr/local/bin/screen-settings-gtk.py"
 mkdir -p "$tmp/rootfs/etc/skel/.config/gtk-3.0"
 cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/etc/skel/.config/gtk-3.0/gtk.css"
 cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/home/screen/.config/gtk-3.0/gtk.css" 2>/dev/null || true

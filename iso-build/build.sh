@@ -43,6 +43,7 @@ cp assets/auto-install config/includes.chroot/usr/local/bin/
 cp assets/configure-display-url config/includes.chroot/usr/local/bin/
 cp assets/open-network-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-settings config/includes.chroot/usr/local/bin/
+cp assets/screen-settings-gtk.py config/includes.chroot/usr/local/bin/
 cp assets/screen-installer-live.service config/includes.chroot/etc/systemd/system/
 cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
 cp assets/openbox-rc.xml config/includes.chroot/etc/skel/.config/openbox/rc.xml

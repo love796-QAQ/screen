@@ -1,30 +1,51 @@
-/* Screen kiosk settings theme: readable from a distance. */
+/* Screen kiosk settings theme: navy/cyan, matching the public dashboard. */
 * {
   font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
   font-size: 18px;
 }
-window {
-  background-color: #f5f7fb;
+window, dialog, messagedialog {
+  background-color: #071b35;
+  color: #f3f8ff;
 }
 dialog, messagedialog {
+  border: 1px solid #168bd0;
   border-radius: 12px;
+}
+label, box, grid {
+  color: #f3f8ff;
 }
 button {
   min-height: 44px;
   min-width: 150px;
   padding: 8px 22px;
   margin: 6px;
+  border: 1px solid #19c7ed;
   border-radius: 8px;
   background-image: none;
-  background-color: #2563eb;
-  color: white;
+  background-color: #1168c4;
+  color: #ffffff;
 }
-button:hover, button:focus {
-  background-color: #1d4ed8;
+button:hover, button:focus, button:checked {
+  background-color: #168bd0;
+  border-color: #55e6ff;
 }
-entry, treeview, list, textview {
+entry {
   padding: 10px;
+  border: 1px solid #168bd0;
+  border-radius: 6px;
+  background-color: #102d50;
+  color: #ffffff;
+  caret-color: #55e6ff;
 }
-label {
-  margin: 8px;
+treeview, list, textview {
+  padding: 8px;
+  color: #f3f8ff;
+  background-color: #0b2647;
+}
+treeview.view:selected, row:selected {
+  background-color: #147bd1;
+  color: #ffffff;
+}
+separator {
+  background-color: #15557f;
 }

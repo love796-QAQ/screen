@@ -13,7 +13,7 @@ chmod 0755 /usr/local/bin/screen-kiosk-session \
   /usr/local/bin/screen-type \
   /usr/local/bin/kiosk-install /usr/local/bin/auto-install \
   /usr/local/bin/configure-display-url /usr/local/bin/open-network-settings \
-  /usr/local/bin/screen-settings \
+  /usr/local/bin/screen-settings /usr/local/bin/screen-settings-gtk.py \
   /usr/local/bin/close-config-on-browser-focus
 ln -sf /etc/systemd/system/screen-installer-live.service /etc/systemd/system/multi-user.target.wants/screen-installer-live.service
 systemctl set-default multi-user.target

@@ -23,6 +23,8 @@ wpasupplicant
 dbus-x11
 polkitd
 zenity
+python3-gi
+gir1.2-gtk-3.0
 unclutter-xfixes
 wmctrl
 xdotool

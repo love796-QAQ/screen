@@ -2,24 +2,5 @@
 set -eu
 export DISPLAY=${DISPLAY:-:0}
 export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
-
-while :; do
-  action=$(zenity --list --title='大屏设备设置' --text='请选择要设置的内容：' --column='功能' \
-    '网络设置' \
-    '大屏网址设置' \
-    '查看当前网络状态' \
-    '查看系统版本' --width=620 --height=390) || exit 0
-  case "$action" in
-    '网络设置') /usr/local/bin/open-network-settings ;;
-    '大屏网址设置') /usr/local/bin/configure-display-url ;;
-    '查看当前网络状态')
-      ips=$(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4,a,"/"); printf "%s：%s\n",$2,a[1]}')
-      [ -n "$ips" ] || ips='未获取到 IPv4 地址'
-      zenity --info --title='当前网络状态' --text="当前 IPv4 地址：\n$ips" --width=520
-      ;;
-    '查看系统版本')
-      version=$(cat /var/lib/screen-kiosk/version 2>/dev/null || printf '%s' '版本信息不可用')
-      zenity --info --title='系统版本' --text="$version" --width=520
-      ;;
-  esac
-done
+export GTK_THEME=${GTK_THEME:-Adwaita:light}
+exec python3 /usr/local/bin/screen-settings-gtk.py

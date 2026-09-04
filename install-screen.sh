@@ -28,7 +28,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   xserver-xorg x11-xserver-utils xinit openbox \
-  chromium network-manager dbus-x11 ca-certificates fonts-noto-cjk
+  chromium network-manager dbus-x11 python3-gi gir1.2-gtk-3.0 \
+  ca-certificates fonts-noto-cjk
 
 systemctl enable NetworkManager
 if ! id "$SCREEN_USER" &>/dev/null; then
@@ -41,6 +42,7 @@ install -d -m 0755 /home/screen/.config/gtk-3.0
 install -d -m 0755 /etc/X11/xorg.conf.d
 install -d -m 0755 /var/lib/screen-kiosk
 install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings" /usr/local/bin/screen-settings
+install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings-gtk.py" /usr/local/bin/screen-settings-gtk.py
 install -m 0755 "$(dirname "$0")/iso-build/assets/open-network-settings" /usr/local/bin/open-network-settings
 install -m 0755 "$(dirname "$0")/iso-build/assets/configure-display-url" /usr/local/bin/configure-display-url
 install -m 0644 "$(dirname "$0")/iso-build/assets/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
