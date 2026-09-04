@@ -125,7 +125,7 @@ fi
 # 4. 写入配置
 printf '  [ 55%% ] Write system configuration ... '
 if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
-        printf 'v5\ncommit=v5\ninstall-mode=offline-or-pxe\n' > /mnt/var/lib/screen-kiosk/version &&
+        printf 'v5.1\ncommit=v5.1\ninstall-mode=offline-or-pxe\n' > /mnt/var/lib/screen-kiosk/version &&
         chown screen:screen /mnt/var/lib/screen-kiosk/kiosk-url &&
         rm -f /mnt/etc/systemd/system/graphical.target.wants/screen-installer-live.service &&
         ln -sf /etc/systemd/system/screen-kiosk.service /mnt/etc/systemd/system/multi-user.target.wants/screen-kiosk.service &&

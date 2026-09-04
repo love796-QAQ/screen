@@ -46,7 +46,7 @@ install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings-gtk.py" /usr/l
 install -m 0755 "$(dirname "$0")/iso-build/assets/open-network-settings" /usr/local/bin/open-network-settings
 install -m 0755 "$(dirname "$0")/iso-build/assets/configure-display-url" /usr/local/bin/configure-display-url
 install -m 0644 "$(dirname "$0")/iso-build/assets/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
-printf 'v5\ncommit=v5\ninstall-mode=online\n' > /var/lib/screen-kiosk/version
+printf 'v5.1\ncommit=v5.1\ninstall-mode=online\n' > /var/lib/screen-kiosk/version
 
 cat > /etc/screen-kiosk.conf <<EOF
 # 修改后执行：sudo systemctl restart screen-kiosk

@@ -1,51 +1,5 @@
-/* Screen kiosk settings theme: navy/cyan, matching the public dashboard. */
+/* Base font only. The settings panel owns its complete visual style in
+ * screen-settings-gtk.py; do not use global button/window rules here. */
 * {
   font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
-  font-size: 18px;
-}
-window, dialog, messagedialog {
-  background-color: #071b35;
-  color: #f3f8ff;
-}
-dialog, messagedialog {
-  border: 1px solid #168bd0;
-  border-radius: 12px;
-}
-label, box, grid {
-  color: #f3f8ff;
-}
-button {
-  min-height: 44px;
-  min-width: 150px;
-  padding: 8px 22px;
-  margin: 6px;
-  border: 1px solid #19c7ed;
-  border-radius: 8px;
-  background-image: none;
-  background-color: #1168c4;
-  color: #ffffff;
-}
-button:hover, button:focus, button:checked {
-  background-color: #168bd0;
-  border-color: #55e6ff;
-}
-entry {
-  padding: 10px;
-  border: 1px solid #168bd0;
-  border-radius: 6px;
-  background-color: #102d50;
-  color: #ffffff;
-  caret-color: #55e6ff;
-}
-treeview, list, textview {
-  padding: 8px;
-  color: #f3f8ff;
-  background-color: #0b2647;
-}
-treeview.view:selected, row:selected {
-  background-color: #147bd1;
-  color: #ffffff;
-}
-separator {
-  background-color: #15557f;
 }
