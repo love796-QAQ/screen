@@ -285,10 +285,13 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
 
             page.set_viewport_size({"width": 1440, "height": 1000})
             page.evaluate("ManagementSettings.openOrganizationForm()")
-            assert_modal_select("managementOrgState", "editorg-dropdown.png")
+            self.assertEqual(page.locator('input[name="managementOrgStateChoice"]').count(), 2)
+            self.assertEqual(page.locator('input[name="managementOrgStateChoice"]:checked').input_value(), "active")
             page.set_viewport_size({"width": 768, "height": 1024})
-            page.locator("#managementOrgState + .select-ui").click()
-            assert_modal_select("managementOrgState", "editorg-dropdown-tablet.png")
+            segment = page.locator(".status-segment")
+            self.assertGreaterEqual(segment.bounding_box()["width"], 300)
+            if os.environ.get("SETTINGS_UI_SCREENSHOT_DIR"):
+                page.screenshot(path=os.path.join(os.environ["SETTINGS_UI_SCREENSHOT_DIR"], "editorg-status-segment-tablet.png"), full_page=True)
             page.evaluate("ManagementSettings.closeDialog()")
             page.evaluate("ManagementSettings.openDepartmentForm('dept-org-a')")
             assert_modal_select("managementDeptParent", "editdept-dropdown.png")
@@ -347,7 +350,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
 
             expected = {
                 "organization": "运行时组织 A",
-                "members": "账号管理",
+                "members": "组织成员",
                 "roles": "角色与权限",
                 "identities": "SSH 身份库",
                 "trash": "回收站",
