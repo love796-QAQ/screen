@@ -178,6 +178,16 @@ func (a *app) tenantOrganizationDirectory(w http.ResponseWriter, r *http.Request
 		query += ` AND EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id WHERE m.school_id=s.id AND m.user_id::text=$1 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL)`
 		args = append(args, p.UserID)
 	}
+	if platformAdmin {
+		// These are directory-card summaries, not a resource listing.  Keeping
+		// them in the directory query avoids per-organization requests in the
+		// platform workspace and excludes soft-deleted records at the source.
+		query = `SELECT s.id::text,s.name,
+			(SELECT count(*) FROM canteens c WHERE c.school_id=s.id AND c.deleted_at IS NULL),
+			(SELECT count(*) FROM organization_memberships m WHERE m.school_id=s.id AND m.deleted_at IS NULL AND m.state='active'),
+			(SELECT count(*) FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE c.school_id=s.id AND c.deleted_at IS NULL AND g.deleted_at IS NULL)
+			FROM schools s WHERE s.deleted_at IS NULL AND s.suspended_at IS NULL`
+	}
 	query += ` ORDER BY s.created_at DESC`
 	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
@@ -188,9 +198,20 @@ func (a *app) tenantOrganizationDirectory(w http.ResponseWriter, r *http.Request
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, name string
-		if err := rows.Scan(&id, &name); err == nil {
-			out = append(out, map[string]any{"id": id, "name": name})
+		item := map[string]any{}
+		if platformAdmin {
+			var departments, members, gateways int
+			if err := rows.Scan(&id, &name, &departments, &members, &gateways); err != nil {
+				continue
+			}
+			item["departmentCount"] = departments
+			item["memberCount"] = members
+			item["gatewayCount"] = gateways
+		} else if err := rows.Scan(&id, &name); err != nil {
+			continue
 		}
+		item["id"], item["name"] = id, name
+		out = append(out, item)
 	}
 	jsonOut(w, out)
 }
