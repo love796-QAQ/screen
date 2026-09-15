@@ -101,6 +101,15 @@ type bindRequest struct {
 	AllowedNetworks []string `json:"allowedNetworks"`
 }
 
+// gatewaySettingsRequest only permits a bound gateway to move within its
+// current organization.  Cross-organization movement remains a bind
+// lifecycle operation with its separate archival safeguards.
+type gatewaySettingsRequest struct {
+	CanteenID       string   `json:"canteenId"`
+	Name            string   `json:"name"`
+	AllowedNetworks []string `json:"allowedNetworks"`
+}
+
 const gatewayNameMaxLength = 160
 
 type gatewayNameRequest struct {
@@ -2464,6 +2473,136 @@ func normalizedGatewayName(name, gatewayID string) (string, error) {
 	return name, nil
 }
 
+func normalizedAllowedNetworks(networks []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(networks))
+	result := make([]string, 0, len(networks))
+	for _, value := range networks {
+		_, cidr, err := net.ParseCIDR(strings.TrimSpace(value))
+		if err != nil {
+			return nil, fmt.Errorf("invalid allowed network: %s", value)
+		}
+		canonical := cidr.String()
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		result = append(result, canonical)
+	}
+	if len(result) == 0 {
+		return nil, errors.New("at least one allowed network is required")
+	}
+	return result, nil
+}
+
+// updateGatewaySettings changes the display, allowed networks, and department
+// atomically without changing the physical gateway's organization or lifecycle.
+func (a *app) updateGatewaySettings(ctx context.Context, id string, r gatewaySettingsRequest) (*Gateway, error) {
+	name, err := normalizedGatewayName(r.Name, id)
+	if err != nil {
+		return nil, err
+	}
+	networks, err := normalizedAllowedNetworks(r.AllowedNetworks)
+	if err != nil {
+		return nil, err
+	}
+	if r.CanteenID == "" {
+		return nil, errors.New("canteenId is required")
+	}
+	if a.db == nil {
+		a.mu.Lock()
+		g := a.memory[id]
+		if g == nil || g.CanteenID == nil {
+			a.mu.Unlock()
+			return nil, sql.ErrNoRows
+		}
+		g.CanteenID = &r.CanteenID
+		g.Name, g.AllowedNetworks = name, networks
+		copy := *g
+		a.mu.Unlock()
+		a.pushAck(id, &copy)
+		return &copy, nil
+	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var dbID, currentOrg, currentDepartment, targetOrg string
+	if err = tx.QueryRowContext(ctx, `SELECT g.id::text,c.school_id::text,c.id::text FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$1 AND g.deleted_at IS NULL FOR UPDATE OF g`, id).Scan(&dbID, &currentOrg, &currentDepartment); err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, r.CanteenID).Scan(&targetOrg); err != nil {
+		return nil, errors.New("target department is unavailable")
+	}
+	if currentOrg != targetOrg {
+		return nil, errors.New("gateway settings cannot move a gateway across organizations")
+	}
+	var oldNetworks []string
+	rows, err := tx.QueryContext(ctx, `SELECT cidr::text FROM gateway_allowed_networks WHERE gateway_id=$1::uuid ORDER BY cidr`, dbID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var value string
+		if err = rows.Scan(&value); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		oldNetworks = append(oldNetworks, value)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	networksChanged := len(oldNetworks) != len(networks)
+	if !networksChanged {
+		for i := range networks {
+			if oldNetworks[i] != networks[i] {
+				networksChanged = true
+				break
+			}
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE gateways SET canteen_id=$1::uuid,name=$2 WHERE id=$3::uuid`, r.CanteenID, name, dbID); err != nil {
+		return nil, err
+	}
+	if networksChanged {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_allowed_networks WHERE gateway_id=$1::uuid`, dbID); err != nil {
+			return nil, err
+		}
+		for _, network := range networks {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO gateway_allowed_networks(gateway_id,cidr) VALUES($1::uuid,$2::cidr)`, dbID, network); err != nil {
+				return nil, err
+			}
+		}
+	}
+	closed := []string{}
+	if networksChanged || currentDepartment != r.CanteenID {
+		actor, _ := ctx.Value(principalKey{}).(loginSession)
+		if closed, err = revokeSessions(ctx, tx, "", actor.UserID, true, dbID); err != nil {
+			return nil, err
+		}
+	}
+	actor, _ := ctx.Value(principalKey{}).(loginSession)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,action,outcome,result,started_at,ended_at) VALUES(NULLIF($1,'')::uuid,$2::uuid,$3::uuid,$4::uuid,'gateway_settings_update','success','updated',now(),now())`, actor.UserID, currentOrg, r.CanteenID, dbID); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, session := range closed {
+		a.cancelSessionLocked(session)
+	}
+	g, err := a.loadGateway(ctx, id)
+	if err == nil {
+		a.pushAck(id, g)
+	}
+	return g, err
+}
+
 // renameGateway intentionally changes only the display name. In particular it
 // does not bind, unbind, acknowledge, or revoke active sessions.
 func (a *app) renameGateway(ctx context.Context, id, name string) (*Gateway, error) {
@@ -3315,6 +3454,48 @@ func main() {
 			}
 			if e != nil {
 				http.Error(w, e.Error(), 400)
+				return
+			}
+			jsonOut(w, g)
+			return
+		}
+		if strings.HasSuffix(p, "/settings") && r.Method == http.MethodPut {
+			id := strings.TrimSuffix(p, "/settings")
+			var body gatewaySettingsRequest
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			allowed, err := a.tenantGatewayAllowed(r.Context(), principal(r).UserID, id, "gateway.bind")
+			if err != nil {
+				http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !allowed {
+				http.Error(w, "gateway settings access denied", http.StatusForbidden)
+				return
+			}
+			var targetOrg string
+			if err = a.db.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, body.CanteenID).Scan(&targetOrg); err != nil {
+				http.Error(w, "target department is unavailable", http.StatusBadRequest)
+				return
+			}
+			allowed, err = a.tenantOperationAllowed(r.Context(), principal(r).UserID, targetOrg, body.CanteenID, "gateway.bind")
+			if err != nil {
+				http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !allowed {
+				http.Error(w, "target department access denied", http.StatusForbidden)
+				return
+			}
+			g, err := a.updateGatewaySettings(r.Context(), id, body)
+			if errors.Is(err, sql.ErrNoRows) {
+				http.NotFound(w, r)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			jsonOut(w, g)

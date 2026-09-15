@@ -62,3 +62,19 @@ func TestGatewayNameFallbackAndLimit(t *testing.T) {
 		t.Fatalf("invalid rename persisted %q", got)
 	}
 }
+
+func TestGatewaySettingsNetworksValidateAndDeduplicate(t *testing.T) {
+	networks, err := normalizedAllowedNetworks([]string{" 192.168.1.9/24 ", "192.168.1.0/24", "2001:db8::1/64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(networks, ","), "192.168.1.0/24,2001:db8::/64"; got != want {
+		t.Fatalf("normalized networks = %q, want %q", got, want)
+	}
+	if _, err := normalizedAllowedNetworks([]string{"192.168.1.1/33"}); err == nil {
+		t.Fatal("accepted invalid CIDR")
+	}
+	if _, err := normalizedAllowedNetworks(nil); err == nil {
+		t.Fatal("accepted empty allowed networks")
+	}
+}
