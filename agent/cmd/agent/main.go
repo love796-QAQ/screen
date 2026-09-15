@@ -49,6 +49,7 @@ type Register struct {
 	AgentVersion     string  `json:"agentVersion"`
 	KernelVersion    string  `json:"kernelVersion"`
 	LANIP            string  `json:"lanIp"`
+	ReportedLANCIDR  string  `json:"reportedLanCidr,omitempty"`
 	UptimeSeconds    int64   `json:"uptimeSeconds,omitempty"`
 	CPUPercent       float64 `json:"cpuPercent,omitempty"`
 	MemoryTotalBytes int64   `json:"memoryTotalBytes,omitempty"`
@@ -79,6 +80,7 @@ type envelope struct {
 	CPUPercent       float64      `json:"cpuPercent,omitempty"`
 	MemoryTotalBytes int64        `json:"memoryTotalBytes,omitempty"`
 	MemoryUsedBytes  int64        `json:"memoryUsedBytes,omitempty"`
+	ReportedLANCIDR  string       `json:"reportedLanCidr,omitempty"`
 }
 type ScanResult struct {
 	IP               string `json:"ip"`
@@ -337,22 +339,70 @@ func websocketEndpoint(raw string) (string, error) {
 	return u.String(), nil
 }
 func hostname() string { h, _ := os.Hostname(); return h }
-func lanIP() string {
+
+// lanNetwork returns one address and its actual prefix from the same suitable
+// LAN interface. It is reporting-only: the server never treats it as authority
+// to expand a gateway's allowlist.
+func lanNetwork() (string, string) {
 	ifaces, _ := net.Interfaces()
-	for _, i := range ifaces {
-		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
+	type candidate struct {
+		ip, cidr string
+		score    int
+	}
+	var best *candidate
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || excludedLANInterface(iface.Name) {
 			continue
 		}
-		as, _ := i.Addrs()
-		for _, a := range as {
-			ip, _, _ := net.ParseCIDR(a.String())
-			if ip != nil && ip.To4() != nil {
-				return ip.String()
+		physical := isPhysicalInterface(iface.Name)
+		addrs, _ := iface.Addrs()
+		for _, addr := range addrs {
+			ip, network, err := net.ParseCIDR(addr.String())
+			if err != nil || ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			v4 := ip.To4()
+			ones, bits := network.Mask.Size()
+			if !v4.IsPrivate() || bits != 32 || ones >= 31 {
+				continue
+			}
+			score := 10
+			if physical {
+				score += 100
+			}
+			if strings.HasPrefix(iface.Name, "en") || strings.HasPrefix(iface.Name, "eth") || strings.HasPrefix(iface.Name, "wl") {
+				score += 10
+			}
+			c := candidate{ip: v4.String(), cidr: (&net.IPNet{IP: v4.Mask(network.Mask), Mask: network.Mask}).String(), score: score}
+			if best == nil || c.score > best.score || (c.score == best.score && c.cidr < best.cidr) {
+				best = &c
 			}
 		}
 	}
-	return ""
+	if best == nil {
+		return "", ""
+	}
+	return best.ip, best.cidr
 }
+
+func excludedLANInterface(name string) bool {
+	n := strings.ToLower(name)
+	for _, prefix := range []string{"lo", "docker", "br-", "virbr", "veth", "cni", "flannel", "cali", "tun", "tap", "wg", "tailscale", "zt"} {
+		if n == prefix || strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPhysicalInterface(name string) bool {
+	// Linux exposes a device symlink for hardware NICs. Other supported OSes
+	// simply lack this hint, so interface-name filtering still applies.
+	_, err := os.Stat(filepath.Join("/sys/class/net", name, "device"))
+	return err == nil
+}
+
+func lanIP() string { ip, _ := lanNetwork(); return ip }
 func allowedIP(ip string, networks []string) bool {
 	p := net.ParseIP(ip)
 	if p == nil {
@@ -540,7 +590,8 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	}
 	collector := &metricsCollector{}
 	initialMetrics := collector.snapshot()
-	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: "0.3.0", KernelVersion: kernelVersion(), LANIP: lanIP(), UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
+	lanIP, reportedLANCIDR := lanNetwork()
+	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: "0.3.1", KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
 	streams := map[string]*stream{}
 	var smu sync.Mutex
 	bound := false
@@ -741,7 +792,8 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 		select {
 		case <-ticker.C:
 			metrics := collector.snapshot()
-			_ = send(envelope{Type: "HEARTBEAT", GatewayID: id, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
+			_, reportedLANCIDR := lanNetwork()
+			_ = send(envelope{Type: "HEARTBEAT", GatewayID: id, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
 		case <-readErr:
 			smu.Lock()
 			for _, s := range streams {

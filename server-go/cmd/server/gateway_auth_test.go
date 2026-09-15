@@ -115,11 +115,22 @@ func TestUnauthenticatedHeartbeatCannotChangeGateway(t *testing.T) {
 
 func TestAuthenticatedHeartbeatUpdatesGatewayMetrics(t *testing.T) {
 	a := &app{memory: map[string]*Gateway{"gw-metrics": {GatewayID: "gw-metrics", Status: "online"}}, conns: map[string]*agentConn{}, streams: map[string]*streamBridge{}}
-	g, err := a.heartbeat(context.Background(), "gw-metrics", heartbeatMessage{GatewayID: "gw-metrics", UptimeSeconds: 3600, CPUPercent: 12.5, MemoryTotalBytes: 8 << 30, MemoryUsedBytes: 3 << 30})
+	g, err := a.heartbeat(context.Background(), "gw-metrics", heartbeatMessage{GatewayID: "gw-metrics", ReportedLANCIDR: "192.168.7.0/23", UptimeSeconds: 3600, CPUPercent: 12.5, MemoryTotalBytes: 8 << 30, MemoryUsedBytes: 3 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if g.UptimeSeconds != 3600 || g.CPUPercent != 12.5 || g.MemoryTotalBytes != 8<<30 || g.MemoryUsedBytes != 3<<30 || g.LastHeartbeat == nil {
 		t.Fatalf("heartbeat metrics not retained: %+v", g)
+	}
+	if g.ReportedLANCIDR != "192.168.7.0/23" || len(g.AllowedNetworks) != 0 {
+		t.Fatalf("heartbeat LAN report must not alter authorization: %+v", g)
+	}
+}
+
+func TestLegacyHeartbeatDoesNotClearReportedLAN(t *testing.T) {
+	a := &app{memory: map[string]*Gateway{"gw-legacy": {GatewayID: "gw-legacy", Status: "online", ReportedLANCIDR: "10.20.0.0/16", AllowedNetworks: []string{"10.20.30.0/24"}}}, conns: map[string]*agentConn{}, streams: map[string]*streamBridge{}}
+	g, err := a.heartbeat(context.Background(), "gw-legacy", heartbeatMessage{GatewayID: "gw-legacy"})
+	if err != nil || g.ReportedLANCIDR != "10.20.0.0/16" || len(g.AllowedNetworks) != 1 || g.AllowedNetworks[0] != "10.20.30.0/24" {
+		t.Fatalf("legacy heartbeat must preserve report and authorization: gateway=%+v err=%v", g, err)
 	}
 }

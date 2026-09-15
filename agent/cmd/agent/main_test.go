@@ -106,6 +106,19 @@ func TestGatewayMetricParsers(t *testing.T) {
 	}
 }
 
+func TestExcludedLANInterface(t *testing.T) {
+	for _, name := range []string{"lo", "docker0", "br-a", "veth123", "tailscale0", "wg0", "tun0"} {
+		if !excludedLANInterface(name) {
+			t.Errorf("%q must be excluded", name)
+		}
+	}
+	for _, name := range []string{"enp1s0", "eth0", "wlan0"} {
+		if excludedLANInterface(name) {
+			t.Errorf("%q unexpectedly excluded", name)
+		}
+	}
+}
+
 func TestReconnectDelayExponentialAndCapped(t *testing.T) {
 	for failures, want := range map[int]time.Duration{0: time.Second, 1: 2 * time.Second, 2: 4 * time.Second, 3: 8 * time.Second, 4: 16 * time.Second, 5: 32 * time.Second, 20: 32 * time.Second} {
 		if got := reconnectDelay(failures); got != want {
