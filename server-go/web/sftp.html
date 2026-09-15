@@ -1,0 +1,178 @@
+<!doctype html><link rel="stylesheet" href="/scrollbars.css?v=1">
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>SFTP 文件管理</title>
+<style>:root{--ink:#10213a;--muted:#64748b;--line:#dbe3ef;--blue:#2563eb;--surface:#fff;--canvas:#f5f8fc}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 15% 0,#dbeafe 0,transparent 32rem),var(--canvas);color:var(--ink);font:14px ui-sans-serif,system-ui,-apple-system,"Microsoft YaHei",sans-serif}.shell{max-width:1180px;margin:auto;padding:30px 22px 48px}.hero,.file-head,.path-row,.toolbar,.dialog-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.hero{align-items:flex-start;margin:4px 0 24px}.eyebrow{display:block;margin-bottom:7px;color:var(--blue);font-size:11px;font-weight:800;letter-spacing:.1em}.hero h1{margin:0;font-size:27px;letter-spacing:-.6px}.hero p{margin:7px 0 0;color:var(--muted)}.status{min-width:160px;padding:10px 13px;border:1px solid var(--line);border-radius:12px;background:#ffffffb8;color:var(--muted);font-size:13px;text-align:right}.status:not(:empty)::before{content:"●";margin-right:6px;color:#10b981}.status.loading::before{color:#f59e0b}.status.success::before{color:#10b981}.status.error{color:#b91c1c}.status.error::before{color:#ef4444}.card{margin-top:14px;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:0 16px 36px #1e293b0c}.path-row{align-items:end}.path-row label{flex:1}label{display:grid;gap:6px;color:#475569;font-size:12px;font-weight:700}input,button{font:inherit}input{width:100%;min-height:39px;padding:9px 10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:var(--ink);outline:none}input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}input[type=file]{padding:7px}button{min-height:39px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#334155;font-weight:700;cursor:pointer}button:hover{border-color:var(--blue);color:var(--blue)}button:disabled{opacity:.5;cursor:not-allowed}.primary{border-color:var(--blue);background:var(--blue);color:#fff}.primary:hover{border-color:#1d4ed8;background:#1d4ed8;color:#fff}.toolbar{justify-content:flex-start;margin-top:14px;padding-top:14px;border-top:1px solid #edf1f6}.toolbar label{min-width:260px}.file-card{padding:0;overflow:hidden}.file-head{padding:17px 18px;border-bottom:1px solid var(--line)}.file-head h2{margin:0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:720px}th{background:#f8fafc;color:#475569;font-size:12px;text-align:left}td,th{padding:13px 16px;border-bottom:1px solid #edf1f6;vertical-align:middle}td:first-child{font-weight:700}.actions{display:flex;gap:6px}.actions button{min-height:32px;padding:5px 8px;font-size:12px}.danger:hover{border-color:#ef4444;color:#b91c1c}.empty{padding:34px;text-align:center;color:var(--muted)}dialog{width:420px;max-width:calc(100% - 32px);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 24px 80px #0f172a33}dialog::backdrop{background:#0f172a80}.dialog-actions{justify-content:flex-end;margin-top:18px}@media(max-width:760px){input,button{font-size:16px}.shell{padding:20px 14px}.hero{display:block}.status{margin-top:14px;text-align:left}.path-row,.toolbar{align-items:stretch;flex-direction:column}.toolbar label{min-width:0;width:100%}.path-row button,.toolbar button{width:100%}}</style>
+<style>.hero-actions{display:flex;align-items:center;gap:8px}.status{min-width:0;max-width:300px;padding:7px 10px;border-radius:999px;line-height:1.25;text-align:left}.toolbar{align-items:flex-end;flex-wrap:wrap}.file-picker{display:flex;grid-template-columns:none;align-items:center;gap:8px;min-width:250px;min-height:39px;padding:4px 5px 4px 10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff}.file-picker input{position:absolute;width:1px;height:1px;padding:0;border:0;clip:rect(0,0,0,0);overflow:hidden;white-space:nowrap}.file-picker-button{display:inline-flex;align-items:center;min-height:30px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-size:12px;font-weight:700}.file-picker:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px #dbeafe}.file-count{min-width:0;overflow:hidden;color:var(--muted);font-size:12px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}.file-head{align-items:center}.file-head>div{min-width:0}.selection-tools{display:flex;align-items:center;gap:8px}.selection-count{color:var(--muted);font-size:12px;font-weight:700;white-space:nowrap}.select-cell{width:42px;text-align:center}.select-cell input,.select-all{-webkit-appearance:none;appearance:none;display:inline-grid;place-content:center;width:18px;min-width:18px;height:18px;min-height:18px;margin:0;padding:0;vertical-align:middle;border:1.5px solid #aeb6ca;border-radius:5px;background:#fff;cursor:pointer;transition:border-color .16s,background .16s,box-shadow .16s}.select-cell input::after,.select-all::after{content:"";width:8px;height:4px;border:solid #fff;border-width:0 0 2px 2px;transform:rotate(-45deg) translate(1px,-1px) scale(0);transition:transform .12s ease}.select-cell input:checked,.select-all:checked,.select-cell input:indeterminate,.select-all:indeterminate{border-color:#625ee8;background:#625ee8}.select-cell input:checked::after,.select-all:checked::after{transform:rotate(-45deg) translate(1px,-1px) scale(1)}.select-cell input:indeterminate::after,.select-all:indeterminate::after{width:8px;height:2px;border:0;border-radius:2px;background:#fff;transform:scale(1)}.select-cell input:focus-visible,.select-all:focus-visible{outline:3px solid rgba(98,94,232,.25);outline-offset:2px}.select-cell input:disabled,.select-all:disabled{border-color:#d3d8e5;background:#eef0f6;cursor:not-allowed;opacity:.7}.select-cell input:disabled:checked,.select-all:disabled:checked,.select-cell input:disabled:indeterminate,.select-all:disabled:indeterminate{border-color:#aaa9df;background:#aaa9df}.name-cell{max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.actions{display:flex;flex-wrap:wrap;gap:6px;min-width:188px}.actions button{white-space:nowrap}.muted{color:var(--muted)}@media(max-width:760px){.hero-actions{margin-top:14px}.hero-actions .status{flex:1;margin-top:0}.file-picker{width:100%;min-width:0}.selection-tools{width:100%;justify-content:space-between}.file-head{align-items:flex-start;flex-direction:column}.select-cell{width:auto;text-align:left}.table-wrap tbody td.select-cell{display:flex;grid-template-columns:none}.table-wrap tbody td.select-cell::before{content:'选择';margin-right:8px}.table-wrap tbody td.name-cell{max-width:none;overflow:visible;text-overflow:clip;white-space:normal}.table-wrap tbody td:nth-child(6){display:block;padding-top:9px}.table-wrap tbody td:nth-child(6)::before{display:block;margin-bottom:7px;content:'操作'}} </style>
+<main class="shell">
+<header class="hero">
+<div>
+<span class="eyebrow">GATEWAY · SFTP</span>
+<h1>文件管理</h1>
+<p>使用此设备或网关已保存的 SSH 身份连接；浏览器不会接收账号、密码或私钥。</p>
+</div>
+<div class="hero-actions">
+<div id="msg" class="status" role="status">
+</div>
+<button id="close" class="danger" type="button">结束并关闭</button>
+</div>
+</header>
+<section class="card file-card workspace">
+<div class="workspace-top">
+<div class="workspace-actions">
+<label class="file-picker">
+<input id="file" type="file" multiple aria-describedby="fileCount">
+<span class="file-picker-button">上传文件</span>
+<span id="fileCount" class="file-count">未选择文件</span>
+</label>
+<button id="mkdir">新建目录</button>
+</div>
+<div class="selection-tools" hidden>
+<span id="selectionCount" class="selection-count">选中 0 项</span>
+<button id="batchDownload" title="最多 64 个普通文件，合计不超过 256 MiB" disabled>下载所选 ZIP</button>
+<button id="batchRemove" class="danger" disabled>删除所选</button>
+</div>
+</div>
+<div class="path-row workspace-path">
+<label>当前路径<input id="path" value="/tmp" spellcheck="false">
+</label>
+<button id="parent">上级目录</button>
+<button id="load" class="primary">刷新</button>
+</div>
+</div>
+<div class="workspace-list">
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th class="select-cell">
+<input id="selectAll" class="select-all" type="checkbox" aria-label="全选当前目录">
+</th>
+<th>名称</th>
+<th>大小</th>
+<th>权限</th>
+<th>修改时间</th>
+<th>操作</th>
+</tr>
+</thead>
+<tbody id="rows">
+<tr>
+<td colspan="6" class="empty">正在连接已配置的 SSH 身份…</td>
+</tr>
+</tbody>
+</table>
+</div>
+<footer class="workspace-foot">ZIP：最多 64 个普通文件，合计不超过 256 MiB。目录不会递归下载。</footer>
+</div>
+</section>
+</main>
+<dialog id="nameDialog" aria-labelledby="nameTitle">
+<form method="dialog">
+<h2 id="nameTitle">输入名称</h2>
+<label>名称<input id="nameValue" required maxlength="255" autocomplete="off">
+</label>
+<div class="dialog-actions">
+<button value="cancel" formnovalidate>取消</button>
+<button class="primary" value="ok">确认</button>
+</div>
+</form>
+</dialog>
+<dialog id="removeDialog" aria-labelledby="removeTitle">
+<form method="dialog">
+<h2 id="removeTitle">删除文件</h2>
+<p id="removeTarget">
+</p>
+<p class="muted">删除后无法在此处撤销。</p>
+<div class="dialog-actions">
+<button value="cancel">取消</button>
+<button class="danger" value="remove">确认删除</button>
+</div>
+</form>
+</dialog>
+<script src="/auth.js?v=20260910-idle30"></script><script src="/host-trust.js"></script><script src="/time.js"></script><script>
+const id=new URLSearchParams(location.search).get('session'),url='/api/v1/sessions/'+encodeURIComponent(id),$=x=>document.getElementById(x),base=()=> $('path').value.replace(/\/$/,'')||'/';
+let pageToken=RemoteOpsAuth.token(),loadedPath=null,sessionClosed=false,busy=false,entries=[],selected=new Map(),loadGeneration=0,restoring=true;
+function say(x,kind='success'){$('msg').textContent=x;$('msg').className='status '+kind}
+function controls(enabled){for(const key of ['path','load','parent','mkdir','file'])$(key).disabled=!enabled||busy;for(const node of $('rows').querySelectorAll('button,input'))node.disabled=!enabled||busy;updateSelectionControls()}
+function setBusy(value){busy=value;controls(Boolean(id&&pageToken))}
+function requireSession(){if(!id)throw Error('缺少会话 ID，请从管理页重新打开文件管理');RemoteOpsAuth.requireToken()}
+function checked(action,allowBusy=false){return async(...args)=>{try{requireSession();if(busy&&!allowBusy)throw Error('当前操作尚未完成，请稍候');return await action(...args)}catch(e){say(e.message,'error')}}}
+function closeSession(){if(sessionClosed||!id||!RemoteOpsAuth.token())return;sessionClosed=true;RemoteOpsAuth.request(url,{method:'DELETE',keepalive:true}).catch(()=>{})}
+function fullPath(folder,name){const clean=folder.replace(/\/+$/,'');return (clean?clean:'')+'/'+name}
+function clearSelection(){selected.clear();updateSelectionControls()}
+function updateSelectionControls(){const count=selected.size,total=entries.length,all=total>0&&count===total,zip=$('batchDownload'),tools=$('selectionCount').parentElement;$('selectionCount').textContent='选中 '+count+' 项';if(tools)tools.hidden=count===0;$('batchRemove').disabled=busy||count===0;if(zip)zip.disabled=busy||count===0;$('selectAll').checked=all;$('selectAll').indeterminate=count>0&&!all;$('selectAll').disabled=busy||total===0}
+function updateFileCount(){const files=[...$('file').files];$('fileCount').textContent=files.length?(files.length===1?files[0].name:'已选择 '+files.length+' 个文件'):'未选择文件'}
+function askName(title,value=''){return new Promise(resolve=>{const dialog=$('nameDialog'),field=$('nameValue');$('nameTitle').textContent=title;field.value=value;dialog.returnValue='';dialog.onclose=()=>resolve(dialog.returnValue==='ok'?field.value.trim():null);dialog.showModal();field.focus();field.select()})}
+function confirmRemoval(items){return new Promise(resolve=>{const dialog=$('removeDialog'),sample=items.slice(0,4).map(item=>'• '+item.path).join('\n');$('removeTitle').textContent='删除所选项';$('removeTarget').textContent='确认删除 '+items.length+' 项？\n'+sample+(items.length>4?'\n…':'')+'\n目录仅在为空时可删除，不会递归删除。';dialog.returnValue='';dialog.onclose=()=>resolve(dialog.returnValue==='remove');dialog.showModal();dialog.querySelector('button[value="cancel"]').focus()})}
+RemoteOpsAuth.subscribe(state=>{if(state.token!==pageToken){pageToken=state.token;if(restoring&&state.reason==='login')return;$('file').value='';updateFileCount();entries=[];clearSelection();$('rows').innerHTML='';say(state.message||'登录状态已更改','error');controls(Boolean(id&&state.token))}})
+function render(){const rows=$('rows'),size=n=>{n=Number(n);const u=['B','KB','MB','GB'],i=Math.min(3,Math.floor(Math.log(Math.max(n,1))/Math.log(1024)));return(n/1024**i).toFixed(i?1:0)+' '+u[i]};rows.innerHTML='';for(const entry of entries){const path=fullPath(loadedPath,entry.name),chosen=selected.has(path),row=document.createElement('tr'),selectCell=document.createElement('td'),box=document.createElement('input');row.className=chosen?'is-selected':'';selectCell.className='select-cell';box.type='checkbox';box.disabled=busy;box.checked=chosen;box.setAttribute('aria-label','选择 '+entry.name);box.onchange=()=>{if(busy)return;box.checked?selected.set(path,{path,name:entry.name,isDir:entry.isDir}):selected.delete(path);row.classList.toggle('is-selected',box.checked);updateSelectionControls()};selectCell.appendChild(box);row.appendChild(selectCell);
+const name=document.createElement('td'),nameBody=document.createElement('button');name.className='name-cell '+(entry.isDir?'is-dir':'is-file');name.title=entry.name;name.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="'+(entry.isDir?'M1.5 4h5l1.4 1.5h6.6v7.5h-13z':'M3 1.5h6l3 3v10h-9z')+'"/></svg>';nameBody.className='file-name';nameBody.type='button';nameBody.disabled=busy||!entry.isDir;nameBody.textContent=entry.name;if(entry.isDir)nameBody.onclick=()=>enter(entry.name);name.appendChild(nameBody);row.appendChild(name);for(const value of [size(entry.size),entry.mode,RemoteOpsTime.format(entry.modTime)]){const cell=document.createElement('td');cell.textContent=value;row.appendChild(cell)}
+const actions=document.createElement('td'),actionList=document.createElement('div');actions.className='action-cell';actionList.className='actions';for(const [text,fn] of (entry.isDir?[['重命名',()=>renameEntry(path,entry.name)]]:[['下载',()=>down(path,entry.name)],['重命名',()=>renameEntry(path,entry.name)]])){const b=document.createElement('button');b.disabled=busy;b.textContent=text;b.onclick=fn;actionList.appendChild(b)}const remove=document.createElement('button');remove.disabled=busy;remove.className='danger';remove.textContent='删除';remove.onclick=()=>removeEntries([{path,name:entry.name,isDir:entry.isDir}]);actionList.appendChild(remove);actions.appendChild(actionList);row.appendChild(actions);rows.appendChild(row)}if(!entries.length)rows.innerHTML='<tr><td colspan="6" class="empty">当前目录为空</td></tr>';updateSelectionControls()}
+const load=checked(async(keepPaths=new Set())=>{if(!(keepPaths instanceof Set))keepPaths=new Set();const requestedPath=base(),generation=++loadGeneration;clearSelection();setBusy(true);say('正在加载 '+requestedPath,'loading');try{const x=await RemoteOpsAuth.json(url+'/sftp/list',{method:'POST',body:JSON.stringify({path:requestedPath})});if(generation!==loadGeneration)return false;loadedPath=requestedPath;entries=x.entries||[];for(const entry of entries){const path=fullPath(loadedPath,entry.name);if(keepPaths.has(path))selected.set(path,{path,name:entry.name,isDir:entry.isDir})}render();say('已加载 '+entries.length+' 项','success');return true}finally{if(generation===loadGeneration)setBusy(false)}},true)
+function enter(name){$('path').value=fullPath(base(),name);return load()}function parent(){const current=base();if(current==='/')return;const parts=current.split('/');parts.pop();$('path').value=parts.join('/')||'/';return load()}
+const down=checked(async(path,name)=>{if(loadedPath===null)throw Error('请先加载目录');const response=await RemoteOpsAuth.request(url+'/sftp/download?path='+encodeURIComponent(path));const link=document.createElement('a'),objectURL=URL.createObjectURL(await response.blob());link.href=objectURL;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(objectURL),1000)})
+const removeEntries=checked(async(items)=>{if(!items.length||!await confirmRemoval(items))return;setBusy(true);const failed=[];try{for(const item of items){try{await RemoteOpsAuth.json(url+'/sftp/remove',{method:'POST',body:JSON.stringify({path:item.path})})}catch(error){failed.push({...item,error:error.message||'删除失败'})}}const keep=new Set(failed.map(item=>item.path));await load(keep);say(failed.length?('已删除 '+(items.length-failed.length)+' 项；失败：'+failed.map(item=>item.path+'（'+item.error+'）').join('、')):'已删除 '+items.length+' 项',failed.length?'error':'success')}finally{setBusy(false)}})
+const renameEntry=checked(async(path,name)=>{const next=await askName('重命名',name),clean=next&&next.trim();if(next===null)return;if(!clean||clean===name||clean.includes('/')||clean.includes('\\'))return say('请输入同目录下的新名称','error');if(loadedPath===null)throw Error('请先加载目录');await RemoteOpsAuth.json(url+'/sftp/rename',{method:'POST',body:JSON.stringify({path,destination:fullPath(loadedPath,clean)})});if(await load())say('重命名成功')})
+let uploadPath=null;$('load').onclick=()=>load();$('parent').onclick=parent;$('mkdir').onclick=checked(async()=>{if(loadedPath===null)throw Error('请先加载目录');const folder=loadedPath,name=await askName('新建目录');if(!name)return;await RemoteOpsAuth.json(url+'/sftp/mkdir',{method:'POST',body:JSON.stringify({path:fullPath(folder,name)})});if(await load())say('创建成功')});$('file').onclick=()=>{uploadPath=loadedPath};$('file').onchange=checked(async()=>{const input=$('file'),files=[...input.files],folder=uploadPath;if(!files.length){uploadPath=null;updateFileCount();return}if(!folder)throw Error('请先加载目录');setBusy(true);const failed=[];try{for(const file of files){const data=new FormData();data.append('path',fullPath(folder,file.name));data.append('file',file);try{await RemoteOpsAuth.request(url+'/sftp/upload',{method:'POST',body:data})}catch(error){failed.push(file.name+'（'+(error.message||'上传失败')+'）')}}if(await load())say(failed.length?('已上传 '+(files.length-failed.length)+' 个；失败：'+failed.join('、')):'已上传 '+files.length+' 个文件',failed.length?'error':'success')}finally{input.value='';uploadPath=null;updateFileCount();setBusy(false)}});$('selectAll').onchange=()=>{if(busy)return;if($('selectAll').checked)for(const entry of entries){const path=fullPath(loadedPath,entry.name);selected.set(path,{path,name:entry.name,isDir:entry.isDir})}else clearSelection();render()};$('batchRemove').onclick=()=>removeEntries([...selected.values()]);
+$('path').onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();if(!busy)load()}};$('close').onclick=()=>{closeSession();window.close()};window.addEventListener('pagehide',closeSession);controls(Boolean(id&&pageToken));updateFileCount();if(!id)say('缺少会话 ID，请从管理页重新打开文件管理');else (async()=>{await RemoteOpsAuth.restore();pageToken=RemoteOpsAuth.token();restoring=false;controls(Boolean(id&&pageToken));if(!pageToken)return say('请先在管理页登录','error');const trust=await RemoteOpsHostTrust.gate(id);if(trust.ok||trust.state==='trusted')load();else say(trust.reason||'SSH 主机密钥未确认，未建立文件管理连接。','error')})().catch(e=>say(RemoteOpsHostTrust.message(e),'error'));
+</script>
+<script>
+(()=>{const table=document.querySelector('.file-card table'),cols=document.createElement('colgroup');cols.innerHTML='<col class="col-select"><col class="col-name"><col class="col-size"><col class="col-mode"><col class="col-time"><col class="col-actions">';table.prepend(cols);const button=$('batchDownload');button.onclick=checked(async()=>{const items=[...selected.values()],dirs=items.filter(item=>item.isDir);if(dirs.length)return say('ZIP 下载仅支持普通文件；请取消选择目录：'+dirs.map(item=>item.name).join('、'),'error');const names=new Set();for(const item of items){if(names.has(item.name))return say('ZIP 内文件名重复，无法安全创建归档','error');names.add(item.name)}const query=new URLSearchParams();for(const item of items)query.append('path',item.path);const queryText=query.toString();if(queryText.length>8192)return say('所选路径过长，请减少选择后重试','error');await RemoteOpsAuth.json(url+'/sftp/download-zip?'+queryText+'&preflight=1');let frame=document.getElementById('sftpZipDownload');if(!frame){frame=document.createElement('iframe');frame.id='sftpZipDownload';frame.name='sftpZipDownload';frame.hidden=true;document.body.appendChild(frame)}const link=document.createElement('a');link.href=url+'/sftp/download-zip?'+queryText;link.target=frame.name;link.hidden=true;document.body.appendChild(link);link.click();link.remove();say('ZIP 下载已开始','success')});updateSelectionControls()})();
+</script>
+<style>.shell{max-width:1240px}
+.shell>.card:not(.file-card){display:none}
+.file-card{margin-top:0;border-radius:18px;overflow:visible;box-shadow:0 18px 42px #1e293b12}
+.workspace-top,.workspace-path{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid #e7edf5}
+.workspace-top{justify-content:space-between}
+.workspace-actions,.workspace-selection{display:flex;align-items:center;gap:8px}
+.workspace-selection[hidden]{display:none}
+.workspace-path{padding-block:10px;background:#fbfdff}
+.workspace-path label{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+.workspace-path label>input{min-width:0;min-height:34px;border:0;background:transparent;box-shadow:none}
+.workspace-path button{min-height:34px;padding:5px 9px}
+.file-picker{min-width:auto;border:0;padding:0;background:transparent}
+.file-picker-button{min-height:36px;background:var(--blue);border-color:var(--blue);color:#fff}
+.file-picker-button::before{content:'↑';margin-right:5px}
+.file-count{display:none}
+.workspace-foot{padding:12px 18px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}
+.file-card td:first-child{font-weight:400}
+.name-cell::before{content:'▸';display:inline-block;margin-right:8px;color:#64748b}
+.actions{min-width:0}
+.actions button{border-color:transparent;background:transparent;color:#475569}
+.actions button:hover{background:#eff6ff;border-color:#bfdbfe}
+.workspace-selection button{min-height:34px;padding:6px 10px}
+.status:empty{display:none}
+@media(max-width:760px){.workspace-top,.workspace-path{align-items:stretch;flex-direction:column}
+.workspace-actions,.workspace-selection{flex-wrap:wrap}
+.workspace-path label{width:100%}
+.workspace-foot{font-size:11px}
+.workspace-selection{justify-content:flex-start}
+}
+</style>
+<script>document.addEventListener('load',event=>{const frame=event.target;if(!frame||frame.id!=='sftpZipDownload')return;try{const doc=frame.contentDocument,text=doc&&doc.body&&doc.body.textContent.trim();if(text){const msg=document.getElementById('msg');msg.textContent=text.slice(0,240);msg.className='status error'}}catch(_){ }},true)</script>
+<style>.file-card table{table-layout:fixed;min-width:760px}.col-select{width:44px}.col-size{width:92px}.col-mode{width:118px}.col-time{width:168px}.col-actions{width:202px}.col-name{width:auto}.file-card th:last-child,.file-card td:last-child{text-align:right}.file-card .actions{justify-content:flex-end}@media(max-width:760px){.file-card table{table-layout:auto;min-width:0}.file-card colgroup{display:none}.file-card th:last-child,.file-card td:last-child{text-align:left}.file-card .actions{justify-content:flex-start}}</style>
+<style>@media(max-width:760px){.table-wrap tbody td:nth-child(2)::before{content:'名称'}.table-wrap tbody td:nth-child(3)::before{content:'大小'}.table-wrap tbody td:nth-child(4)::before{content:'权限'}.table-wrap tbody td:nth-child(5){display:grid;padding:5px 0}.table-wrap tbody td:nth-child(5)::before{display:block;margin:0;content:'修改时间'}}</style>
+<style>
+@media(max-width:760px){
+  .table-wrap{overflow:visible}
+  .table-wrap table{min-width:0}
+  .table-wrap thead{display:none}
+  .table-wrap table,.table-wrap tbody,.table-wrap tr,.table-wrap td{display:block}
+  .table-wrap tbody tr{padding:11px 14px;border-bottom:1px solid #edf1f6}
+  .table-wrap tbody tr:last-child{border-bottom:0}
+  .table-wrap tbody td{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;padding:5px 0;border:0;min-width:0;overflow-wrap:anywhere}
+  .table-wrap tbody td::before{color:#64748b;font-size:12px;font-weight:700}
+  .table-wrap tbody td:nth-child(1)::before{content:'名称'}
+  .table-wrap tbody td:nth-child(2)::before{content:'大小'}
+  .table-wrap tbody td:nth-child(3)::before{content:'权限'}
+  .table-wrap tbody td:nth-child(4)::before{content:'修改时间'}
+  .table-wrap tbody td:nth-child(5){display:block;padding-top:9px}
+  .table-wrap tbody td:nth-child(5)::before{display:block;margin-bottom:7px;content:'操作'}
+  .table-wrap tbody td.empty::before{display:none}
+  .table-wrap .actions{display:flex;flex-wrap:wrap;gap:7px}
+  .table-wrap .actions button{flex:1 1 30%;min-width:82px}
+}
+</style><style>/* Platform-native checkbox theme; keep semantics and browser accessibility. */.select-cell input,.select-all{-webkit-appearance:auto;appearance:auto;accent-color:#625ee8;width:18px;min-width:18px;height:18px;min-height:18px;border-radius:5px;cursor:pointer}.select-cell input:checked,.select-all:checked,.select-cell input:indeterminate,.select-all:indeterminate{accent-color:#625ee8}.select-cell input:focus,.select-all:focus{border-color:initial;box-shadow:none}.select-cell input:focus-visible,.select-all:focus-visible{outline:0;box-shadow:0 0 0 3px rgba(98,94,232,.22)}.select-cell input:disabled,.select-all:disabled{cursor:not-allowed;opacity:.55}</style>
+<style>.workspace-path label{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap}.workspace-path label>input{flex:1;min-width:0}.name-cell{max-width:none;overflow:visible;vertical-align:middle}.name-cell::before{display:none}.name-cell svg{width:16px;height:16px;fill:none;stroke:#64748b;stroke-width:1.4;vertical-align:middle}.file-name{display:inline-block;max-width:calc(100% - 28px);min-height:0;margin-left:8px;padding:0;border:0;background:transparent;overflow:hidden;color:inherit;text-align:left;text-overflow:ellipsis;vertical-align:middle;white-space:nowrap}.file-name:not(:disabled){cursor:pointer}.name-cell.is-dir svg{fill:#dbeafe;stroke:#2563eb}.action-cell{vertical-align:middle}.action-cell .actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}.file-card tbody tr.is-selected{background:#eff6ff}@media(max-width:760px){.workspace-path label{white-space:normal}}</style>

@@ -1,0 +1,28 @@
+const fs = require('fs');
+const html = fs.readFileSync('server-go/web/admin.html', 'utf8');
+const css = fs.readFileSync('server-go/web/admin-ui.css', 'utf8');
+for (const script of [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x => x[1])) new Function(script);
+if (html.includes('id="scanStatus"') || /\$\('scanStatus'\)/.test(html)) throw new Error('retired top scan status remains');
+const start = html.indexOf('function latestGatewayScan(');
+const end = html.indexOf('async function loadCanteenScans', start);
+const progress = new Function('canteenScans', 'scanClientErrors', 'scanDisplay', 'esc', `${html.slice(start, end)};return {latestGatewayScan,scanProgressMarkup}`)(
+  { gw: [{ id: 'old', status: 'completed', createdAt: '2026-09-10T00:00:00Z' }, { id: 'new', status: 'running', createdAt: '2026-09-10T01:00:00Z' }] },
+  { fail: 'gateway offline' }, {},
+  value => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+);
+if (progress.latestGatewayScan('gw').id !== 'new') throw new Error('latest scan task selection failed');
+const historicOnly = new Function('task', 'scanDisplay', 'esc', `${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay=scanDisplay||{};return scanProgressMarkup('gw')`)({id:'historic',status:'completed',createdAt:'2026-09-10T00:00:00Z'}, {}, value=>String(value));
+if (historicOnly) throw new Error('completed scan history must not occupy the detail header after reload');
+for (const [status, label, style] of [['queued', '等待扫描', 'is-queued'], ['running', '扫描中', 'is-running'], ['completed', '扫描已完成', 'is-completed'], ['failed', '扫描失败', 'is-failed']]) {
+  const rendered = new Function('task', 'scanClientErrors', 'scanDisplay', 'esc', `${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay=scanDisplay||{};if(!['queued','running'].includes(task.status))scanDisplay.gw=task;return scanProgressMarkup('gw')`)({ id: status, status, createdAt: '2026-09-10T00:00:00Z' }, { failed: 'gateway offline' }, {}, value => String(value));
+  if (!rendered.includes(label) || !rendered.includes(style) || !rendered.includes('aria-live="polite"')) throw new Error(`${status} status render failed`);
+}
+const failed = new Function('task', 'scanClientErrors', 'scanDisplay', 'esc', `${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay={gw:task};return scanProgressMarkup('gw')`)({ id: 'failed', status: 'failed', createdAt: '2026-09-10T00:00:00Z' }, { failed: 'gateway offline' }, {}, value => String(value));
+if (!failed.includes('gateway offline')) throw new Error('ephemeral POST failure reason was dropped');
+const save = html.match(/async function saveGatewayScan\(event\)\{[\s\S]*?\nfunction loadScans/);
+if (!html.includes("scanSubmitGatewayID===gatewayId") || !html.includes("latestGatewayScan(gatewayId)?.status") || !html.includes("scheduleGatewayScanPoll()") || !html.includes('hideGatewayScan(gatewayId,current.id)')) throw new Error('duplicate-submit or status update guard missing');
+if (!html.includes("nonce!==scanPollNonce||activeGatewayID!==gatewayId||readRoute().view!=='canteen'")) throw new Error('stale/cross-gateway poll guard missing');
+if (!html.includes("current.status==='completed'") || !html.includes("await api('/api/v1/devices')")) throw new Error('completion does not refresh discovered devices');
+for (const required of ['.gateway-scan-progress', '.gateway-scan-progress.is-running .gateway-scan-track i', '@media(prefers-reduced-motion:reduce)', '.gateway-scan-control']) if (!css.includes(required)) throw new Error(`missing scan progress CSS: ${required}`);
+if (!css.includes('.gateway-scan-control .gateway-scan-progress{order:-1}')) throw new Error('scan progress is not visually left of the scan button');
+console.log('scan progress rendering and stale-task guards: PASS');

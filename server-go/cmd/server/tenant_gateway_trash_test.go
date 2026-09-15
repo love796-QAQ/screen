@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestTenantGatewayTrashPostgres(t *testing.T) {
+	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Skip(err)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err = db.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var org, dept, user, role, unbound, bound, device string
+	must := func(e error) {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('gateway-trash-it') RETURNING id::text`).Scan(&org))
+	defer func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text=$1`, device)
+		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE gateway_id IN ($1,$2)`, unbound, bound)
+		_, _ = db.ExecContext(ctx, `DELETE FROM canteens WHERE id::text=$1`, dept)
+		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text=$1`, org)
+		_, _ = db.ExecContext(ctx, `DELETE FROM users WHERE id::text=$1`, user)
+	}()
+	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,'d') RETURNING id::text`, org).Scan(&dept))
+	must(db.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,role) VALUES('gateway-trash-user','x','operator') RETURNING id::text`).Scan(&user))
+	must(db.QueryRowContext(ctx, `INSERT INTO organization_roles(school_id,name,system_key) VALUES($1::uuid,'admin','org_admin') RETURNING id::text`, org).Scan(&role))
+	var membership string
+	must(db.QueryRowContext(ctx, `INSERT INTO organization_memberships(user_id,school_id,department_id) VALUES($1::uuid,$2::uuid,$3::uuid) RETURNING id::text`, user, org, dept).Scan(&membership))
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO organization_membership_roles(membership_id,role_id) VALUES($1::uuid,$2::uuid)`, membership, role)
+		return e
+	}())
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO gateways(gateway_id,public_key,status) VALUES('gw-trash-unbound','k','pending')`)
+		return e
+	}())
+	unbound = "gw-trash-unbound"
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO gateway_assignment_history(gateway_id,school_id,canteen_id,generation,state) SELECT id,$1::uuid,$2::uuid,1,'unbound' FROM gateways WHERE gateway_id=$3`, org, dept, unbound)
+		return e
+	}())
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name) SELECT id,'keep' FROM gateways WHERE gateway_id=$1 RETURNING id::text`, unbound).Scan(&device))
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES('gw-trash-bound',$1::uuid,'k','online')`, dept)
+		return e
+	}())
+	bound = "gw-trash-bound"
+	app := &app{db: db, operatorTokens: map[string]loginSession{credentialHash("t"): {UserID: user, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}}}
+	var debugOrg string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(h.school_id::text,'') FROM gateways g LEFT JOIN LATERAL (SELECT school_id FROM gateway_assignment_history WHERE gateway_id=g.id ORDER BY occurred_at DESC LIMIT 1) h ON true WHERE g.gateway_id=$1 AND g.canteen_id IS NULL AND g.deleted_at IS NULL FOR UPDATE OF g`, unbound).Scan(&debugOrg); err != nil || debugOrg != org {
+		t.Fatalf("trash ownership SQL failed org=%q want=%q err=%v", debugOrg, org, err)
+	}
+	if allowed, err := app.tenantOperationAllowed(ctx, user, org, "", "organization.manage"); err != nil || !allowed {
+		t.Fatalf("org admin gate allowed=%v err=%v", allowed, err)
+	}
+	req := func(method, id string) *http.Request {
+		r := httptest.NewRequest(method, "/", nil)
+		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "t"})
+		return r
+	}
+	boundRec := httptest.NewRecorder()
+	app.tenantGatewayTrash(boundRec, req(http.MethodDelete, bound), bound)
+	if boundRec.Code == http.StatusNoContent {
+		t.Fatal("bound gateway was deleted")
+	}
+	trashRec := httptest.NewRecorder()
+	app.tenantGatewayTrash(trashRec, req(http.MethodDelete, unbound), unbound)
+	if trashRec.Code != http.StatusNoContent {
+		t.Fatalf("trash=%d %s", trashRec.Code, trashRec.Body.String())
+	}
+	var deleted, kept int
+	must(db.QueryRowContext(ctx, `SELECT count(*) FROM gateways WHERE gateway_id=$1 AND deleted_at IS NOT NULL`, unbound).Scan(&deleted))
+	must(db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE id::text=$1`, device).Scan(&kept))
+	if deleted != 1 || kept != 1 {
+		t.Fatalf("trash lost business state deleted=%d device=%d", deleted, kept)
+	}
+	// Platform recovery returns the same physical row to pending without a bind.
+	_, err = db.ExecContext(ctx, `UPDATE users SET platform_admin=true WHERE id::text=$1`, user)
+	must(err)
+	restore := httptest.NewRecorder()
+	app.tenantGatewayRestore(restore, req(http.MethodPost, unbound), unbound)
+	if restore.Code != http.StatusOK {
+		t.Fatalf("restore=%d %s", restore.Code, restore.Body.String())
+	}
+}

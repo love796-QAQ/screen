@@ -1,0 +1,106 @@
+package main
+
+import (
+	"database/sql"
+	"net/http"
+)
+
+// tenantGatewayTrashList exposes only trashed rows owned by this organization.
+func (a *app) tenantGatewayTrashList(w http.ResponseWriter, r *http.Request, organizationID string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
+		return
+	}
+	rows, err := a.db.QueryContext(r.Context(), `SELECT g.gateway_id,COALESCE(g.name,''),g.deleted_at FROM gateways g JOIN gateway_assignment_history h ON h.gateway_id=g.id JOIN canteens c ON c.id=h.canteen_id WHERE c.school_id::text=$1 AND g.deleted_at IS NOT NULL ORDER BY g.deleted_at DESC`, organizationID)
+	if err != nil {
+		http.Error(w, "gateway trash unavailable", 503)
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name string
+		var deleted any
+		if rows.Scan(&id, &name, &deleted) == nil {
+			out = append(out, map[string]any{"gatewayId": id, "name": name, "deletedAt": deleted})
+		}
+	}
+	jsonOut(w, out)
+}
+
+// tenantGatewayTrash accepts only an unbound physical registry row. Devices
+// and credentials remain attached to the trashed business record.
+func (a *app) tenantGatewayTrash(w http.ResponseWriter, r *http.Request, physicalID string) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !a.auth(w, r) {
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "gateway trash unavailable", 503)
+		return
+	}
+	defer tx.Rollback()
+	var org string
+	err = tx.QueryRowContext(r.Context(), `SELECT COALESCE(h.school_id::text,'') FROM gateways g LEFT JOIN LATERAL (SELECT school_id FROM gateway_assignment_history WHERE gateway_id=g.id ORDER BY occurred_at DESC LIMIT 1) h ON true WHERE g.gateway_id=$1 AND g.canteen_id IS NULL AND g.deleted_at IS NULL FOR UPDATE OF g`, physicalID).Scan(&org)
+	if err == sql.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil || org == "" {
+		http.Error(w, "gateway trash unavailable", 503)
+		return
+	}
+	if !a.requireTenantOrganizationAdmin(w, r, org) {
+		return
+	}
+	var batch string
+	if err = tx.QueryRowContext(r.Context(), `SELECT gen_random_uuid()::text`).Scan(&batch); err != nil {
+		http.Error(w, "gateway trash unavailable", 503)
+		return
+	}
+	res, err := tx.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=now(),deleted_by=NULLIF($2,'')::uuid,status='pending',trash_batch=$3::uuid WHERE gateway_id=$1 AND canteen_id IS NULL AND deleted_at IS NULL`, physicalID, principal(r).UserID, batch)
+	if err != nil {
+		http.Error(w, "gateway trash failed", 503)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `INSERT INTO gateway_assignment_history(gateway_id,school_id,canteen_id,generation,state) SELECT g.id,$2::uuid,NULL,g.assignment_generation,'trashed' FROM gateways g WHERE g.gateway_id=$1`, physicalID, org); err != nil {
+		http.Error(w, "gateway trash failed", 503)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "gateway trash failed", 503)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (a *app) tenantGatewayRestore(w http.ResponseWriter, r *http.Request, physicalID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !a.requireTenantPlatformAdmin(w, r) {
+		return
+	}
+	res, err := a.db.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=NULL,deleted_by=NULL,trash_batch=NULL,status='pending' WHERE gateway_id=$1 AND canteen_id IS NULL AND deleted_at IS NOT NULL AND deleted_at>now()-interval '30 days'`, physicalID)
+	if err != nil {
+		http.Error(w, "gateway restore failed", 503)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		http.NotFound(w, r)
+		return
+	}
+	jsonOut(w, map[string]any{"gatewayId": physicalID, "status": "pending"})
+}

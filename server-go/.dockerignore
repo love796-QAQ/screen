@@ -1,0 +1,6 @@
+.git
+dist
+*.tar
+*.tar.gz
+Dockerfile.offline
+tmp

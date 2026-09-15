@@ -1,0 +1,5 @@
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY remote-ops-server /remote-ops-server
+COPY web /web
+EXPOSE 18080
+ENTRYPOINT ["/remote-ops-server"]

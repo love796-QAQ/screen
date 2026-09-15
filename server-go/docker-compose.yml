@@ -1,0 +1,42 @@
+services:
+  server:
+    build: .
+    image: remote-ops-server:latest
+    restart: unless-stopped
+    ports:
+      - "18080:18080"
+    environment:
+      LISTEN_ADDR: ":18080"
+      DATABASE_URL: postgres://remote_ops:remote_ops@postgres:5432/remote_ops?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      SSH_SECRET_KEY: ${SSH_SECRET_KEY:?set SSH_SECRET_KEY in .env}
+      # Set both values once for the first formal administrator account.
+      # The server stores only a bcrypt hash and does not reset an existing user.
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+    depends_on:
+      postgres:
+        # PostgreSQL starts before the server; the server performs its own
+        # database health check.  Using a container exec healthcheck here can
+        # fail on hosts whose /tmp tmpfs is exhausted by unrelated jobs.
+        condition: service_started
+      redis:
+        condition: service_started
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: remote_ops
+      POSTGRES_PASSWORD: remote_ops
+      POSTGRES_DB: remote_ops
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../server/db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+volumes:
+  pgdata:
+  redisdata:

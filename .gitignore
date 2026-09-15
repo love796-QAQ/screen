@@ -23,3 +23,11 @@ iso-build/config/
 
 # Go build outputs and deployment bundles
 /agent/dist/
+/server-go/dist/
+/server-go/backups/
+/server-go/test-artifacts/
+/server-go/test-results/
+/server-go/server-go/
+/server-go/*.tar
+/server-go/*-linux-amd64
+/server-go/*.ssh-terminal-*

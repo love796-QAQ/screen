@@ -1,0 +1,54 @@
+services:
+  server:
+    image: remote-ops-server:updated
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "${REMOTE_OPS_HOST_PORT:-18080}:18080"
+    environment:
+      LISTEN_ADDR: ":18080"
+      DATABASE_URL: postgres://remote_ops:remote_ops@postgres:5432/remote_ops?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      SSH_SECRET_KEY: ${SSH_SECRET_KEY:?set SSH_SECRET_KEY in .env}
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  postgres:
+    image: postgres:16-alpine
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: remote_ops
+      POSTGRES_PASSWORD: remote_ops
+      POSTGRES_DB: remote_ops
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: ${REMOTE_OPS_SCHEMA_FILE:-./schema.sql}
+        target: /docker-entrypoint-initdb.d/001-schema.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U remote_ops -d remote_ops"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  pgdata:
+  redisdata:

@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Settings tabs browser fixture</title>
+<nav class="settings-tabs" aria-label="平台管理设置"></nav><main id="managementRoot"></main><button id="refresh">刷新</button><button id="leave">离开设置</button><button id="return">返回设置</button><pre id="result"></pre>
+<script>
+const labels={organization:'组织与部门',members:'账号管理',roles:'角色与权限',identities:'SSH 身份库',trash:'回收站'},root=document.querySelector('#managementRoot'),tabs=document.querySelector('.settings-tabs'),state={activeTab:'organization',view:'settings'};
+function renderSettingsPage(){tabs.querySelectorAll('[data-settings]').forEach(button=>{const active=button.dataset.settings===state.activeTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',active)});root.replaceChildren();if(state.view!=='settings')return;const panel=document.createElement('section');panel.dataset.panel=state.activeTab;panel.textContent='内容：'+labels[state.activeTab];root.append(panel)}
+function showSettingsTab(tab){state.activeTab=tab;renderSettingsPage()}
+tabs.innerHTML=Object.entries(labels).map(([tab,label])=>`<button type="button" role="tab" data-settings="${tab}">${label}</button>`).join('');tabs.addEventListener('click',event=>{const button=event.target.closest('[data-settings]');if(button)showSettingsTab(button.dataset.settings)});
+document.querySelector('#refresh').onclick=renderSettingsPage;document.querySelector('#leave').onclick=()=>{state.view='overview';renderSettingsPage()};document.querySelector('#return').onclick=()=>{state.view='settings';renderSettingsPage()};renderSettingsPage();
+</script>

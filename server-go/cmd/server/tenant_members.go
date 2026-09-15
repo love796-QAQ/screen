@@ -1,0 +1,537 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"unicode"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// tenantMemberRequest intentionally references an existing global user.  A
+// membership never owns the user account, so organization administrators
+// cannot accidentally alter a user's global disabled state.
+type tenantMemberRequest struct {
+	UserID       string   `json:"userId"`
+	DepartmentID *string  `json:"departmentId"`
+	RoleIDs      []string `json:"roleIds"`
+}
+
+// Raw fields let PATCH distinguish an omitted field from JSON null.  In
+// particular, departmentId:null clears a member's primary department and an
+// empty roleIds array deliberately removes all roles.
+type tenantMemberPatchRequest struct {
+	DepartmentID json.RawMessage `json:"departmentId"`
+	State        *string         `json:"state"`
+	RoleIDs      json.RawMessage `json:"roleIds"`
+}
+
+type tenantCreateMemberAccountRequest struct {
+	Username     string   `json:"username"`
+	DisplayName  string   `json:"displayName"`
+	Password     string   `json:"password"`
+	DepartmentID *string  `json:"departmentId"`
+	RoleIDs      []string `json:"roleIds"`
+}
+
+// tenantCreateMemberAccount creates a fresh global operator and its first
+// organization relationship as one transaction. It never accepts a user ID,
+// so an organization administrator cannot adopt or alter an existing global
+// account (including one belonging to another organization).
+func (a *app) tenantCreateMemberAccount(w http.ResponseWriter, r *http.Request, organizationID string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
+		return
+	}
+	var body tenantCreateMemberAccountRequest
+	if !decodeManagementJSON(w, r, &body) {
+		return
+	}
+	body.Username = strings.TrimSpace(body.Username)
+	body.DisplayName = strings.TrimSpace(body.DisplayName)
+	if body.DisplayName == "" {
+		body.DisplayName = body.Username
+	}
+	if !validUsername(body.Username) || len(body.DisplayName) > 120 || strings.IndexFunc(body.DisplayName, unicode.IsControl) >= 0 || !validNewPassword(body.Password) || !tenantUniqueIDs(body.RoleIDs) {
+		http.Error(w, "invalid username, password, or roles", http.StatusBadRequest)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(body.Password), bcrypt.DefaultCost)
+	body.Password = ""
+	if err != nil {
+		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	departmentID := optionalID(body.DepartmentID)
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	var userID string
+	if err = tx.QueryRowContext(r.Context(), `INSERT INTO users(username,display_name,password_hash,role) VALUES($1,$2,$3,'operator') RETURNING id::text`, body.Username, body.DisplayName, string(hash)).Scan(&userID); err != nil {
+		http.Error(w, "username already exists", http.StatusConflict)
+		return
+	}
+	if !tenantMemberTargetsValid(r, tx, organizationID, userID, departmentID, body.RoleIDs) {
+		http.Error(w, "department or role unavailable in this organization", http.StatusBadRequest)
+		return
+	}
+	var membershipID string
+	if err = tx.QueryRowContext(r.Context(), `INSERT INTO organization_memberships(user_id,school_id,department_id,state) VALUES($1::uuid,$2::uuid,NULLIF($3,'')::uuid,'active') RETURNING id::text`, userID, organizationID, departmentID).Scan(&membershipID); err != nil {
+		http.Error(w, "membership could not be created", http.StatusServiceUnavailable)
+		return
+	}
+	if !tenantReplaceMemberRoles(r, tx, membershipID, body.RoleIDs) {
+		http.Error(w, "member roles could not be assigned", http.StatusServiceUnavailable)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "account could not be created", http.StatusServiceUnavailable)
+		return
+	}
+	roles := a.tenantMemberRoleViews(r, body.RoleIDs)
+	tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": userID, "username": body.Username, "displayName": body.DisplayName, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": "active", "roles": roles})
+}
+
+func (a *app) tenantMemberRoleViews(r *http.Request, roleIDs []string) []map[string]string {
+	out := []map[string]string{}
+	if len(roleIDs) == 0 {
+		return out
+	}
+	rows, err := a.db.QueryContext(r.Context(), `SELECT id::text,name,COALESCE(system_key,'') FROM organization_roles WHERE id=ANY($1::uuid[]) ORDER BY name,id`, roleIDs)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, key string
+		if rows.Scan(&id, &name, &key) == nil {
+			out = append(out, map[string]string{"id": id, "name": name, "systemKey": key})
+		}
+	}
+	return out
+}
+
+func (a *app) tenantMembers(w http.ResponseWriter, r *http.Request, organizationID string) {
+	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		a.tenantMembersList(w, r, organizationID)
+	case http.MethodPost:
+		var body tenantMemberRequest
+		if !decodeManagementJSON(w, r, &body) {
+			return
+		}
+		body.UserID = strings.TrimSpace(body.UserID)
+		if body.UserID == "" || !tenantUniqueIDs(body.RoleIDs) {
+			http.Error(w, "user and unique role ids are required", http.StatusBadRequest)
+			return
+		}
+		departmentID := optionalID(body.DepartmentID)
+		if !a.tenantMemberCreateAllowed(w, r, organizationID, body.UserID) {
+			return
+		}
+		if !a.tenantCreateMember(w, r, organizationID, body.UserID, departmentID, body.RoleIDs) {
+			return
+		}
+		tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": body.UserID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": "active", "roleIds": body.RoleIDs})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *app) tenantMembersList(w http.ResponseWriter, r *http.Request, organizationID string) {
+	rows, err := a.db.QueryContext(r.Context(), `
+SELECT m.user_id::text,u.username,COALESCE(NULLIF(u.display_name,''),u.username),COALESCE(m.department_id::text,''),m.state,
+       COALESCE(ro.id::text,''),COALESCE(ro.name,''),COALESCE(ro.system_key,'')
+FROM organization_memberships m
+JOIN users u ON u.id=m.user_id
+LEFT JOIN organization_membership_roles mr ON mr.membership_id=m.id
+LEFT JOIN organization_roles ro ON ro.id=mr.role_id AND ro.deleted_at IS NULL
+WHERE m.school_id=$1::uuid AND m.deleted_at IS NULL AND u.deleted_at IS NULL
+ORDER BY u.username,ro.name,ro.id`, organizationID)
+	if err != nil {
+		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer rows.Close()
+	byUser := map[string]map[string]any{}
+	order := []string{}
+	for rows.Next() {
+		var userID, username, displayName, departmentID, state, roleID, roleName, systemKey string
+		if err := rows.Scan(&userID, &username, &displayName, &departmentID, &state, &roleID, &roleName, &systemKey); err != nil {
+			http.Error(w, "members unavailable", http.StatusInternalServerError)
+			return
+		}
+		item := byUser[userID]
+		if item == nil {
+			item = map[string]any{"userId": userID, "username": username, "displayName": displayName, "state": state, "roles": []map[string]string{}}
+			if departmentID != "" {
+				item["departmentId"] = departmentID
+			}
+			byUser[userID] = item
+			order = append(order, userID)
+		}
+		if roleID != "" {
+			item["roles"] = append(item["roles"].([]map[string]string), map[string]string{"id": roleID, "name": roleName, "systemKey": systemKey})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "members unavailable", http.StatusInternalServerError)
+		return
+	}
+	out := make([]map[string]any, 0, len(order))
+	for _, userID := range order {
+		out = append(out, byUser[userID])
+	}
+	jsonOut(w, out)
+}
+
+func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organizationID, userID, departmentID string, roleIDs []string) bool {
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	defer tx.Rollback()
+	if !tenantMemberTargetsValid(r, tx, organizationID, userID, departmentID, roleIDs) {
+		http.Error(w, "user, department, or role is unavailable in this organization", http.StatusBadRequest)
+		return false
+	}
+	var membershipID string
+	err = tx.QueryRowContext(r.Context(), `INSERT INTO organization_memberships(user_id,school_id,department_id,state,deleted_at) VALUES($1::uuid,$2::uuid,NULLIF($3,'')::uuid,'active',NULL) RETURNING id::text`, userID, organizationID, departmentID).Scan(&membershipID)
+	if err != nil {
+		http.Error(w, "membership already exists or could not be created", http.StatusConflict)
+		return false
+	}
+	if !tenantReplaceMemberRoles(r, tx, membershipID, roleIDs) {
+		http.Error(w, "member roles could not be assigned", http.StatusInternalServerError)
+		return false
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "member could not be created", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
+func (a *app) tenantMemberDetail(w http.ResponseWriter, r *http.Request, organizationID, userID string) {
+	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		var body tenantMemberPatchRequest
+		if !decodeManagementJSON(w, r, &body) {
+			return
+		}
+		a.tenantPatchMember(w, r, organizationID, userID, body)
+	case http.MethodDelete:
+		a.tenantDeleteMember(w, r, organizationID, userID)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organizationID, userID string, body tenantMemberPatchRequest) {
+	departmentID, departmentSet, ok := tenantOptionalPatchID(body.DepartmentID)
+	if !ok || (body.State != nil && *body.State != "active" && *body.State != "suspended") {
+		http.Error(w, "invalid member update", http.StatusBadRequest)
+		return
+	}
+	roleIDs, rolesSet, ok := tenantPatchIDs(body.RoleIDs)
+	if !ok || (rolesSet && !tenantUniqueIDs(roleIDs)) {
+		http.Error(w, "invalid member roles", http.StatusBadRequest)
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	// Serialize changes that could otherwise each observe a different
+	// administrator and concurrently remove both of them.
+	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, organizationID); err != nil {
+		http.Error(w, "member update unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var membershipID, currentDepartment, currentState string
+	err = tx.QueryRowContext(r.Context(), `SELECT id::text,COALESCE(department_id::text,''),state FROM organization_memberships WHERE user_id::text=$1 AND school_id::text=$2 AND deleted_at IS NULL FOR UPDATE`, userID, organizationID).Scan(&membershipID, &currentDepartment, &currentState)
+	if err == sql.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "member update unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !departmentSet {
+		departmentID = currentDepartment
+	}
+	if !rolesSet {
+		roleIDs, err = tenantMemberRoleIDs(r, tx, membershipID)
+		if err != nil {
+			http.Error(w, "member roles unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	state := currentState
+	if body.State != nil {
+		state = *body.State
+	}
+	if !tenantMemberTargetsValid(r, tx, organizationID, userID, departmentID, roleIDs) {
+		http.Error(w, "user, department, or role is unavailable in this organization", http.StatusBadRequest)
+		return
+	}
+	if !tenantKeepsOrganizationAdmin(r, tx, organizationID, membershipID, state, roleIDs) {
+		http.Error(w, "the last active organization administrator cannot be removed or suspended", http.StatusConflict)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `UPDATE organization_memberships SET department_id=NULLIF($2,'')::uuid,state=$3,updated_at=now() WHERE id=$1::uuid`, membershipID, departmentID, state); err != nil {
+		http.Error(w, "member update failed", http.StatusServiceUnavailable)
+		return
+	}
+	if rolesSet && !tenantReplaceMemberRoles(r, tx, membershipID, roleIDs) {
+		http.Error(w, "member roles could not be assigned", http.StatusInternalServerError)
+		return
+	}
+	closed, err := tenantRevokeMemberOrganizationSessions(r, tx, userID, organizationID)
+	if err != nil || tx.Commit() != nil {
+		http.Error(w, "member update failed", http.StatusServiceUnavailable)
+		return
+	}
+	for _, sessionID := range closed {
+		a.cancelSessionLocked(sessionID)
+	}
+	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": state, "roleIds": roleIDs})
+}
+
+func (a *app) tenantDeleteMember(w http.ResponseWriter, r *http.Request, organizationID, userID string) {
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, organizationID); err != nil {
+		http.Error(w, "member delete unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var membershipID string
+	err = tx.QueryRowContext(r.Context(), `SELECT id::text FROM organization_memberships WHERE user_id::text=$1 AND school_id::text=$2 AND deleted_at IS NULL FOR UPDATE`, userID, organizationID).Scan(&membershipID)
+	if err == sql.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "member delete unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !tenantKeepsOrganizationAdmin(r, tx, organizationID, membershipID, "trashed", nil) {
+		http.Error(w, "the last active organization administrator cannot be removed or suspended", http.StatusConflict)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `UPDATE organization_memberships SET state='trashed',deleted_at=now(),updated_at=now() WHERE id=$1::uuid`, membershipID); err != nil {
+		http.Error(w, "member delete failed", http.StatusServiceUnavailable)
+		return
+	}
+	closed, err := tenantRevokeMemberOrganizationSessions(r, tx, userID, organizationID)
+	if err != nil || tx.Commit() != nil {
+		http.Error(w, "member delete failed", http.StatusServiceUnavailable)
+		return
+	}
+	for _, sessionID := range closed {
+		a.cancelSessionLocked(sessionID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func tenantMemberTargetsValid(r *http.Request, tx *sql.Tx, organizationID, userID, departmentID string, roleIDs []string) bool {
+	var valid bool
+	if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM schools WHERE id::text=$1 AND deleted_at IS NULL AND suspended_at IS NULL) AND EXISTS(SELECT 1 FROM users WHERE id::text=$2 AND NOT disabled AND deleted_at IS NULL)`, organizationID, userID).Scan(&valid); err != nil || !valid {
+		return false
+	}
+	if departmentID != "" {
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM canteens WHERE id::text=$1 AND school_id::text=$2 AND state='active' AND deleted_at IS NULL)`, departmentID, organizationID).Scan(&valid); err != nil || !valid {
+			return false
+		}
+	}
+	for _, roleID := range roleIDs {
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_roles WHERE id::text=$1 AND school_id::text=$2 AND state='active' AND deleted_at IS NULL)`, roleID, organizationID).Scan(&valid); err != nil || !valid {
+			return false
+		}
+	}
+	return true
+}
+
+func tenantReplaceMemberRoles(r *http.Request, tx *sql.Tx, membershipID string, roleIDs []string) bool {
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM organization_membership_roles WHERE membership_id=$1::uuid`, membershipID); err != nil {
+		return false
+	}
+	for _, roleID := range roleIDs {
+		if _, err := tx.ExecContext(r.Context(), `INSERT INTO organization_membership_roles(membership_id,role_id) VALUES($1::uuid,$2::uuid)`, membershipID, roleID); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func tenantMemberRoleIDs(r *http.Request, tx *sql.Tx, membershipID string) ([]string, error) {
+	rows, err := tx.QueryContext(r.Context(), `SELECT role_id::text FROM organization_membership_roles WHERE membership_id=$1::uuid ORDER BY role_id`, membershipID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	roleIDs := []string{}
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return nil, err
+		}
+		roleIDs = append(roleIDs, roleID)
+	}
+	return roleIDs, rows.Err()
+}
+
+// The roles use a stable system key rather than a display name, so a renamed
+// built-in role cannot accidentally defeat the last-admin safeguard.
+func tenantKeepsOrganizationAdmin(r *http.Request, tx *sql.Tx, organizationID, membershipID, nextState string, nextRoleIDs []string) bool {
+	var currentAdmin bool
+	err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.id=$1::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL)`, membershipID).Scan(&currentAdmin)
+	if err != nil || !currentAdmin {
+		return err == nil
+	}
+	nextAdmin := nextState == "active"
+	if nextRoleIDs != nil {
+		nextAdmin = false
+		for _, roleID := range nextRoleIDs {
+			var isAdmin bool
+			if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_roles WHERE id::text=$1 AND school_id::text=$2 AND system_key='org_admin' AND state='active' AND deleted_at IS NULL)`, roleID, organizationID).Scan(&isAdmin); err != nil {
+				return false
+			}
+			nextAdmin = nextAdmin || isAdmin
+		}
+	}
+	if nextAdmin {
+		return true
+	}
+	var others int
+	err = tx.QueryRowContext(r.Context(), `SELECT count(DISTINCT m.id) FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.school_id::text=$1 AND m.id<>$2::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL`, organizationID, membershipID).Scan(&others)
+	return err == nil && others > 0
+}
+
+func tenantOptionalPatchID(raw json.RawMessage) (string, bool, bool) {
+	if len(raw) == 0 {
+		return "", false, true
+	}
+	if string(raw) == "null" {
+		return "", true, true
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return "", false, false
+	}
+	value = strings.TrimSpace(value)
+	return value, true, value != ""
+}
+
+func tenantPatchIDs(raw json.RawMessage) ([]string, bool, bool) {
+	if len(raw) == 0 {
+		return nil, false, true
+	}
+	var values []string
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		return nil, false, false
+	}
+	for i := range values {
+		values[i] = strings.TrimSpace(values[i])
+	}
+	return values, true, true
+}
+
+func tenantUniqueIDs(values []string) bool {
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return false
+		}
+		if _, exists := seen[value]; exists {
+			return false
+		}
+		seen[value] = struct{}{}
+	}
+	return true
+}
+
+func nullableTenantID(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func tenantJSONStatus(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+// An organization administrator cannot turn an already cross-organization
+// account into a member of a second organization.  Only a platform
+// administrator may establish that relationship.  Trashed or suspended
+// history does not block a fresh organization assignment.
+func (a *app) tenantMemberCreateAllowed(w http.ResponseWriter, r *http.Request, organizationID, userID string) bool {
+	var platform, elsewhere bool
+	err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users WHERE id::text=$1 AND platform_admin AND NOT disabled AND deleted_at IS NULL), EXISTS(SELECT 1 FROM organization_memberships WHERE user_id::text=$2 AND school_id::text<>$3 AND state='active' AND deleted_at IS NULL)`, principal(r).UserID, userID, organizationID).Scan(&platform, &elsewhere)
+	if err != nil {
+		http.Error(w, "member authorization unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if !platform && elsewhere {
+		http.Error(w, "organization administrators cannot add cross-organization users", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// Membership changes may invalidate a user's active remote sessions.  Scope
+// revocation is intentionally limited to the changed organization: a global
+// user can keep independently authorized work in another organization.
+func tenantRevokeMemberOrganizationSessions(r *http.Request, tx *sql.Tx, userID, organizationID string) ([]string, error) {
+	rows, err := tx.QueryContext(r.Context(), `WITH ended AS (
+ UPDATE remote_sessions s SET status='closed',last_active_at=now(),ended_at=now()
+ FROM gateways g JOIN canteens c ON c.id=g.canteen_id
+ WHERE s.gateway_id=g.id AND s.user_id::text=$1 AND c.school_id::text=$2
+   AND s.status IN ('created','active')
+ RETURNING s.id::text
+) SELECT id FROM ended`, userID, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Remote Ops Server
+After=network.target
+[Service]
+ExecStart=/usr/local/bin/remote-ops-server
+Restart=always
+Environment=LISTEN_ADDR=:18080
+Environment=SSH_SECRET_KEY=replace-with-a-base64url-encoded-32-byte-key
+[Install]
+WantedBy=multi-user.target

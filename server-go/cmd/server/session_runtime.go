@@ -1,0 +1,399 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+type principalKey struct{}
+
+func principal(r *http.Request) loginSession {
+	p, _ := r.Context().Value(principalKey{}).(loginSession)
+	return p
+}
+
+type remoteSession struct {
+	ID, GatewayID, DeviceID, Host, Type, UserID                       string
+	Protocol, TLSFingerprint, TargetType, SSHIdentityID, AccessAction string
+	Port                                                              int
+	ExpiresAt                                                         time.Time
+}
+
+func sessionPurpose(sessionType, purpose string) string {
+	if purpose == "" && sessionType == "ssh" {
+		return "ssh_terminal"
+	} // legacy API compatibility
+	if purpose == "" && sessionType == "web" {
+		return "web_request"
+	}
+	return purpose
+}
+func validSessionPurpose(sessionType, purpose string) bool {
+	if sessionType == "web" {
+		return purpose == "web_request"
+	}
+	return sessionType == "ssh" && (purpose == "ssh_terminal" || purpose == "sftp_list")
+}
+func sessionActionCompatible(purpose, action string) bool {
+	if purpose == "web_request" {
+		return action == "web_request"
+	}
+	if purpose == "ssh_terminal" {
+		return action == "ssh_terminal"
+	}
+	return purpose == "sftp_list" && strings.HasPrefix(action, "sftp_")
+}
+
+type sessionUse struct {
+	cancel context.CancelFunc
+	token  string
+	action string
+}
+
+type webLease struct {
+	connections int
+	timer       *time.Timer
+	principal   loginSession
+}
+
+// serveWebPresence keeps one lightweight same-origin stream open while a
+// proxied device tab exists. Closing the tab closes the stream. Page-to-page
+// device navigation briefly reconnects, so lease expiry has a small grace
+// window rather than ending a valid Web session mid-navigation.
+func (a *app) serveWebPresence(w http.ResponseWriter, r *http.Request, s *remoteSession) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
+		return
+	}
+	leave := a.joinWebLease(s.ID, principal(r))
+	defer leave()
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_, _ = w.Write([]byte(": connected\n\n"))
+	flusher.Flush()
+	<-r.Context().Done()
+}
+
+// webActivity is reached only through the authenticated, same-origin proxy
+// route. It deliberately has no relationship to the EventSource presence
+// stream: a real trusted interaction injected into the device page must make
+// this POST, while a background connection cannot extend the operator login.
+func (a *app) webActivity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p, ok, err := a.touchLogin(r.Context(), principal(r))
+	if err != nil {
+		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	jsonOut(w, map[string]any{"expiresAt": p.ExpiresAt})
+}
+
+func (a *app) joinWebLease(id string, p loginSession) func() {
+	a.sessionMu.Lock()
+	if a.webLeases == nil {
+		a.webLeases = make(map[string]*webLease)
+	}
+	lease := a.webLeases[id]
+	if lease == nil {
+		lease = &webLease{principal: p}
+		a.webLeases[id] = lease
+	}
+	if lease.timer != nil {
+		lease.timer.Stop()
+		lease.timer = nil
+	}
+	lease.connections++
+	a.sessionMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.sessionMu.Lock()
+			defer a.sessionMu.Unlock()
+			if a.webLeases[id] != lease || lease.connections == 0 {
+				return
+			}
+			lease.connections--
+			if lease.connections != 0 {
+				return
+			}
+			lease.timer = time.AfterFunc(3*time.Second, func() {
+				a.sessionMu.Lock()
+				if a.webLeases[id] != lease || lease.connections != 0 {
+					a.sessionMu.Unlock()
+					return
+				}
+				delete(a.webLeases, id)
+				a.sessionMu.Unlock()
+				_, _ = a.endSession(context.Background(), id, lease.principal)
+			})
+		})
+	}
+}
+
+// Registration and revocation share a lock so a connection cannot slip in
+// between the database close and cancellation of the active users.
+func (a *app) beginSessionWithAction(w http.ResponseWriter, r *http.Request, id, sessionType, action string) (context.Context, *remoteSession, func(), bool) {
+	if a.db == nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return nil, nil, nil, false
+	}
+	p := principal(r)
+	allowed, tenantErr := a.tenantSessionBusinessAllowed(r.Context(), p.UserID, id, action)
+	if tenantErr != nil {
+		http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+		return nil, nil, nil, false
+	}
+	if !allowed {
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return nil, nil, nil, false
+	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	a.mu.RLock()
+	_, valid := a.operatorTokens[p.token]
+	a.mu.RUnlock()
+	if !valid {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return nil, nil, nil, false
+	}
+	s := &remoteSession{}
+	err := a.db.QueryRowContext(r.Context(), `SELECT s.id::text,g.gateway_id,COALESCE(s.device_id::text,'') ,host(s.target_host),s.target_port,s.session_type,COALESCE(s.user_id::text,''),s.expires_at,s.protocol,s.tls_fingerprint,COALESCE(s.ssh_identity_id::text,''),COALESCE(s.access_action,'')
+		FROM remote_sessions s JOIN gateways g ON g.id=s.gateway_id
+		WHERE s.id::text=$1 AND s.user_id::text=$3
+		AND ($2='' OR s.session_type=$2) AND s.status IN ('created','active')
+		AND s.expires_at>now() AND g.status='online' AND g.canteen_id IS NOT NULL
+		AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND ((s.session_type='web' AND d.web_enabled) OR (s.session_type='ssh' AND d.ssh_enabled))))`, id, sessionType, p.UserID).
+		Scan(&s.ID, &s.GatewayID, &s.DeviceID, &s.Host, &s.Port, &s.Type, &s.UserID, &s.ExpiresAt, &s.Protocol, &s.TLSFingerprint, &s.SSHIdentityID, &s.AccessAction)
+	if s.DeviceID == "" && s.Host == "127.0.0.1" && s.Port == 22 && s.Type == "ssh" {
+		s.TargetType = "gateway_self"
+	}
+	if err != nil {
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return nil, nil, nil, false
+	}
+	if !sessionActionCompatible(s.AccessAction, action) {
+		http.Error(w, "session purpose does not allow this operation", http.StatusNotFound)
+		return nil, nil, nil, false
+	}
+	deadline := s.ExpiresAt
+	if !p.ExpiresAt.IsZero() && p.ExpiresAt.Before(deadline) {
+		deadline = p.ExpiresAt
+	}
+	if !time.Now().Before(deadline) {
+		http.Error(w, "session expired", http.StatusGone)
+		return nil, nil, nil, false
+	}
+	res, err := a.db.ExecContext(r.Context(), `UPDATE remote_sessions SET status='active',last_active_at=now() WHERE id=$1::uuid AND status IN ('created','active') AND expires_at>now()`, id)
+	if err != nil {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		return nil, nil, nil, false
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return nil, nil, nil, false
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	u := &sessionUse{cancel: cancel, token: p.token, action: action}
+	if a.sessionUses == nil {
+		a.sessionUses = make(map[string]map[*sessionUse]struct{})
+	}
+	if a.sessionUses[id] == nil {
+		a.sessionUses[id] = make(map[*sessionUse]struct{})
+	}
+	a.sessionUses[id][u] = struct{}{}
+	var once sync.Once
+	done := func() {
+		once.Do(func() {
+			cancel()
+			a.sessionMu.Lock()
+			delete(a.sessionUses[id], u)
+			if len(a.sessionUses[id]) == 0 {
+				delete(a.sessionUses, id)
+			}
+			a.sessionMu.Unlock()
+		})
+	}
+	context.AfterFunc(ctx, done)
+	return ctx, s, done, true
+}
+
+func (a *app) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.auth(w, r) {
+		return
+	}
+	p := principal(r)
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	a.forgetLoginClass(r.Context(), p.token, p.UserID, p.ClientClass)
+	for _, uses := range a.sessionUses {
+		for use := range uses {
+			if use.token == p.token {
+				use.cancel()
+			}
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *app) pruneLoginTokens() {
+	stale := []string{}
+	a.mu.Lock()
+	for token, login := range a.operatorTokens {
+		if !time.Now().Before(login.ExpiresAt) {
+			delete(a.operatorTokens, token)
+			stale = append(stale, token)
+		}
+	}
+	a.mu.Unlock()
+	if a.redis != nil && len(stale) != 0 {
+		keys := make([]string, 0, len(stale))
+		for _, token := range stale {
+			keys = append(keys, operatorSessionKey(token))
+		}
+		_ = a.redis.Del(context.Background(), keys...).Err()
+	}
+}
+
+func (a *app) cancelSessionLocked(id string) {
+	for use := range a.sessionUses[id] {
+		use.cancel()
+	}
+}
+
+// API mutations cancel immediately in this process. This check also catches
+// revocations committed by another Server connected to the same database.
+func (a *app) revalidateActiveSessions(ctx context.Context) {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	if len(a.sessionUses) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(a.sessionUses))
+	for id := range a.sessionUses {
+		ids = append(ids, id)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT s.id::text,COALESCE(s.user_id::text,'') FROM remote_sessions s WHERE s.id=ANY($1::uuid[]) AND s.status IN ('created','active') AND s.expires_at>now() AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND ((s.session_type='web' AND d.web_enabled) OR (s.session_type='ssh' AND d.ssh_enabled))))`, ids)
+	users := map[string]string{}
+	if err == nil {
+		for rows.Next() {
+			var id, userID string
+			if rows.Scan(&id, &userID) == nil {
+				users[id] = userID
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+	}
+	for id, uses := range a.sessionUses {
+		if err != nil || users[id] == "" {
+			a.cancelSessionLocked(id)
+			continue
+		}
+		for use := range uses {
+			var purpose string
+			_ = a.db.QueryRowContext(ctx, `SELECT COALESCE(access_action,'') FROM remote_sessions WHERE id::text=$1`, id).Scan(&purpose)
+			purposeOK, _ := a.tenantSessionBusinessAllowed(ctx, users[id], id, purpose)
+			actionOK, _ := a.tenantSessionBusinessAllowed(ctx, users[id], id, use.action)
+			if !purposeOK || !actionOK {
+				use.cancel()
+			}
+		}
+	}
+}
+
+// Both state change and its audit record commit in one statement.
+func (a *app) endSession(ctx context.Context, id string, p loginSession) (bool, error) {
+	allowed, err := a.tenantSessionOwnerAllowed(ctx, p.UserID, id)
+	if err != nil {
+		return false, err
+	}
+	if !allowed {
+		return false, nil
+	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	var ended string
+	err = a.db.QueryRowContext(ctx, `WITH ended AS (
+		UPDATE remote_sessions SET status='closed',last_active_at=now(),ended_at=now()
+		WHERE id::text=$1 AND status IN ('created','active') RETURNING *
+	), logged AS (
+		INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
+		SELECT NULLIF($2,'')::uuid,c.school_id,g.canteen_id,g.id,s.id,s.session_type,s.target_host,s.target_port,'session_closed','session_close','success',s.created_at,now()
+		FROM ended s JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id RETURNING session_id
+	) SELECT id::text FROM ended`, id, p.UserID).Scan(&ended)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	a.cancelSessionLocked(ended)
+	return true, nil
+}
+
+func (a *app) expireSessions(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	rows, err := a.db.QueryContext(ctx, `WITH ended AS (
+		UPDATE remote_sessions SET status='expired',last_active_at=now(),ended_at=now()
+		WHERE expires_at<=now() AND status IN ('created','active') RETURNING *
+	), logged AS (
+		INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
+		SELECT s.user_id,c.school_id,g.canteen_id,g.id,s.id,s.session_type,s.target_host,s.target_port,'session_expired','session_expire','success',s.created_at,now()
+		FROM ended s JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id RETURNING session_id
+	) SELECT id::text FROM ended`)
+	if err != nil {
+		log.Printf("expire sessions: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			a.cancelSessionLocked(id)
+		}
+	}
+}
+
+func (a *app) recordSessionAudit(ctx context.Context, r *http.Request, s *remoteSession, action, outcome string, started time.Time) {
+	if a.db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_, err := a.db.ExecContext(ctx, `INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
+		SELECT NULLIF($1,'')::uuid,c.school_id,g.canteen_id,g.id,s.id,s.session_type,s.target_host,s.target_port,$3||':'||$4,$3,$4,$5,now()
+		FROM remote_sessions s JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id WHERE s.id=$2::uuid`,
+		principal(r).UserID, s.ID, action, outcome, started)
+	if err != nil {
+		log.Printf("session audit %s: %v", action, err)
+	}
+}
