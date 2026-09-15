@@ -210,6 +210,15 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                                 page.locator('.settings-tabs .active').get_attribute("data-settings"), tab,
                                 f"direct route lost: url={page.url}",
                             )
+                            if tab == "platformOrganizations":
+                                page.locator('[data-platform-org-edit="org-dept"]').wait_for()
+                                self.assertEqual(page.locator('.platform-organization-card').count(), 2)
+                                self.assertEqual(page.locator('.platform-organization-actions').first.evaluate('e => getComputedStyle(e).justifyContent'), 'flex-end')
+                            else:
+                                first = page.locator('.platform-settings-table th').first
+                                first.wait_for()
+                                self.assertGreaterEqual(first.evaluate('e => parseFloat(getComputedStyle(e).paddingLeft)'), 24)
+                                self.assertEqual(page.locator('.platform-settings-table th').last.evaluate('e => getComputedStyle(e).textAlign'), 'right')
 
                         # Platform organization operations remain available even
                         # before the tenant/global organization picker has a value.
