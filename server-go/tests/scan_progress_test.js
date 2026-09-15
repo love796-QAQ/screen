@@ -36,7 +36,7 @@ for (const required of [
   "${activeScan?'disabled aria-disabled=\"true\"':''}",
   '正在读取扫描状态',
   'canteenScans={...canteenScans,[gateway.gatewayId]:Array.isArray(scans)?scans:[]}',
-  'state.gateway!==gatewayId',
+  'currentWorkspaceGateway()!==gatewayId',
   'stopWorkspaceScanPoll();state.gateway=\'\''
 ]) if (!workspace.includes(required)) throw new Error(`final workspace scan guard missing: ${required}`);
 console.log('scan progress rendering and stale-task guards: PASS');
