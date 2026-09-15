@@ -62,6 +62,19 @@ if (fixedDialog.includes('设备类型') || !fixedDialog.includes('fixedDeviceNa
 const saveFixedDeviceCode = html.match(/async function saveFixedDevice\(event\)\{[\s\S]*?\n\/\/ The canteen workspace/)[0];
 if (/\btype\s*:/.test(saveFixedDeviceCode)) throw new Error('fixed-device request still sends type');
 const css = fs.readFileSync('server-go/web/admin-ui.css', 'utf8');
+for (const required of [
+  'function trashRows(entries,{scope,showOrganization=false}={})',
+  'class="table-scroll admin-table"',
+  'class="admin-empty-cell">暂无已删除项目。',
+  'id="managementBatchRestore"',
+  'button.disabled=!selected',
+  'class="table-scroll admin-table platform-settings-table"'
+]) if (!html.includes(required)) throw new Error(`shared management table contract missing: ${required}`);
+for (const required of [
+  '.management-refactor{--admin-control-height:38px;--admin-table-x:20px;--admin-table-y:12px}',
+  '.management-refactor .admin-table th:last-child,.management-refactor .admin-table td:last-child{width:1%;padding-right:var(--admin-table-x);text-align:right;white-space:nowrap}',
+  '.management-refactor .admin-empty-cell{min-height:132px;'
+]) if (!css.includes(required)) throw new Error(`shared management table CSS missing: ${required}`);
 if (!html.includes('class="audit-table"') || !css.includes('.table-scroll .audit-table th:first-child,.table-scroll .audit-table td:first-child{padding-left:24px;text-align:left;vertical-align:middle}') || !css.includes('@media(max-width:600px){.table-scroll .audit-table th:first-child,.table-scroll .audit-table td:first-child{padding-left:16px}')) throw new Error('audit first-column padding CSS missing');
 for (const stale of ['.gateway-workspace>header{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;padding:18px 18px 20px', '.gateway-workspace>header{padding-bottom:18px}', '.gateway-devices{padding:14px 18px 18px}', '.gateway-devices-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px']) if (html.includes(stale)) throw new Error(`stale gateway spacing rule remains: ${stale}`);
 if (!css.includes('.gateway-workspace>header{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:20px 24px;border-bottom:1px solid var(--line)}') || !css.includes('.gateway-devices-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:16px 0;font-weight:700}') || !css.includes('.gateway-devices-head>span,.gateway-devices-head>button{margin:0}')) throw new Error('unified gateway detail spacing CSS missing');
