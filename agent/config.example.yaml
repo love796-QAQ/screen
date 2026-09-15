@@ -1,0 +1,7 @@
+{
+  "server": { "url": "https://ops.example.edu.cn" },
+  "gateway": {
+    "id": "auto",
+    "identity_file": "/var/lib/canteen-agent/agent.key"
+  }
+}

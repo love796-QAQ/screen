@@ -19,3 +19,7 @@ iso-build/config/
 *.log
 *.tmp
 .DS_Store
+**/__pycache__/
+
+# Go build outputs and deployment bundles
+/agent/dist/

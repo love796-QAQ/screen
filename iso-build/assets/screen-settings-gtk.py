@@ -9,6 +9,8 @@ import subprocess
 import sys
 import ctypes
 import threading
+import time
+from urllib.parse import urlsplit, urlunsplit
 
 import gi
 
@@ -976,7 +978,7 @@ class UrlEditor(Gtk.Window):
 
     def clear_entry_selection(self):
         self.entry.select_region(0, 0)
-        self.entry.set_position(0)
+        self.entry.set_position(-1)
         return False
 
     def on_key_press(self, _widget, event):
@@ -1357,7 +1359,7 @@ class NetworkMenu(Gtk.Window):
     def __init__(self, parent=None):
         super().__init__()
         self.set_title("网络设置")
-        self.set_default_size(650, 420)
+        self.set_default_size(760, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(False)
         self.set_decorated(False)
@@ -1386,6 +1388,7 @@ class NetworkMenu(Gtk.Window):
             ("⌁", "连接 Wi‑Fi", "扫描并选择附近的无线网络", self.open_wifi, "green"),
             ("◌", "无线网络参数", "设置无线网的 DHCP、IP、网关和 DNS", self.open_wifi_config, "amber"),
             ("⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
+            ("⇄", "运维服务端", "设置服务端地址并查看 Gateway 状态", self.open_server_config, "violet"),
         ]
         for i, (glyph_text, name, text, callback, color) in enumerate(options):
             button = Gtk.Button()
@@ -1420,7 +1423,7 @@ class NetworkMenu(Gtk.Window):
             content.pack_start(text_box, True, True, 0)
             button.add(content)
             button.connect("clicked", lambda _b, fn=callback: fn())
-            grid.attach(button, i, 0, 1, 1)
+            grid.attach(button, i % 2, i // 2, 1, 1)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         footer.set_halign(Gtk.Align.END)
         footer.set_margin_top(22)
@@ -1467,6 +1470,153 @@ class NetworkMenu(Gtk.Window):
         result = subprocess.run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"], capture_output=True, text=True, check=False)
         device = next((line.split(":", 1)[0] for line in result.stdout.splitlines() if ":ethernet" in line), "")
         self._open_config(device)
+
+    def open_server_config(self):
+        self.server_window = ServerConfigWindow(self)
+        self.server_window.connect("destroy", lambda *_: setattr(self, "server_window", None))
+        self.server_window.show_all()
+
+
+class ServerConfigWindow(Gtk.Window):
+    """Configure the central server URL without requiring a local backend."""
+    CONFIG_DIR = "/home/screen/.config/canteen-agent"
+    CONFIG_FILE = CONFIG_DIR + "/server-url"
+    AGENT_CONFIG_FILE = "/etc/canteen-agent/config.json"
+    STATE_DIR = "/var/lib/canteen-agent"
+
+    def __init__(self, parent=None):
+        super().__init__()
+        self.set_title("运维服务端设置")
+        # Keep the dialog compact; the status line is a single row and should
+        # not leave a large empty panel beneath it.
+        self.set_default_size(650, 330)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_resizable(False)
+        self.set_decorated(False)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        if parent is not None:
+            self.set_transient_for(parent)
+        self.get_style_context().add_class("dialog-window")
+        make_rounded_window(self, radius=20, inset=0)
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.get_style_context().add_class("dialog-panel")
+        self.add(panel)
+        title = Gtk.Label(label="运维服务端设置")
+        title.set_xalign(0); title.get_style_context().add_class("dialog-title")
+        panel.pack_start(title, False, False, 0)
+        detail = Gtk.Label(label="终端将主动连接服务端，绑定和网段配置在服务端完成")
+        detail.set_xalign(0); detail.set_margin_top(6); detail.get_style_context().add_class("dialog-text")
+        panel.pack_start(detail, False, False, 0)
+        label = Gtk.Label(label="服务端地址")
+        label.set_xalign(0); label.set_margin_top(22); label.get_style_context().add_class("form-label")
+        panel.pack_start(label, False, False, 0)
+        self.entry = Gtk.Entry(); self.entry.get_style_context().add_class("form-entry")
+        self.entry.set_placeholder_text("例如：https://ops.example.edu.cn")
+        self.entry.set_margin_top(7)
+        try:
+            with open(self.CONFIG_FILE, encoding="utf-8") as f: self.entry.set_text(f.read().strip())
+        except OSError:
+            try:
+                import json
+                with open(self.AGENT_CONFIG_FILE, encoding="utf-8") as f:
+                    configured = json.load(f).get("server", {}).get("url", "")
+                self.entry.set_text(str(configured).strip())
+            except (OSError, ValueError, AttributeError):
+                pass
+        # Keep the configured address visible without selecting the whole value
+        # when the dialog receives its initial focus.
+        GLib.idle_add(self.clear_entry_selection)
+        panel.pack_start(self.entry, False, False, 0)
+        self.status = Gtk.Label(); self.status.set_xalign(0); self.status.set_line_wrap(False); self.status.set_use_markup(True); self.status.set_margin_top(15)
+        self.status.get_style_context().add_class("network-note"); panel.pack_start(self.status, False, False, 0)
+        self.refresh_status()
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10); footer.set_halign(Gtk.Align.END); footer.set_margin_top(22)
+        cancel = Gtk.Button(label="关闭"); cancel.get_style_context().add_class("secondary-button"); cancel.connect("clicked", lambda *_: self.destroy())
+        save = Gtk.Button(label="保存并连接"); save.get_style_context().add_class("primary-button"); save.connect("clicked", self.save)
+        footer.pack_end(save, False, False, 0); footer.pack_end(cancel, False, False, 0); panel.pack_end(footer, False, False, 0)
+        self.connect("key-press-event", self.on_key_press); self.connect("delete-event", close_window)
+        self._save_started = None
+        self._status_timer = GLib.timeout_add(1200, self.check_save_result)
+        self.connect("destroy", self.stop_status_timer)
+
+    def clear_entry_selection(self):
+        self.entry.select_region(0, 0)
+        self.entry.set_position(-1)
+        return False
+
+    def connection_state(self):
+        # The Agent refreshes connected only when the server acknowledges it.
+        try:
+            confirmed_at = os.stat(os.path.join(self.STATE_DIR, "connected")).st_mtime
+            active = 0 <= time.time() - confirmed_at < 65
+            if getattr(self, "_save_started", None) is not None:
+                active = active and confirmed_at >= self._save_started
+        except OSError:
+            active = False
+        return active, active and os.path.exists(os.path.join(self.STATE_DIR, "bound"))
+
+    def stop_status_timer(self, *_):
+        if self._status_timer is not None:
+            GLib.source_remove(self._status_timer)
+            self._status_timer = None
+
+    def refresh_status(self):
+        active, bound = self.connection_state()
+        if not active:
+            text = "连接状态：<span foreground=\"#d64545\">未连接</span>"
+        else:
+            text = "连接状态：已连接　绑定状态：" + ("已绑定" if bound else "<span foreground=\"#d64545\">未绑定</span>")
+        self.status.set_markup(text)
+
+    def check_save_result(self):
+        active, bound = self.connection_state()
+        if self._save_started is not None and active and bound:
+            self._status_timer = None
+            self.destroy()
+            return False
+        self.refresh_status()
+        return True
+
+    def save(self, _button):
+        value = self.entry.get_text().strip()
+        if "://" not in value:
+            value = "http://" + value
+        try:
+            parsed = urlsplit(value)
+            if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None
+                    or parsed.netloc.endswith(":")
+                    or parsed.query or parsed.fragment
+                    or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value)
+                    or parsed.port is not None and not 1 <= parsed.port <= 65535):
+                raise ValueError("invalid server URL")
+            value = urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", ""))
+        except ValueError:
+            self.status.set_text("请输入有效的服务端地址，例如 192.168.1.218:18080")
+            return
+        try:
+            os.makedirs(self.CONFIG_DIR, mode=0o700, exist_ok=True)
+            temporary = self.CONFIG_FILE + ".tmp"
+            with open(temporary, "w", encoding="utf-8") as f:
+                f.write(value + "\n")
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, self.CONFIG_FILE)
+        except OSError as exc:
+            self.status.set_text("保存失败：" + str(exc)); return
+        # Do not block the GTK main loop while systemd restarts the agent;
+        # systemctl may wait on a slow network teardown.
+        self.entry.set_text(value)
+        self.entry.set_position(-1)
+        self._save_started = time.time()
+        subprocess.Popen(["systemctl", "--no-block", "restart", "canteen-agent.service"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        self.status.set_text("服务端地址已保存，正在连接并等待服务端绑定")
+
+    def on_key_press(self, _widget, event):
+        if event.keyval == Gdk.KEY_Escape: return close_window(self)
+        return False
 
 
 def run():

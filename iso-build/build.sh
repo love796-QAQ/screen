@@ -3,6 +3,10 @@ set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$root_dir"
+test -s "${CANTEEN_AGENT_BINARY:-$root_dir/../agent/dist/canteen-agent-linux-amd64}" || {
+  echo 'Build the Agent first: sh ../agent/build.sh' >&2
+  exit 1
+}
 
 # Keep live-build's package cache between builds.  The generated config,
 # chroot and binary trees are still rebuilt from scratch, while cached Debian
@@ -61,5 +65,8 @@ sed -i 's/\r$//' config/includes.chroot/usr/local/bin/* \
   config/includes.chroot/etc/systemd/system/*.service \
   config/includes.chroot/etc/skel/.config/openbox/rc.xml \
   config/hooks/live/* config/package-lists/*
+
+# Copy the ELF after text-only CRLF normalization above.
+sh "$root_dir/../agent/stage-image.sh" "$root_dir/config/includes.chroot"
 
 lb build

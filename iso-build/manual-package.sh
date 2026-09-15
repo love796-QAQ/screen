@@ -28,6 +28,7 @@ rm -f "$ROOTFS/etc/systemd/system/multi-user.target.wants/apt-daily.service"
 rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily.timer"
 rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"
 sed -i 's/After=NetworkManager.service graphical.target/After=NetworkManager.service/' "$ROOTFS/etc/systemd/system/screen-installer-live.service"
+sh "$root_dir/../agent/stage-image.sh" "$ROOTFS"
 mksquashfs "$ROOTFS" "$STAGE/live/filesystem.squashfs" -noappend -comp zstd -Xcompression-level 1 -processors 4 >/dev/null
 kernel=$(find "$ROOTFS/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort | head -n 1)
 initrd=$(find "$ROOTFS/boot" -maxdepth 1 -type f -name 'initrd.img-*' | sort | head -n 1)

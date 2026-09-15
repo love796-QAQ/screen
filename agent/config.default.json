@@ -1,0 +1,7 @@
+{
+  "server": { "url": "" },
+  "gateway": {
+    "id": "auto",
+    "identity_file": "/var/lib/canteen-agent/agent.key"
+  }
+}

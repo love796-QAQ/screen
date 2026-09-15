@@ -1,0 +1,21 @@
+[Unit]
+Description=Canteen LAN Gateway Agent
+After=network.target
+# Identities are created only after booting the installed system.
+ConditionKernelCommandLine=!boot=live
+
+[Service]
+ExecStart=/usr/local/bin/canteen-agent --config /etc/canteen-agent/config.json
+Restart=always
+RestartSec=3
+StateDirectory=canteen-agent
+StateDirectoryMode=0755
+ExecStopPost=/usr/bin/rm -f /var/lib/canteen-agent/connected /var/lib/canteen-agent/bound
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/canteen-agent
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user == "screen" && subject.local && subject.active &&
+        action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "canteen-agent.service" &&
+        (action.lookup("verb") == "start" || action.lookup("verb") == "restart")) {
+        return polkit.Result.YES;
+    }
+});

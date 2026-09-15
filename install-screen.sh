@@ -23,6 +23,11 @@ if ! id "$ADMIN_USER" &>/dev/null; then
   echo "管理员用户 $ADMIN_USER 不存在。请修改脚本中的 ADMIN_USER 后重试。" >&2
   exit 1
 fi
+agent_dir="$(CDPATH= cd -- "$(dirname -- "$0")/agent" && pwd)"
+test -s "$agent_dir/dist/canteen-agent-linux-amd64" || {
+  echo '请先构建 agent/dist/canteen-agent-linux-amd64。' >&2
+  exit 1
+}
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -36,6 +41,7 @@ if ! id "$SCREEN_USER" &>/dev/null; then
   adduser --disabled-password --gecos 'Public Screen Kiosk' "$SCREEN_USER"
 fi
 usermod -aG video,audio,render "$SCREEN_USER"
+sh "$agent_dir/install-agent.sh"
 
 install -d -m 0755 /etc/xdg/openbox
 install -d -m 0755 /home/screen/.config/gtk-3.0

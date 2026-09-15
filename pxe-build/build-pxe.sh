@@ -45,8 +45,9 @@ cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/etc/skel/.config/g
 cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/home/screen/.config/gtk-3.0/gtk.css" 2>/dev/null || true
 sed -i '/^url=$(cat \/run\/live\/medium\/screen-kiosk-url.txt/a if [ -z "$url" ]; then url=$(tr " " "\\n" < /proc/cmdline | sed -n "s/^kiosk\\.url=//p" | head -n 1); fi' "$tmp/rootfs/usr/local/bin/kiosk-install"
 chmod 755 "$tmp/rootfs/usr/local/bin/kiosk-install"
+sh "$(dirname "$0")/../agent/stage-image.sh" "$tmp/rootfs"
 rm -f "$out/filesystem.squashfs"
-mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend >/dev/null
+mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend -processors "${SQUASHFS_PROCESSORS:-4}" >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
 (
   cd "$out"
