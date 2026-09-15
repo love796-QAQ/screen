@@ -1,0 +1,6 @@
+# Installer and agent files are executed on Debian even when edited on Windows.
+*.sh text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
