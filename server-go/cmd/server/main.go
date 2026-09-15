@@ -2745,10 +2745,19 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	pending := strings.HasSuffix(r.URL.Path, "/pending")
-	var platform bool
 	if pending {
+		// Pending inventory is a platform-wide physical registry.  It includes
+		// unbound rows (which have no tenant join) and deleted rows that have
+		// reappeared, so it must never be filtered through tenantGatewayAllowed.
+		// Keep the endpoint itself platform-only rather than silently returning an
+		// empty list to a tenant administrator.
+		var platform bool
 		if err := a.db.QueryRowContext(ctx, `SELECT platform_admin AND NOT disabled AND deleted_at IS NULL FROM users WHERE id::text=$1`, p.UserID).Scan(&platform); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !platform {
+			http.Error(w, "platform administrator role required", http.StatusForbidden)
 			return
 		}
 	}
@@ -2769,8 +2778,10 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) {
 		var id string
 		var deleted bool
 		if rows.Scan(&id, &deleted) == nil {
-			view := deleted && platform
-			if !view && !deleted {
+			// The pending endpoint was authorized above.  For the regular list,
+			// retain the existing tenant boundary for every active gateway.
+			view := pending
+			if !pending && !deleted {
 				view, _ = a.tenantGatewayAllowed(ctx, p.UserID, id, "gateway.read")
 			}
 			if !view {

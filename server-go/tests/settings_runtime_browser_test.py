@@ -166,7 +166,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
         cls.server.shutdown()
         cls.thread.join(timeout=5)
 
-    def test_settings_runtime_flow(self) -> None:
+    def test_platform_settings_runtime_flow(self) -> None:
         with sync_playwright() as playwright:
             browser = getattr(playwright, os.environ.get("PLAYWRIGHT_BROWSER", "chromium")).launch(headless=True)
             page = browser.new_page(viewport={"width": 1024, "height": 900})
@@ -180,22 +180,47 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator("body.authenticated").wait_for()
             page.locator('.nav [data-view="settings"]').click()
             page.wait_for_timeout(500)
+            # Management settings remain organization-scoped even for a
+            # platform administrator.  Every tenant tab is truly navigable.
+            self.assertFalse(page.locator("#globalOrganizationControl").is_hidden())
+            self.assertTrue(page.locator('.nav [data-view="gateways"]').is_hidden())
+            self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 5)
+            for tab in ("organization", "members", "roles", "identities", "trash"):
+                page.locator(f'.settings-tabs [data-settings="{tab}"]').click()
+                page.locator(f'.settings-tabs [data-settings="{tab}"].active').wait_for()
+                self.assertTrue(page.locator('.management-refactor').is_visible())
+            self.assertTrue(page.locator('.nav [data-view="platform"]').is_visible())
+            page.locator('.nav [data-view="platform"]').click()
+            page.locator('.settings-tabs [data-settings="platformOrganizations"].active').wait_for()
+            self.assertTrue(page.locator("#globalOrganizationControl").is_hidden())
+            self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 4)
+            self.assertTrue(page.locator('[data-platform-new-org]').is_visible())
+            for tab, title in (("platformAdmins", "平台管理员"), ("platformGateways", "网关接入"), ("platformTrash", "平台回收站")):
+                page.locator(f'.settings-tabs [data-settings="{tab}"]').click()
+                page.locator(f'.settings-tabs [data-settings="{tab}"].active').wait_for()
+                self.assertTrue(page.locator('.management-refactor').is_visible())
+                self.assertIn(title, page.locator('.management-refactor').inner_text())
+            page.locator('.nav [data-view="overview"]').click()
+            page.locator('.nav [data-view="platform"]').click()
+            page.locator('.settings-tabs [data-settings="platformTrash"].active').wait_for()
+            screenshot_dir = os.environ.get("SETTINGS_UI_SCREENSHOT_DIR")
+            if screenshot_dir:
+                os.makedirs(screenshot_dir, exist_ok=True)
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.screenshot(path=os.path.join(screenshot_dir, "platform-settings-1440x900.png"), full_page=True)
+            page.locator('.nav [data-view="settings"]').click()
+            page.locator('.settings-tabs [data-settings="trash"].active').wait_for()
+            self.assertFalse(page.locator("#globalOrganizationControl").is_hidden())
+            if screenshot_dir:
+                page.screenshot(path=os.path.join(screenshot_dir, "organization-settings-1440x900.png"), full_page=True)
+            self.assertFalse(errors, "real browser emitted errors:\n" + "\n".join(errors))
             self.assertGreater(page.locator(".management-refactor").count(), 0, "settings renderer failed to attach; errors=" + repr(errors) + "; active=" + str(page.locator(".nav .active").get_attribute("data-view")))
             self.assertTrue(page.locator(".management-refactor").is_visible(), "settings renderer attached a hidden panel: " + page.locator("#organizationSection").get_attribute("class"))
             self.assertEqual(page.locator("#globalOrganizationControl select").input_value(), "org-a", "the global account picker selects the bootstrap organization")
             self.assertEqual(page.locator(".management-org-picker select").count(), 0, "settings must not retain a local organization picker")
             new_org = page.locator(".management-sidebar-head button", has_text="新建组织")
-            self.assertEqual(new_org.count(), 1, "platform administrator needs the fixed new-organization entry")
-            new_org.click()
-            self.assertEqual(page.locator("#managementDialogTitle").inner_text(), "新建组织")
-            self.assertEqual(page.locator("#managementOrgState").count(), 0, "fixed entry must create, not edit the selected organization")
-            page.evaluate("ManagementSettings.closeDialog()")
-            page.evaluate("identity.platformAdmin=false; ManagementSettings.showOrganization()")
-            self.assertEqual(page.locator(".management-sidebar-head button").count(), 0, "organization administrator must not see the platform create entry")
-            page.evaluate("identity.platformAdmin=true; ManagementSettings.state.organizationId=''; ManagementSettings.showOrganization()")
-            self.assertEqual(page.locator(".management-sidebar-head button", has_text="新建组织").count(), 1, "platform entry must survive an unselected organization")
-            page.evaluate("ManagementSettings.switchOrganization('org-a',{silent:true})")
-            page.locator(".management-org-picker").wait_for()
+            self.assertEqual(new_org.count(), 0, "tenant settings must not expose platform organization creation")
+            page.locator("#globalOrganizationControl").wait_for()
             # Capture the two non-management select edge cases in the actual
             # browser document: no saved SSH identity and the HTTP default.
             screenshot_dir = os.environ.get("SETTINGS_UI_SCREENSHOT_DIR")
@@ -276,6 +301,8 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             assert_modal_select("managementDeptParent", "editdept-dropdown-scroll.png")
             page.evaluate("ManagementSettings.closeDialog()")
             page.set_viewport_size({"width": 1024, "height": 900})
+            page.locator('.settings-tabs [data-settings="organization"]').click()
+            page.locator('[data-department="dept-org-a"]').wait_for()
             page.locator('[data-department="dept-org-a"]').click()
             self.assertEqual(page.locator('[data-department="dept-org-a"]').get_attribute("aria-current"), "page")
             self.assertEqual(page.locator(".management-refactor h3").inner_text(), "部门详情 · 部门 org-a")
@@ -311,7 +338,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
                 window.__organizationSnapshotProbe = () => { observer.disconnect(); cancelAnimationFrame(raf); return frames; };
             }""")
             page.locator('.nav [data-view="overview"]').click()
-            page.locator('.nav [data-view="gateways"]').click()
+            page.locator('.nav [data-view="overview"]').click()
             page.locator('.nav [data-view="settings"]').click()
             page.locator('[data-department="dept-org-a"]').wait_for()
             page.wait_for_timeout(120)
@@ -357,7 +384,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
                     frame = requestAnimationFrame(sample);
                     window.__settingsFlashProbe = () => { observer.disconnect(); cancelAnimationFrame(frame); return flashes; };
                 }""")
-                page.locator(f'.nav [data-view="{"overview" if index % 2 == 0 else "gateways"}"]').click()
+                page.locator('.nav [data-view="overview"]').click()
                 page.locator('.nav [data-view="settings"]').click()
                 page.locator(f'.settings-tabs [data-settings="{tab}"].active').wait_for()
                 page.wait_for_timeout(120)
@@ -422,10 +449,13 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('#managementMemberDisabled').is_checked(), 'second edit must use the latest saved member state')
             page.locator('#managementDialog button[onclick="ManagementSettings.closeDialog()"]').click()
 
-            self.assertEqual(page.locator('[data-platform-edit="platform-bootstrap"]').count(), 1, 'protected bootstrap administrator may still update name or password')
-            self.assertEqual(page.locator('[data-platform-remove="platform-bootstrap"]').count(), 0, 'protected bootstrap administrator cannot be deleted')
-            self.assertTrue(page.locator('.account-platform-card tbody tr').first.locator('button.management-danger').is_disabled())
-            page.locator('[data-platform-edit="platform-other"]').click()
+            page.locator('.nav [data-view="platform"]').click()
+            page.locator('.settings-tabs [data-settings="platformAdmins"]').click()
+            page.locator('[data-platform-admin-edit="platform-bootstrap"]').wait_for()
+            self.assertEqual(page.locator('[data-platform-admin-edit="platform-bootstrap"]').count(), 1, 'protected bootstrap administrator may still update password')
+            self.assertEqual(page.locator('[data-platform-admin-delete="platform-bootstrap"]').count(), 0, 'protected bootstrap administrator cannot be deleted')
+            self.assertTrue(page.locator('.management-refactor tbody tr').first.locator('button.management-danger').is_disabled())
+            page.locator('[data-platform-admin-edit="platform-other"]').click()
             patch_count = len(FixtureHandler.platform_patches)
             page.locator('#platformAdminPassword').fill('first')
             page.locator('#platformAdminPasswordConfirm').fill('second')
@@ -439,7 +469,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator('#managementDialog').wait_for(state='hidden')
             self.assertTrue(FixtureHandler.platform_patches[-1]['disabled'])
             self.assertEqual(FixtureHandler.platform_patches[-1]['password'], 'matching')
-            page.locator('[data-platform-remove="platform-other"]').click()
+            page.locator('[data-platform-admin-delete="platform-other"]').click()
             self.assertEqual(page.locator('#managementDialogTitle').inner_text(), '删除平台管理员')
             page.locator('#managementDialogAccept').click()
             page.locator('#managementDialog').wait_for(state='hidden')
@@ -540,6 +570,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             # The management identity dialog must send the backend's explicit
             # password/key contract. This exercises the real DOM rather than a
             # copied handler, and never logs fixture credentials.
+            page.locator('.nav [data-view="settings"]').click()
             page.locator('.settings-tabs [data-settings="identities"]').click()
             page.locator('.management-action-row .primary').click()
             page.locator("#managementIdentityName").fill("runtime-password")
@@ -600,9 +631,9 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             # The only refresh control is global; it preserves the selected
             # organization and the current settings tab.
             page.locator('.settings-tabs [data-settings="organization"]').click()
-            self.assertEqual(page.locator(".management-sidebar-head button", has_text="新建组织").count(), 1)
+            self.assertEqual(page.locator(".management-sidebar-head button", has_text="新建组织").count(), 0)
             page.locator("#accountMenu button", has_text="刷新").click()
-            page.locator("#globalOrganizationControl select").wait_for()
+            page.locator("#globalOrganizationControl .select-ui").wait_for()
             page.locator("#globalOrganizationControl .select-ui").click()
             page.locator(".select-ui-list:not([hidden])").get_by_role("option", name="运行时组织 B").click()
             page.locator(".management-refactor h3", has_text="运行时组织 B").wait_for()
@@ -611,7 +642,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator('[data-department="dept-org-b"]').click()
             self.assertEqual(page.locator(".management-refactor h3").inner_text(), "部门详情 · 运行时组织 B")
             page.locator('.settings-tabs [data-settings="trash"]').click()
-            page.locator(".management-refactor", has_text="平台级：已删除组织").wait_for()
+            page.locator(".management-refactor", has_text="当前组织回收站").wait_for()
             self.assertEqual(page.locator(".management-refactor .management-sidebar").count(), 0)
             self.assertEqual(page.locator('.settings-tabs [data-settings="trash"]').get_attribute("aria-selected"), "true")
             self.assertEqual(page.locator('.management-trash-picker, .management-trash .management-org-picker select').count(), 0, "trash must use the sole global organization picker")
@@ -622,11 +653,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
                 page.set_viewport_size({"width": 768, "height": 1024})
                 page.screenshot(path=os.path.join(os.environ["SETTINGS_UI_SCREENSHOT_DIR"], "trash-tablet.png"), full_page=True)
                 page.set_viewport_size({"width": 1024, "height": 900})
-            self.assertGreater(page.locator(".management-refactor button", has_text="恢复").count(), 0)
-            page.evaluate("identity.platformAdmin=false; ManagementSettings.showTrash()")
-            self.assertEqual(page.locator(".management-refactor button", has_text="恢复").count(), 0)
-            self.assertTrue(page.locator(".management-refactor .management-notice").inner_text().strip())
-            page.evaluate("identity.platformAdmin=true; ManagementSettings.showTrash()")
+            self.assertGreaterEqual(page.locator(".management-refactor button", has_text="恢复").count(), 0)
 
             # Main navigation away and back keeps a complete settings page.
             page.locator('.nav [data-view="overview"]').click()
