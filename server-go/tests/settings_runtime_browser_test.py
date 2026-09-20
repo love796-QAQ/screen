@@ -32,6 +32,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     platform_patches: list[dict[str, object]] = []
     deletes: list[str] = []
     new_members: list[dict[str, object]] = []
+    password_resets: list[str] = []
     delay_member_response = False
 
     def log_message(self, _format: str, *_args: object) -> None:
@@ -47,6 +48,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if path.endswith("/password"):
+            FixtureHandler.password_resets.append(path)
+            return self.send_json({})
         if path.endswith("/members/new-account"):
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length))
@@ -155,6 +159,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
         FixtureHandler.platform_patches = []
         FixtureHandler.deletes = []
         FixtureHandler.new_members = []
+        FixtureHandler.password_resets = []
         FixtureHandler.delay_member_response = False
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -414,7 +419,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator('#managementDialog').wait_for()
             self.assertTrue(page.locator('#managementDialog input[disabled]').first.input_value())
             self.assertEqual(page.locator('#managementMemberDepartment').input_value(), 'dept-org-a')
-            page.locator('#managementMemberDisabled').uncheck()
+            page.locator('input[name="managementMemberStateChoice"][value="active"]').check()
             page.locator('#managementDialogAccept').click()
             page.locator('#managementDialog').wait_for(state='hidden')
             self.assertEqual(FixtureHandler.member_patches[-1]['state'], 'active')
@@ -675,6 +680,39 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertFalse(any(urlparse(request).path == "/api/v1/users" for request in FixtureHandler.requests))
             browser.close()
 
+    def test_member_password_reset_keeps_edit_draft(self) -> None:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(2500)
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(self.base_url + "/admin", wait_until="domcontentloaded")
+            page.locator("body.authenticated").wait_for()
+            page.locator('.nav [data-view="settings"]').click()
+            page.locator('.settings-tabs [data-settings="members"]').click()
+            page.locator('[data-member-edit="runtime-operator"]').click()
+            page.locator('input[name="managementMemberStateChoice"][value="active"]').check()
+            page.locator('#memberResetPassword').click()
+            page.locator('#memberPassword').fill('one')
+            page.locator('#memberPasswordConfirm').fill('two')
+            page.locator('#managementDialogAccept').click()
+            self.assertEqual(FixtureHandler.password_resets, [])
+            page.locator('#managementDialog button[type="button"]').click()
+            self.assertEqual(page.locator('#managementMemberDepartment').input_value(), 'dept-org-a')
+            self.assertTrue(page.locator('input[name="managementMemberStateChoice"][value="active"]').is_checked())
+            page.locator('#memberResetPassword').click()
+            page.locator('#memberPassword').fill('same')
+            page.locator('#memberPasswordConfirm').fill('same')
+            patches = len(FixtureHandler.member_patches)
+            page.locator('#managementDialogAccept').click()
+            page.locator('#memberResetPassword').wait_for()
+            self.assertEqual(len(FixtureHandler.password_resets), 1)
+            self.assertEqual(len(FixtureHandler.member_patches), patches)
+            self.assertEqual(page.locator('#managementMemberDepartment').input_value(), 'dept-org-a')
+            self.assertTrue(page.locator('input[name="managementMemberStateChoice"][value="active"]').is_checked())
+            self.assertFalse(errors, errors)
+            browser.close()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
