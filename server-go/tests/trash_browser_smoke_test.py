@@ -26,11 +26,17 @@ class TrashBrowserSmoke(unittest.TestCase):
             self.assertEqual(calls, [], 'cancel must not issue a delete')
             def route(route):
                 calls.append(route.request.url)
-                route.fulfill(status=204 if route.request.url.endswith('/ok/purge') else 409, body='')
+                route.fulfill(status=200 if route.request.url.endswith('/ok/purge') else 409, body='{}')
             page.route('**/purge',route)
+            # A real refresh receives the failed record from the server; keep
+            # that response in the fixture so the assertion checks the UI's
+            # visible preservation rather than merely the request list.
+            page.route('**/organizations/org-a/trash?kind=department', lambda route: route.fulfill(status=200, content_type='application/json', body='[{"id":"held","name":"Held","kind":"department","deletedAt":"2026-09-01"}]'))
             page.locator('[data-trash-id="held"]').check(); page.locator('#managementBatchPurge').click(); page.locator('#confirmAccept').click()
             page.wait_for_timeout(250)
             self.assertEqual(sorted(calls), sorted([self.url+'/api/v1/organizations/org-a/trash/department/ok/purge',self.url+'/api/v1/organizations/org-a/trash/department/held/purge']))
+
+            self.assertEqual(page.locator('[data-trash-id="held"]').count(), 1, 'failed purge must remain in the refreshed bin')
             self.assertFalse(errors,errors); b.close()
 
 if __name__ == '__main__': unittest.main(verbosity=2)

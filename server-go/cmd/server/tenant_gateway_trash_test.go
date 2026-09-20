@@ -99,6 +99,32 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	if activePurge.Code == http.StatusNoContent {
 		t.Fatal("active/bound gateway was permanently deleted")
 	}
+	// The other two manual endpoints reject active records even for a platform
+	// administrator, then allow an already-trashed record to be removed early.
+	activeDepartment := httptest.NewRecorder()
+	app.tenantTrashPurge(activeDepartment, req(http.MethodDelete, ""), org, "department", dept)
+	if activeDepartment.Code == http.StatusNoContent {
+		t.Fatal("active department was permanently deleted")
+	}
+	var manualDepartment string
+	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name,state,deleted_at,trash_batch) VALUES($1::uuid,'manual purge','trashed',now(),gen_random_uuid()) RETURNING id::text`, org).Scan(&manualDepartment))
+	purgeDepartment := httptest.NewRecorder()
+	app.tenantTrashPurge(purgeDepartment, req(http.MethodDelete, ""), org, "department", manualDepartment)
+	if purgeDepartment.Code != http.StatusNoContent {
+		t.Fatalf("manual department purge=%d %s", purgeDepartment.Code, purgeDepartment.Body.String())
+	}
+	activeOrganization := httptest.NewRecorder()
+	app.tenantTrashOrganizationPurge(activeOrganization, req(http.MethodDelete, ""), org)
+	if activeOrganization.Code == http.StatusNoContent {
+		t.Fatal("active organization was permanently deleted")
+	}
+	var manualOrganization string
+	must(db.QueryRowContext(ctx, `INSERT INTO schools(name,deleted_at,trash_batch) VALUES('manual org purge',now(),gen_random_uuid()) RETURNING id::text`).Scan(&manualOrganization))
+	purgeOrganization := httptest.NewRecorder()
+	app.tenantTrashOrganizationPurge(purgeOrganization, req(http.MethodDelete, ""), manualOrganization)
+	if purgeOrganization.Code != http.StatusNoContent {
+		t.Fatalf("manual organization purge=%d %s", purgeOrganization.Code, purgeOrganization.Body.String())
+	}
 	restore := httptest.NewRecorder()
 	app.tenantGatewayRestore(restore, req(http.MethodPost, unbound), unbound)
 	if restore.Code != http.StatusOK {
