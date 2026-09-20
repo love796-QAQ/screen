@@ -118,6 +118,29 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	if activeOrganization.Code == http.StatusNoContent {
 		t.Fatal("active organization was permanently deleted")
 	}
+	// An organization administrator is not a platform recovery authority, and
+	// cannot operate on a different organization's deleted department.
+	must(func() error {
+		_, e := db.ExecContext(ctx, `UPDATE users SET platform_admin=false WHERE id::text=$1`, user)
+		return e
+	}())
+	notPlatform := httptest.NewRecorder()
+	app.tenantTrashOrganizationPurge(notPlatform, req(http.MethodDelete, ""), org)
+	if notPlatform.Code == http.StatusNoContent {
+		t.Fatal("non-platform user purged an organization")
+	}
+	var otherOrg, otherDepartment string
+	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('other-org') RETURNING id::text`).Scan(&otherOrg))
+	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name,state,deleted_at,trash_batch) VALUES($1::uuid,'other trash','trashed',now(),gen_random_uuid()) RETURNING id::text`, otherOrg).Scan(&otherDepartment))
+	crossOrg := httptest.NewRecorder()
+	app.tenantTrashPurge(crossOrg, req(http.MethodDelete, ""), otherOrg, "department", otherDepartment)
+	if crossOrg.Code == http.StatusNoContent {
+		t.Fatal("organization administrator purged another organization department")
+	}
+	must(func() error {
+		_, e := db.ExecContext(ctx, `UPDATE users SET platform_admin=true WHERE id::text=$1`, user)
+		return e
+	}())
 	var manualOrganization string
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name,deleted_at,trash_batch) VALUES('manual org purge',now(),gen_random_uuid()) RETURNING id::text`).Scan(&manualOrganization))
 	purgeOrganization := httptest.NewRecorder()
