@@ -306,17 +306,28 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
             browser, page, faults = self.page("chromium")
             try:
                 PlatformFixture.gateway_connected = True
+                page.add_init_script("""
+                    window.__platformGatewayIntervals=[];
+                    const nativeSetInterval=window.setInterval;
+                    window.setInterval=(callback,delay,...args)=>{
+                        window.__platformGatewayIntervals.push({callback,delay,args});
+                        return nativeSetInterval(callback,delay,...args);
+                    };
+                """)
                 page.goto(self.base_url + "/admin#platform?tab=platformGateways", wait_until="domcontentloaded")
                 page.locator("body.authenticated").wait_for()
                 card = page.locator(".platform-gateway-access-grid .gateway-access-card").filter(has_text="已绑定网关")
                 card.locator(".status-dot.online").wait_for()
+                self.assertEqual(page.evaluate("window.__platformGatewayIntervals.filter(x=>x.delay===30000).length"), 1)
 
                 PlatformFixture.gateway_connected = False
-                card.locator(".status-dot:not(.online)").wait_for(timeout=10000)
+                page.evaluate("window.__platformGatewayIntervals.find(x=>x.delay===30000).callback(...window.__platformGatewayIntervals.find(x=>x.delay===30000).args)")
+                card.locator(".status-dot:not(.online)").wait_for()
 
                 page.locator('.nav [data-view="overview"]').click()
                 before = sum(urlparse(path).path == "/api/v1/gateways" for path in PlatformFixture.requests)
-                page.wait_for_timeout(8500)
+                page.evaluate("window.__platformGatewayIntervals.find(x=>x.delay===30000).callback(...window.__platformGatewayIntervals.find(x=>x.delay===30000).args)")
+                page.wait_for_timeout(100)
                 after = sum(urlparse(path).path == "/api/v1/gateways" for path in PlatformFixture.requests)
                 self.assertEqual(after, before, "gateway polling continued after leaving platform settings")
 
