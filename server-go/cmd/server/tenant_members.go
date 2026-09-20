@@ -42,6 +42,49 @@ type tenantCreateMemberAccountRequest struct {
 	RoleIDs      []string `json:"roleIds"`
 }
 
+// tenantMyRoleSummary exposes only the caller's active membership roles in one
+// organization.  It is intentionally separate from the administrator-only
+// member directory: a label in the top bar must not disclose other members.
+func (a *app) tenantMyRoleSummary(w http.ResponseWriter, r *http.Request, organizationID string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.auth(w, r) || a.db == nil {
+		return
+	}
+	p := principal(r)
+	var platformAdmin bool
+	if err := a.db.QueryRowContext(r.Context(), `SELECT platform_admin AND NOT disabled AND deleted_at IS NULL FROM users WHERE id::text=$1 AND auth_version=$2`, p.UserID, p.Version).Scan(&platformAdmin); err != nil {
+		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if platformAdmin {
+		jsonOut(w, map[string]any{"platformAdmin": true, "roles": []map[string]string{}})
+		return
+	}
+	rows, err := a.db.QueryContext(r.Context(), `SELECT ro.id::text,ro.name,COALESCE(ro.system_key,'') FROM organization_memberships m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id AND ro.deleted_at IS NULL JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL ORDER BY ro.name,ro.id`, p.UserID, organizationID)
+	if err != nil {
+		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer rows.Close()
+	roles := []map[string]string{}
+	for rows.Next() {
+		var id, name, key string
+		if err := rows.Scan(&id, &name, &key); err != nil {
+			http.Error(w, "role summary unavailable", http.StatusInternalServerError)
+			return
+		}
+		roles = append(roles, map[string]string{"id": id, "name": name, "systemKey": key})
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "role summary unavailable", http.StatusInternalServerError)
+		return
+	}
+	jsonOut(w, map[string]any{"platformAdmin": false, "roles": roles})
+}
+
 // tenantCreateMemberAccount creates a fresh global operator and its first
 // organization relationship as one transaction. It never accepts a user ID,
 // so an organization administrator cannot adopt or alter an existing global
