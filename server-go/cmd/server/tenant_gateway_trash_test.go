@@ -94,6 +94,11 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	// Platform recovery returns the same physical row to pending without a bind.
 	_, err = db.ExecContext(ctx, `UPDATE users SET platform_admin=true WHERE id::text=$1`, user)
 	must(err)
+	activePurge := httptest.NewRecorder()
+	app.tenantGatewayPurge(activePurge, req(http.MethodDelete, bound), bound)
+	if activePurge.Code == http.StatusNoContent {
+		t.Fatal("active/bound gateway was permanently deleted")
+	}
 	restore := httptest.NewRecorder()
 	app.tenantGatewayRestore(restore, req(http.MethodPost, unbound), unbound)
 	if restore.Code != http.StatusOK {

@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Focused real-Chromium recycle-bin interaction coverage."""
+import sys
+import unittest
+sys.path.insert(0, 'server-go/tests')
+from settings_runtime_browser_test import SettingsRuntimeBrowserTest as _Runtime, FixtureHandler
+from playwright.sync_api import sync_playwright
+
+
+class TrashBrowserSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _Runtime.setUpClass(); cls.url = _Runtime.base_url
+    @classmethod
+    def tearDownClass(cls): _Runtime.tearDownClass()
+    def test_disabled_cancel_and_partial_batch(self):
+        with sync_playwright() as p:
+            b=p.chromium.launch(headless=True); page=b.new_page(); errors=[]; calls=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(self.url+'/admin',wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for()
+            page.evaluate("""() => { ManagementSettings.state.organizationId='org-a'; ManagementSettings.state.trash=[{id:'ok',name:'OK',kind:'department',deletedAt:'2026-09-01'},{id:'held',name:'Held',kind:'department',deletedAt:'2026-09-01'}]; ManagementSettings.showTrash() }""")
+            self.assertTrue(page.locator('#managementBatchRestore').is_disabled())
+            self.assertTrue(page.locator('#managementBatchPurge').is_disabled())
+            page.locator('[data-trash-id="ok"]').check(); page.locator('#managementBatchPurge').click()
+            page.locator('#confirmDialog').get_by_text('取消',exact=True).click()
+            self.assertEqual(calls, [], 'cancel must not issue a delete')
+            def route(route):
+                calls.append(route.request.url)
+                route.fulfill(status=204 if route.request.url.endswith('/ok/purge') else 409, body='')
+            page.route('**/purge',route)
+            page.locator('[data-trash-id="held"]').check(); page.locator('#managementBatchPurge').click(); page.locator('#confirmAccept').click()
+            page.wait_for_timeout(250)
+            self.assertEqual(sorted(calls), sorted([self.url+'/api/v1/organizations/org-a/trash/department/ok/purge',self.url+'/api/v1/organizations/org-a/trash/department/held/purge']))
+            self.assertFalse(errors,errors); b.close()
+
+if __name__ == '__main__': unittest.main(verbosity=2)
