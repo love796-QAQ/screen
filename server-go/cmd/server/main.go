@@ -1156,7 +1156,10 @@ func (a *app) devices(w http.ResponseWriter, r *http.Request) {
 	}
 	gid := r.URL.Query().Get("gatewayId")
 	p := principal(r)
-	q := `SELECT d.id::text,COALESCE(d.name,''),COALESCE(d.type,''),COALESCE(d.mac::text,''),COALESCE(d.current_ip::text,''),COALESCE(d.web_protocol,''),COALESCE(d.web_port,0),COALESCE(d.ssh_port,0),d.web_enabled,d.ssh_enabled,d.status,d.is_fixed,COALESCE(d.http_title,''),COALESCE(d.http_server,''),COALESCE(d.redirect_location,''),COALESCE(d.ssh_banner,''),COALESCE(d.https_cert_subject,''),d.last_seen_at,g.gateway_id FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE g.deleted_at IS NULL`
+	// Endpoint columns are configuration for fixed devices and a last-observed
+	// convenience value for discovery records.  Return separate live discovery
+	// evidence so callers never present an old port as a current scan result.
+	q := `SELECT d.id::text,COALESCE(d.name,''),COALESCE(d.type,''),COALESCE(d.mac::text,''),COALESCE(d.current_ip::text,''),COALESCE(d.web_protocol,''),COALESCE(d.web_port,0),COALESCE(d.ssh_port,0),d.web_enabled,d.ssh_enabled,d.status,d.is_fixed,COALESCE(d.http_title,''),COALESCE(d.http_server,''),COALESCE(d.redirect_location,''),COALESCE(d.ssh_banner,''),COALESCE(d.https_cert_subject,''),d.last_seen_at,g.gateway_id,EXISTS(SELECT 1 FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='web' AND s.status='online' AND s.port=d.web_port),EXISTS(SELECT 1 FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='ssh' AND s.status='online' AND s.port=d.ssh_port) FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE g.deleted_at IS NULL`
 	args := []any{}
 	if gid != "" {
 		q += ` AND g.gateway_id=$1`
@@ -1172,15 +1175,15 @@ func (a *app) devices(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, n, t, mac, ip, proto, status, title, server, location, banner, subject, g string
-		var fixed, webEnabled, sshEnabled bool
+		var fixed, webEnabled, sshEnabled, webDiscoveredOnline, sshDiscoveredOnline bool
 		var wp, sp int
 		var seen time.Time
-		if rows.Scan(&id, &n, &t, &mac, &ip, &proto, &wp, &sp, &webEnabled, &sshEnabled, &status, &fixed, &title, &server, &location, &banner, &subject, &seen, &g) == nil {
+		if rows.Scan(&id, &n, &t, &mac, &ip, &proto, &wp, &sp, &webEnabled, &sshEnabled, &status, &fixed, &title, &server, &location, &banner, &subject, &seen, &g, &webDiscoveredOnline, &sshDiscoveredOnline) == nil {
 			allowed, _ := a.tenantDeviceAllowed(r.Context(), p.UserID, id, "device.read")
 			if !allowed {
 				continue
 			}
-			out = append(out, map[string]any{"id": id, "name": n, "type": t, "mac": mac, "currentIp": ip, "webProtocol": proto, "webPort": wp, "sshPort": sp, "webEnabled": webEnabled, "sshEnabled": sshEnabled, "status": status, "isFixed": fixed, "lastSeenAt": seen, "gatewayId": g, "httpTitle": title, "httpServer": server, "redirectLocation": location, "sshBanner": banner, "httpsCertSubject": subject})
+			out = append(out, map[string]any{"id": id, "name": n, "type": t, "mac": mac, "currentIp": ip, "webProtocol": proto, "webPort": wp, "sshPort": sp, "webEnabled": webEnabled, "sshEnabled": sshEnabled, "webDiscoveredOnline": webDiscoveredOnline, "sshDiscoveredOnline": sshDiscoveredOnline, "status": status, "isFixed": fixed, "lastSeenAt": seen, "gatewayId": g, "httpTitle": title, "httpServer": server, "redirectLocation": location, "sshBanner": banner, "httpsCertSubject": subject})
 		}
 	}
 	jsonOut(w, out)

@@ -19,5 +19,19 @@ function run(config) {
   out = await run({ fixedDeviceWebEnabled: { checked: true }, fixedDeviceWebPort: '80', fixedDeviceSSHEnabled: { checked: true }, fixedDeviceSSHPort: '22', fixedDeviceSSHUsername: 'root', fixedDeviceSSHAuthType: 'password', fixedDeviceSSHPassword: 'p' }); assert.equal(out.sent.webPort, 80); assert.equal(out.sent.sshPort, 22);
   out = await run({}); assert.deepStrictEqual(out.sent, { gatewayId: 'gw', name: '设备', ip: '192.168.1.20', webEnabled: false, sshEnabled: false });
   out = await run({ fixedDeviceWebEnabled: { checked: true }, fixedDeviceWebPort: '0' }); assert.equal(out.sent, undefined); assert.match(out.error, /Web 端口/);
+  const serviceSummarySource = html.match(/function deviceServiceSummary\(x\)\{[\s\S]*?\nfunction gatewayDeviceRows/)[0].replace(/\nfunction gatewayDeviceRows$/, '');
+  const serviceSummary = new Function(`${serviceSummarySource};return deviceServiceSummary`)();
+  // Promotion deliberately preserves settings.  A previously disabled manual
+  // service may still retain its old port, but it must not look enabled or gain
+  // a Web entry point after the record becomes fixed.
+  const disabledPromoted = { id: 'disabled', isFixed: true, webEnabled: false, webPort: 8000, sshEnabled: false, sshPort: 22 };
+  assert.equal(serviceSummary(disabledPromoted), 'Web - · SSH -');
+  const actionsSource = html.match(/function deviceActions\(x\)\{[\s\S]*?\nfunction deviceServiceSummary/)[0].replace(/\nfunction deviceServiceSummary$/, '');
+  const deviceActions = new Function('js', 'isAdmin', `${actionsSource};return deviceActions`)(JSON.stringify, () => true);
+  assert(!decodeURIComponent(deviceActions(disabledPromoted)).includes('打开 Web'), 'disabled promoted device exposed a Web action');
+  // An enabled setting stays configured and remains consistent with its menu.
+  const enabledPromoted = { id: 'enabled', isFixed: true, webEnabled: true, webProtocol: 'http', webPort: 8000, sshEnabled: false, sshPort: 0 };
+  assert.equal(serviceSummary(enabledPromoted), 'Web HTTP:8000 · SSH -');
+  assert(decodeURIComponent(deviceActions(enabledPromoted)).includes('打开 Web'), 'enabled promoted device lost its Web action');
   console.log('fixed device configuration payload modes: PASS');
 })().catch(error => { console.error(error); process.exit(1); });
