@@ -63,6 +63,15 @@ func (a *app) tenantMyRoleSummary(w http.ResponseWriter, r *http.Request, organi
 		jsonOut(w, map[string]any{"platformAdmin": true, "roles": []map[string]string{}})
 		return
 	}
+	var member bool
+	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_memberships m JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL)`, p.UserID, organizationID).Scan(&member); err != nil {
+		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !member {
+		http.Error(w, "organization membership required", http.StatusForbidden)
+		return
+	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT ro.id::text,ro.name,COALESCE(ro.system_key,'') FROM organization_memberships m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id AND ro.deleted_at IS NULL JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL ORDER BY ro.name,ro.id`, p.UserID, organizationID)
 	if err != nil {
 		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
