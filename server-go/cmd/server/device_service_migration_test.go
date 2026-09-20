@@ -82,6 +82,10 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, orgA, suffix+"-da").Scan(&deptA))
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, orgB, suffix+"-db").Scan(&deptB))
 	must(db.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,role) VALUES($1,'x','operator') RETURNING id::text`, suffix+"-u").Scan(&user))
+	must(func() error {
+		_, e := db.ExecContext(ctx, `UPDATE users SET platform_admin=true WHERE id::text=$1`, user)
+		return e
+	}())
 	must(db.QueryRowContext(ctx, `INSERT INTO organization_roles(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, orgA, suffix+"-r").Scan(&role))
 	must(func() error {
 		_, e := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1::uuid,'device.settings.manage','self_department'),($1::uuid,'device.read','self_department'),($1::uuid,'ssh_terminal','self_department')`, role)
@@ -176,5 +180,56 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	a.sessions(sshAgainW, sshAgain)
 	if sshAgainW.Code == http.StatusOK {
 		t.Fatalf("disabled SSH still created session: %s", sshAgainW.Body.String())
+	}
+
+	// Promotion trusts only current, online service evidence belonging to the
+	// exact device.  A stale 8000 endpoint must be disabled; a same-IP device
+	// behind another gateway must not supply evidence.  Manual choices win.
+	var stale, confirmed, manual, otherGateway string
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,status,is_fixed,web_protocol,web_port,web_enabled,ssh_port,ssh_enabled) VALUES($1::uuid,'stale','192.0.2.70','online',false,'http',8000,true,22,true) RETURNING id::text`, gatewayA).Scan(&stale))
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,status,is_fixed,web_protocol,web_port,web_enabled,ssh_port,ssh_enabled) VALUES($1::uuid,'confirmed','192.0.2.71','online',false,'http',8000,true,22,true) RETURNING id::text`, gatewayA).Scan(&confirmed))
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,status,is_fixed,web_protocol,web_port,web_enabled,web_settings_manual,ssh_port,ssh_enabled,ssh_settings_manual) VALUES($1::uuid,'manual','192.0.2.72','online',false,'https',9443,false,true,2222,false,true) RETURNING id::text`, gatewayA).Scan(&manual))
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,status,is_fixed,web_protocol,web_port,web_enabled) VALUES($1::uuid,'other','192.0.2.70','online',false,'https',8443,true) RETURNING id::text`, gatewayB).Scan(&otherGateway))
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO device_discovered_services(device_id,service_kind,protocol,port,status) VALUES($1::uuid,'web','https',8443,'online'),($1::uuid,'ssh','ssh',2222,'online'),($2::uuid,'web','https',8443,'online')`, confirmed, otherGateway)
+		return e
+	}())
+	fix := func(deviceID string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"name":"fixed"}`))
+		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "service-token"})
+		w := httptest.NewRecorder()
+		a.fixDevice(w, r, deviceID)
+		return w
+	}
+	if w := fix(stale); w.Code != http.StatusOK {
+		t.Fatalf("fix stale=%d %s", w.Code, w.Body.String())
+	}
+	var staleWeb, staleSSH bool
+	must(db.QueryRowContext(ctx, `SELECT web_enabled,ssh_enabled FROM devices WHERE id::text=$1`, stale).Scan(&staleWeb, &staleSSH))
+	if staleWeb || staleSSH {
+		t.Fatalf("unconfirmed legacy ports remained enabled: web=%v ssh=%v", staleWeb, staleSSH)
+	}
+	if w := fix(confirmed); w.Code != http.StatusOK {
+		t.Fatalf("fix confirmed=%d %s", w.Code, w.Body.String())
+	}
+	var confirmedWebPort, confirmedSSHPort int
+	var confirmedProtocol string
+	var confirmedWeb, confirmedSSH bool
+	must(db.QueryRowContext(ctx, `SELECT web_protocol,web_port,web_enabled,ssh_port,ssh_enabled FROM devices WHERE id::text=$1`, confirmed).Scan(&confirmedProtocol, &confirmedWebPort, &confirmedWeb, &confirmedSSHPort, &confirmedSSH))
+	if confirmedProtocol != "https" || confirmedWebPort != 8443 || !confirmedWeb || confirmedSSHPort != 2222 || !confirmedSSH {
+		t.Fatalf("confirmed promotion wrong: %s:%d/%v ssh=%d/%v", confirmedProtocol, confirmedWebPort, confirmedWeb, confirmedSSHPort, confirmedSSH)
+	}
+	if w := fix(manual); w.Code != http.StatusOK {
+		t.Fatalf("fix manual=%d %s", w.Code, w.Body.String())
+	}
+	var manualWeb, manualSSH bool
+	var manualPort, manualSSHPort int
+	var manualProtocol string
+	must(db.QueryRowContext(ctx, `SELECT web_protocol,web_port,web_enabled,ssh_port,ssh_enabled FROM devices WHERE id::text=$1`, manual).Scan(&manualProtocol, &manualPort, &manualWeb, &manualSSHPort, &manualSSH))
+	if manualProtocol != "https" || manualPort != 9443 || manualWeb || manualSSHPort != 2222 || manualSSH {
+		t.Fatalf("manual settings changed on promotion")
+	}
+	if w := fix(confirmed); w.Code != http.StatusOK {
+		t.Fatalf("repeat fix=%d", w.Code)
 	}
 }

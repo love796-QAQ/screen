@@ -1522,7 +1522,13 @@ func (a *app) fixDevice(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	var changed bool
-	err := a.db.QueryRowContext(r.Context(), `UPDATE devices SET is_fixed=true,name=$2 WHERE id=$1::uuid AND is_fixed=false RETURNING true`, id, strings.TrimSpace(req.Name)).Scan(&changed)
+	err := a.db.QueryRowContext(r.Context(), `UPDATE devices d SET is_fixed=true,name=$2,
+		web_protocol=CASE WHEN d.web_settings_manual THEN d.web_protocol ELSE (SELECT s.protocol FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='web' AND s.status='online' ORDER BY s.last_seen_at DESC,s.port LIMIT 1) END,
+		web_port=CASE WHEN d.web_settings_manual THEN d.web_port ELSE (SELECT s.port FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='web' AND s.status='online' ORDER BY s.last_seen_at DESC,s.port LIMIT 1) END,
+		web_enabled=CASE WHEN d.web_settings_manual THEN d.web_enabled ELSE EXISTS(SELECT 1 FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='web' AND s.status='online') END,
+		ssh_port=CASE WHEN d.ssh_settings_manual THEN d.ssh_port ELSE (SELECT s.port FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='ssh' AND s.status='online' ORDER BY s.last_seen_at DESC,s.port LIMIT 1) END,
+		ssh_enabled=CASE WHEN d.ssh_settings_manual THEN d.ssh_enabled ELSE EXISTS(SELECT 1 FROM device_discovered_services s WHERE s.device_id=d.id AND s.service_kind='ssh' AND s.status='online') END
+		WHERE d.id=$1::uuid AND d.is_fixed=false RETURNING true`, id, strings.TrimSpace(req.Name)).Scan(&changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if e := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1::uuid)`, id).Scan(&exists); e != nil || !exists {

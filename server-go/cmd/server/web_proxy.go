@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -106,6 +107,30 @@ func webProxyFailureMessage(err error) string {
 	default:
 		return "无法连接设备，请检查设备状态、协议和端口"
 	}
+}
+
+// wantsWebProxyFailurePage limits our friendly failure page to a navigation.
+// Script, stylesheet and fetch callers must retain their normal 502 semantics.
+func wantsWebProxyFailurePage(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))) {
+	case "document", "iframe":
+		return true
+	case "":
+		return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+	default:
+		return false
+	}
+}
+
+func writeWebProxyFailure(w http.ResponseWriter, r *http.Request, message string) {
+	if !wantsWebProxyFailurePage(r) {
+		http.Error(w, message, http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>无法连接设备</title><style>:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 14% 16%,#e5e7ff 0,transparent 29%),radial-gradient(circle at 86% 84%,#dff8f1 0,transparent 28%),#f5f7fc;color:#20254b;font:15px ui-sans-serif,system-ui,-apple-system,"Microsoft YaHei",sans-serif}.connection-card{width:min(100%,390px);padding:30px;border:1px solid #e1e4f3;border-radius:18px;background:#fff;box-shadow:0 20px 54px #20245b16;text-align:center}.connection-icon{display:grid;place-items:center;width:48px;height:48px;margin:0 auto 16px;border-radius:14px;background:#fff1f1;color:#c2415a}.connection-status{margin:9px 0 20px;color:#667085;line-height:1.6;overflow-wrap:anywhere}.retry{border:0;border-radius:9px;background:#585bd2;color:#fff;padding:10px 18px;font:inherit;cursor:pointer}.retry:hover{background:#474abe}@media(max-width:480px){body{padding:16px}.connection-card{padding:25px 20px}}</style><main class="connection-card" role="alert"><div class="connection-icon" aria-hidden="true">!</div><h1>无法连接设备</h1><p class="connection-status">`+html.EscapeString(message)+`</p><button class="retry" type="button" onclick="location.reload()">重试</button></main></html>`)
 }
 
 func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remoteSession, targetPath *url.URL, origin string, isolated bool) {
@@ -241,7 +266,7 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 			}
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			outcome = "failed"
 			if ctx.Err() != nil {
 				outcome = "cancelled"
@@ -250,7 +275,7 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 			// original error in the server log so operators can distinguish an
 			// Upgrade/tunnel failure from an ordinary device-side rejection.
 			log.Printf("web proxy session %s failed: %v", session.ID, err)
-			http.Error(w, webProxyFailureMessage(err), http.StatusBadGateway)
+			writeWebProxyFailure(w, r, webProxyFailureMessage(err))
 		},
 	}
 	proxy.ServeHTTP(w, r)

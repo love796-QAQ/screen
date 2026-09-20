@@ -3,6 +3,9 @@ package main
 import (
 	"crypto/x509"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +28,38 @@ func TestWebProxyFailureMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := webProxyFailureMessage(tc.err); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWebProxyFailurePageOnlyForNavigations(t *testing.T) {
+	for _, tc := range []struct {
+		name, dest, accept string
+		html               bool
+	}{
+		{"document", "document", "text/html", true},
+		{"iframe", "iframe", "text/html", true},
+		{"legacy html", "", "text/html,application/xhtml+xml", true},
+		{"fetch", "empty", "*/*", false},
+		{"script", "script", "*/*", false},
+		{"stylesheet", "style", "text/css,*/*", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+			r.Header.Set("Sec-Fetch-Dest", tc.dest)
+			r.Header.Set("Accept", tc.accept)
+			w := httptest.NewRecorder()
+			writeWebProxyFailure(w, r, `<unsafe & message>`)
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("status=%d", w.Code)
+			}
+			gotHTML := strings.Contains(w.Header().Get("Content-Type"), "text/html")
+			if gotHTML != tc.html {
+				t.Fatalf("html=%v, want %v: %q", gotHTML, tc.html, w.Body.String())
+			}
+			if tc.html && (!strings.Contains(w.Body.String(), "&lt;unsafe &amp; message&gt;") || strings.Contains(w.Body.String(), "<unsafe")) {
+				t.Fatalf("message was not escaped: %s", w.Body.String())
 			}
 		})
 	}
