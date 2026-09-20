@@ -85,6 +85,49 @@ func (a *app) tenantGatewayTrash(w http.ResponseWriter, r *http.Request, physica
 	w.WriteHeader(204)
 }
 
+// platformGatewayTrash removes only an unbound physical registry row from the
+// platform inventory. It is deliberately a soft delete: device and connection
+// configuration survive, and a later authenticated agent report reintroduces
+// the row as pending for an explicit rebind.
+func (a *app) platformGatewayTrash(w http.ResponseWriter, r *http.Request, physicalID string) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.requireTenantPlatformAdmin(w, r) {
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "gateway delete unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	var dbID string
+	err = tx.QueryRowContext(r.Context(), `SELECT id::text FROM gateways WHERE gateway_id=$1 AND canteen_id IS NULL AND deleted_at IS NULL FOR UPDATE`, physicalID).Scan(&dbID)
+	if err == sql.ErrNoRows {
+		http.Error(w, "only an unbound gateway may be deleted", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, "gateway delete unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=now(),deleted_by=NULLIF($2,'')::uuid,status='pending',trash_batch=gen_random_uuid() WHERE id=$1::uuid`, dbID, principal(r).UserID); err != nil {
+		http.Error(w, "gateway delete failed", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `UPDATE gateway_registry_presence SET status='pending',reappeared_at=NULL,updated_at=now() WHERE gateway_id=$1::uuid`, dbID); err != nil {
+		http.Error(w, "gateway delete failed", http.StatusServiceUnavailable)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "gateway delete failed", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (a *app) tenantGatewayRestore(w http.ResponseWriter, r *http.Request, physicalID string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)

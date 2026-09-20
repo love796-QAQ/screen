@@ -3381,6 +3381,10 @@ func main() {
 	})
 	mux.HandleFunc("/api/v1/gateways/", func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/gateways/"), "/")
+		if r.Method == http.MethodDelete && !strings.Contains(p, "/") {
+			a.platformGatewayTrash(w, r, p)
+			return
+		}
 		if strings.HasSuffix(p, "/ssh-host-trust") {
 			a.sshHostTrustSettings(w, r, strings.TrimSuffix(p, "/ssh-host-trust"), true)
 			return
