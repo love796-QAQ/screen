@@ -11,6 +11,8 @@ from playwright.sync_api import sync_playwright
 WEB=Path(__file__).resolve().parents[1]/'web'
 class Fixture(BaseHTTPRequestHandler):
  scan_status='running'
+ scan_posts=0
+ scan_poll_error=False
  def log_message(self,*_): pass
  def json(self,value):
   data=json.dumps(value).encode(); self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -23,9 +25,17 @@ class Fixture(BaseHTTPRequestHandler):
   data={'/api/v1/auth/me':{'username':'fixture','role':'admin','platformAdmin':True,'expiresAt':'2099-01-01T00:00:00Z'},'/api/v1/schools':[{'id':'org-a','name':'当前组织'},{'id':'org-b','name':'外部组织'}],'/api/v1/canteens':[{'id':'dept-root','schoolId':'org-a','name':'总务部'},{'id':'dept-child','schoolId':'org-a','name':'后勤组'},{'id':'dept-b','schoolId':'org-b','name':'外部部门'}],'/api/v1/gateways':[{'gatewayId':'gw-a1','canteenId':'dept-root','name':'A 网关','lanIp':'10.1.0.2','status':'online'},{'gatewayId':'gw-a2','canteenId':'dept-child','name':'B 网关','lanIp':'10.1.0.3','status':'offline'},{'gatewayId':'gw-b','canteenId':'dept-b','name':'不可见网关','lanIp':'10.9.0.2','status':'online'}],'/api/v1/devices':[{'id':'dev-a','gatewayId':'gw-a1','currentIp':'10.1.0.30','isFixed':True,'status':'online'}],'/api/v1/organization-directory':[{'id':'org-a','name':'当前组织','active':True},{'id':'org-b','name':'外部组织'}],'/api/v1/trash/organizations':[],'/api/v1/audits':[],'/api/v1/gateways/pending':[]}
   if path=='/api/v1/organizations/org-a/departments': return self.json([{'id':'dept-root','name':'总务部','state':'active'},{'id':'dept-child','name':'后勤组','parentId':'dept-root','state':'active'}])
   if path.startswith('/api/v1/organizations/'): return self.json([])
-  if path.startswith('/api/v1/scans') and 'gatewayId=gw-a1' in self.path: return self.json([{'id':'scan-a1','gatewayId':'gw-a1','status':self.__class__.scan_status,'createdAt':'2099-01-01T00:00:00Z'}])
+  if path.startswith('/api/v1/scans') and 'gatewayId=gw-a1' in self.path:
+   if self.__class__.scan_poll_error: self.send_response(503); self.end_headers(); return
+   scans=[] if self.__class__.scan_status=='none' else [{'id':'scan-a1','gatewayId':'gw-a1','status':self.__class__.scan_status,'createdAt':'2099-01-01T00:00:00Z'}]
+   return self.json(scans)
   if path.startswith('/api/v1/scans'): return self.json([])
   return self.json(data.get(path,[]))
+ def do_POST(self):
+  if urlparse(self.path).path=='/api/v1/scans':
+   self.__class__.scan_posts+=1; self.__class__.scan_status='queued'
+   return self.json({'id':'scan-a1','gatewayId':'gw-a1','status':'queued','createdAt':'2099-01-01T00:00:00Z'})
+  self.send_response(404); self.end_headers()
 class OpsWorkspaceBrowserTest(unittest.TestCase):
  @classmethod
  def setUpClass(cls): cls.server=ThreadingHTTPServer(('127.0.0.1',0),Fixture); cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True); cls.thread.start(); cls.url=f'http://127.0.0.1:{cls.server.server_port}'
@@ -41,4 +51,12 @@ class OpsWorkspaceBrowserTest(unittest.TestCase):
   with sync_playwright() as p:
    Fixture.scan_status='running'
    browser=p.chromium.launch(headless=True); page=browser.new_page(viewport={'width':1440,'height':768}); page.set_default_timeout(9000); errors=[]; page.on('pageerror',lambda e: errors.append(str(e))); page.goto(self.url+'/admin',wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.locator('#opsSearchFilter').fill('A 网关'); page.locator('#canteenOps .gateway-workspace').wait_for(); running=page.locator('.gateway-scan-progress.is-running'); running.wait_for(); self.assertEqual(running.locator('.gateway-scan-label').inner_text(),'扫描中'); self.assertTrue(running.locator('.gateway-scan-label').evaluate('e=>e.scrollWidth<=e.clientWidth')); self.assertEqual(page.locator('.gateway-scan-control').bounding_box()['y'],page.get_by_role('button',name='网络诊断').bounding_box()['y']); out=Path('server-go/test-results'); out.mkdir(exist_ok=True); page.screenshot(path=str(out/'scan-progress-running.png'),full_page=True); Fixture.scan_status='completed'; page.get_by_text('已完成',exact=True).wait_for(timeout=5000); self.assertTrue(page.get_by_text('已完成',exact=True).is_visible()); page.screenshot(path=str(out/'scan-progress-completed.png'),full_page=True); page.wait_for_timeout(4200); self.assertEqual(page.get_by_text('已完成',exact=True).count(),0); self.assertFalse(page.get_by_role('button',name='扫描局域网').is_disabled()); self.assertFalse(errors,errors); browser.close()
+ def test_first_scan_click_updates_workspace_and_recovers_after_reload(self):
+  with sync_playwright() as p:
+   Fixture.scan_status='completed'; Fixture.scan_posts=0; Fixture.scan_poll_error=False
+   browser=p.chromium.launch(headless=True); page=browser.new_page(); page.set_default_timeout(9000); errors=[]; page.on('pageerror',lambda e: errors.append(str(e)))
+   page.goto(self.url+'/admin',wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.locator('#opsSearchFilter').fill('10.1.0.2'); page.locator('#canteenOps .gateway-workspace').wait_for(); page.wait_for_timeout(800)
+   scan=page.get_by_role('button',name='扫描局域网'); self.assertFalse(scan.is_disabled()); scan.click(); page.locator('#scanDialogSave').click(); page.locator('.gateway-scan-progress.is-queued').wait_for(); self.assertTrue(scan.is_disabled()); self.assertEqual(Fixture.scan_posts,1)
+   Fixture.scan_status='running'; page.locator('.gateway-scan-progress.is-running').wait_for(timeout=5000); Fixture.scan_poll_error=True; page.wait_for_timeout(2700); self.assertTrue(page.locator('.gateway-scan-progress.is-running').is_visible()); self.assertFalse(errors,errors)
+   Fixture.scan_poll_error=False; page.reload(wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.locator('#opsSearchFilter').fill('10.1.0.2'); page.locator('#canteenOps .gateway-workspace').wait_for(); page.wait_for_timeout(800); page.locator('.gateway-scan-progress.is-running').wait_for(); Fixture.scan_status='completed'; page.locator('.gateway-scan-progress.is-completed').wait_for(timeout=5000); page.locator('.nav [data-view="overview"]').click(); self.assertFalse(page.locator('.gateway-scan-progress').is_visible()); self.assertFalse(errors,errors); browser.close()
 if __name__=='__main__': unittest.main(verbosity=2)
