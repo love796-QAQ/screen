@@ -24,7 +24,7 @@ if (!html.includes("scanSubmitGatewayID===gatewayId") || !html.includes("latestG
 if (!html.includes("nonce!==scanPollNonce||activeGatewayID!==gatewayId||readRoute().view!=='canteen'")) throw new Error('stale/cross-gateway poll guard missing');
 if (!html.includes("current.status==='completed'") || !html.includes("await api('/api/v1/devices')")) throw new Error('completion does not refresh discovered devices');
 for (const required of ['.gateway-scan-progress', '.gateway-scan-progress.is-running .gateway-scan-track i', '@media(prefers-reduced-motion:reduce)', '.gateway-scan-control']) if (!css.includes(required)) throw new Error(`missing scan progress CSS: ${required}`);
-if (!css.includes('.gateway-scan-progress{position:absolute') || !css.includes('pointer-events:none')) throw new Error('scan progress must overlay its disabled scan button instead of consuming the action layout');
+if (css.includes('.gateway-scan-progress{position:absolute') || !css.includes('.gateway-scan-progress{display:inline-flex') || !css.includes('pointer-events:none')) throw new Error('scan progress must replace, rather than overlay, the scan button');
 // The final organization-scoped workspace replaces the older renderer above.
 // Keep this assertion tied to that live entry point so a later UI override
 // cannot silently discard the duplicate-submit and reload safeguards.
@@ -34,8 +34,8 @@ for (const required of [
   'function scheduleWorkspaceScanPoll()',
   'function hideWorkspaceScan(gatewayId,taskId)',
   'hideWorkspaceScan(gatewayId,current.id)',
-  "latestGatewayScan(gateway.gatewayId)?.status",
-  "${activeScan?'disabled aria-disabled=\"true\"':''}",
+  'scanProgressMarkup(gateway.gatewayId)',
+  '${progress||`<button class="primary" onclick="scanGateway(${js(gateway.gatewayId)})">扫描局域网</button>`}',
   '准备中',
   'canteenScans={...canteenScans,[gateway.gatewayId]:Array.isArray(scans)?scans:[]}',
   'currentWorkspaceGateway()!==gatewayId',
