@@ -99,4 +99,22 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	if restore.Code != http.StatusOK {
 		t.Fatalf("restore=%d %s", restore.Code, restore.Body.String())
 	}
+	// A platform administrator may permanently remove a still-trashed physical
+	// record before the retention window ends. Its dependent SSH/device state is
+	// removed, while the endpoint is guarded by the deleted/unbound predicate.
+	again := httptest.NewRecorder()
+	app.tenantGatewayTrash(again, req(http.MethodDelete, unbound), unbound)
+	if again.Code != http.StatusNoContent {
+		t.Fatalf("second trash=%d %s", again.Code, again.Body.String())
+	}
+	purge := httptest.NewRecorder()
+	app.tenantGatewayPurge(purge, req(http.MethodDelete, unbound), unbound)
+	if purge.Code != http.StatusNoContent {
+		t.Fatalf("purge=%d %s", purge.Code, purge.Body.String())
+	}
+	must(db.QueryRowContext(ctx, `SELECT count(*) FROM gateways WHERE gateway_id=$1`, unbound).Scan(&deleted))
+	must(db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE id::text=$1`, device).Scan(&kept))
+	if deleted != 0 || kept != 0 {
+		t.Fatalf("purge left gateway=%d device=%d", deleted, kept)
+	}
 }

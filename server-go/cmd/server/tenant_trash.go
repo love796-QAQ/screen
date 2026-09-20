@@ -109,6 +109,116 @@ func (a *app) tenantTrashRestore(w http.ResponseWriter, r *http.Request, organiz
 	jsonOut(w, map[string]any{"id": id, "organizationId": organizationID, "state": "active"})
 }
 
+// tenantTrashPurge permanently removes one already-trashed department batch.
+// It deliberately refuses a tree that still owns a gateway: physical gateways
+// have their own guarded purge path so a later reassignment is never erased.
+func (a *app) tenantTrashPurge(w http.ResponseWriter, r *http.Request, organizationID, kind, id string) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
+		return
+	}
+	if kind != "department" {
+		http.Error(w, "unknown trash kind", http.StatusBadRequest)
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "department purge unavailable", 503)
+		return
+	}
+	defer tx.Rollback()
+	var batch string
+	if err = tx.QueryRowContext(r.Context(), `SELECT COALESCE(trash_batch::text,'') FROM canteens WHERE id::text=$1 AND school_id::text=$2 AND deleted_at IS NOT NULL FOR UPDATE`, id, organizationID).Scan(&batch); err != nil || batch == "" {
+		http.NotFound(w, r)
+		return
+	}
+	var gateways int
+	if err = tx.QueryRowContext(r.Context(), `SELECT count(*) FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NULL`, organizationID, batch).Scan(&gateways); err != nil {
+		http.Error(w, "department purge unavailable", 503)
+		return
+	}
+	if gateways != 0 {
+		http.Error(w, "department still has active or rebound gateways", http.StatusConflict)
+		return
+	}
+	// Only physical records that remain soft-deleted and still point into this
+	// deletion batch are removable. A re-bound gateway has deleted_at cleared or
+	// a different canteen_id and is intentionally preserved.
+	for _, q := range []string{
+		`DELETE FROM ssh_connection_settings s USING gateways g,canteens c WHERE (s.gateway_id=g.id OR s.device_id IN (SELECT d.id FROM devices d WHERE d.gateway_id=g.id)) AND g.canteen_id=c.id AND c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`,
+		`DELETE FROM remote_sessions s USING gateways g,canteens c WHERE s.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`,
+		`DELETE FROM devices d USING gateways g,canteens c WHERE d.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`,
+		`DELETE FROM gateway_assignment_history h USING gateways g,canteens c WHERE h.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`,
+		`DELETE FROM gateways g USING canteens c WHERE g.canteen_id=c.id AND c.school_id::text=$1 AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`,
+	} {
+		if _, err = tx.ExecContext(r.Context(), q, organizationID, batch); err != nil {
+			http.Error(w, "department purge failed", 503)
+			return
+		}
+	}
+	if _, err = tx.ExecContext(r.Context(), `DELETE FROM canteens WHERE school_id::text=$1 AND trash_batch::text=$2`, organizationID, batch); err != nil {
+		http.Error(w, "department purge failed", 503)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "department purge failed", 503)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *app) tenantTrashOrganizationPurge(w http.ResponseWriter, r *http.Request, organizationID string) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.requireTenantPlatformAdmin(w, r) {
+		return
+	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "organization purge unavailable", 503)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, organizationID); err != nil {
+		http.Error(w, "organization purge unavailable", 503)
+		return
+	}
+	var exists bool
+	if err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM schools WHERE id::text=$1 AND deleted_at IS NOT NULL FOR UPDATE)`, organizationID).Scan(&exists); err != nil || !exists {
+		http.NotFound(w, r)
+		return
+	}
+	if err = purgeTenantOrganizationNow(r.Context(), tx, organizationID); err != nil {
+		http.Error(w, "organization purge failed", 503)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "organization purge failed", 503)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func purgeTenantOrganizationNow(ctx context.Context, tx *sql.Tx, organizationID string) error {
+	queries := []string{
+		`DELETE FROM ssh_connection_settings s USING gateways g,canteens c WHERE (s.gateway_id=g.id OR s.device_id IN (SELECT d.id FROM devices d WHERE d.gateway_id=g.id)) AND g.canteen_id=c.id AND c.school_id::text=$1`,
+		`DELETE FROM remote_sessions s USING gateways g,canteens c WHERE s.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1`,
+		`DELETE FROM ssh_identities WHERE school_id::text=$1`, `DELETE FROM devices d USING gateways g,canteens c WHERE d.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1`,
+		`DELETE FROM gateway_assignment_history h USING gateways g,canteens c WHERE h.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1`, `DELETE FROM gateways g USING canteens c WHERE g.canteen_id=c.id AND c.school_id::text=$1`,
+		`DELETE FROM organization_memberships WHERE school_id::text=$1`, `DELETE FROM organization_roles WHERE school_id::text=$1`, `DELETE FROM canteens WHERE school_id::text=$1`, `DELETE FROM schools WHERE id::text=$1 AND deleted_at IS NOT NULL`}
+	for _, q := range queries {
+		if _, err := tx.ExecContext(ctx, q, organizationID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // tenantTrashDepartmentTree captures the active and suspended portion of a
 // subtree in one deletion batch.  trash_prior_state makes a later restore
 // precise: suspended descendants return suspended, while already-trashed

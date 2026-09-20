@@ -3244,6 +3244,10 @@ func main() {
 				a.tenantTrashRestore(w, r, parts[0], bits[0], bits[1])
 				return
 			}
+			if len(bits) == 3 && bits[2] == "purge" {
+				a.tenantTrashPurge(w, r, parts[0], bits[0], bits[1])
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -3258,6 +3262,10 @@ func main() {
 		}
 		if strings.HasSuffix(p, "/restore") {
 			a.tenantTrashOrganization(w, r, strings.TrimSuffix(p, "/restore"), true)
+			return
+		}
+		if strings.HasSuffix(p, "/purge") {
+			a.tenantTrashOrganizationPurge(w, r, strings.TrimSuffix(p, "/purge"))
 			return
 		}
 		if strings.Contains(p, "/roles/") {
@@ -3414,6 +3422,10 @@ func main() {
 		}
 		if strings.HasSuffix(p, "/restore") {
 			a.tenantGatewayRestore(w, r, strings.TrimSuffix(p, "/restore"))
+			return
+		}
+		if strings.HasSuffix(p, "/purge") {
+			a.tenantGatewayPurge(w, r, strings.TrimSuffix(p, "/purge"))
 			return
 		}
 		if strings.HasSuffix(p, "/self-ssh") {
