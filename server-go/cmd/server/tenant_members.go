@@ -28,6 +28,12 @@ type tenantMemberPatchRequest struct {
 	RoleIDs      json.RawMessage `json:"roleIds"`
 }
 
+// tenantMemberPasswordResetRequest is deliberately separate from a membership
+// PATCH: a password belongs to the global account, not an organization role.
+type tenantMemberPasswordResetRequest struct {
+	Password string `json:"password"`
+}
+
 type tenantCreateMemberAccountRequest struct {
 	Username     string   `json:"username"`
 	DisplayName  string   `json:"displayName"`
@@ -245,6 +251,79 @@ func (a *app) tenantMemberDetail(w http.ResponseWriter, r *http.Request, organiz
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// tenantResetMemberPassword lets a platform administrator reset a global
+// account only after proving that account is a current member of this
+// organization. Platform administrators themselves use their dedicated route.
+func (a *app) tenantResetMemberPassword(w http.ResponseWriter, r *http.Request, organizationID, userID string) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !a.requireAdmin(w, r) || a.db == nil {
+		if a.db == nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || strings.Contains(userID, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	var body tenantMemberPasswordResetRequest
+	if !decodeManagementJSON(w, r, &body) || !validNewPassword(body.Password) {
+		http.Error(w, "invalid password", http.StatusBadRequest)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(body.Password), bcrypt.DefaultCost)
+	body.Password = ""
+	if err != nil {
+		http.Error(w, "password could not be set", http.StatusBadRequest)
+		return
+	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "member password reset unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(804617264)`); err != nil {
+		http.Error(w, "member password reset unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !authorizeAdminTransaction(w, r, tx) {
+		return
+	}
+	var platformAdmin bool
+	err = tx.QueryRowContext(r.Context(), `SELECT u.platform_admin FROM organization_memberships m JOIN users u ON u.id=m.user_id WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.deleted_at IS NULL AND u.deleted_at IS NULL FOR UPDATE`, userID, organizationID).Scan(&platformAdmin)
+	if err != nil || platformAdmin {
+		http.NotFound(w, r)
+		return
+	}
+	p := principal(r)
+	if _, err = tx.ExecContext(r.Context(), `UPDATE users SET password_hash=$2,auth_version=auth_version+1 WHERE id::text=$1 AND deleted_at IS NULL`, userID, string(hash)); err != nil {
+		http.Error(w, "member password reset failed", http.StatusInternalServerError)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `INSERT INTO audit_logs(user_id,target_user_id,school_id,action,outcome,result,started_at,ended_at) VALUES(NULLIF($1,'')::uuid,$2::uuid,$3::uuid,'member_password_reset','success','password_reset',now(),now())`, p.UserID, userID, organizationID); err != nil {
+		http.Error(w, "audit unavailable", http.StatusInternalServerError)
+		return
+	}
+	closed, err := revokeSessions(r.Context(), tx, userID, p.UserID, true, "")
+	if err != nil || tx.Commit() != nil {
+		http.Error(w, "member password reset failed", http.StatusInternalServerError)
+		return
+	}
+	a.invalidateUserTokens(r.Context(), userID)
+	for _, sid := range closed {
+		a.cancelSessionLocked(sid)
+	}
+	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID})
 }
 
 func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organizationID, userID string, body tenantMemberPatchRequest) {

@@ -3269,6 +3269,11 @@ func main() {
 			a.tenantCreateMemberAccount(w, r, strings.TrimSuffix(p, "/members/new-account"))
 			return
 		}
+		if strings.Contains(p, "/members/") && strings.HasSuffix(p, "/password") {
+			parts := strings.SplitN(strings.TrimSuffix(p, "/password"), "/members/", 2)
+			a.tenantResetMemberPassword(w, r, parts[0], parts[1])
+			return
+		}
 		if strings.Contains(p, "/members/") {
 			parts := strings.SplitN(p, "/members/", 2)
 			a.tenantMemberDetail(w, r, parts[0], parts[1])

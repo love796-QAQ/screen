@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestTenantMemberPatchFieldsDistinguishOmittedAndNull(t *testing.T) {
@@ -350,6 +352,45 @@ func TestTenantMemberIsolationPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `SELECT count(*) FROM remote_sessions WHERE user_id::text=$1 AND gateway_id::text=$2 AND status='created'`, userB, gatewayB).Scan(&activeB))
 	if closedA != 1 || activeB != 1 {
 		t.Fatalf("cross-organization revocation leak: closedA=%d activeB=%d", closedA, activeB)
+	}
+
+	// A password reset is platform-only, cannot reach a user outside the
+	// requested organization, and invalidates the target's global credentials
+	// and every active remote session.
+	endpointApp.operatorTokens[credentialHash("member-session")] = loginSession{UserID: userB, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}
+	orgReset := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+orgA+"/members/"+userB+"/password", bytes.NewBufferString(`{"password":"Valid1!reset"}`))
+	orgReset.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "org-admin"})
+	orgResetResponse := httptest.NewRecorder()
+	endpointApp.tenantResetMemberPassword(orgResetResponse, orgReset, orgA, userB)
+	if orgResetResponse.Code != http.StatusForbidden {
+		t.Fatalf("organization administrator reset status=%d", orgResetResponse.Code)
+	}
+	crossReset := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+orgA+"/members/"+userCross+"/password", bytes.NewBufferString(`{"password":"Valid1!reset"}`))
+	crossReset.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "platform-admin"})
+	crossResetResponse := httptest.NewRecorder()
+	endpointApp.tenantResetMemberPassword(crossResetResponse, crossReset, orgA, userCross)
+	if crossResetResponse.Code != http.StatusNotFound {
+		t.Fatalf("cross-organization reset status=%d", crossResetResponse.Code)
+	}
+	reset := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+orgA+"/members/"+userB+"/password", bytes.NewBufferString(`{"password":"Valid1!reset"}`))
+	reset.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "platform-admin"})
+	resetResponse := httptest.NewRecorder()
+	endpointApp.tenantResetMemberPassword(resetResponse, reset, orgA, userB)
+	if resetResponse.Code != http.StatusOK || strings.Contains(resetResponse.Body.String(), "Valid1!reset") {
+		t.Fatalf("platform reset status=%d body=%s", resetResponse.Code, resetResponse.Body.String())
+	}
+	var resetHash string
+	var resetVersion int
+	must(db.QueryRowContext(ctx, `SELECT password_hash,auth_version FROM users WHERE id::text=$1`, userB).Scan(&resetHash, &resetVersion))
+	if bcrypt.CompareHashAndPassword([]byte(resetHash), []byte("Valid1!reset")) != nil || resetVersion != 2 {
+		t.Fatalf("password reset did not hash or bump auth version: version=%d", resetVersion)
+	}
+	if _, ok := endpointApp.operatorTokens[credentialHash("member-session")]; ok {
+		t.Fatal("target login token survived password reset")
+	}
+	must(db.QueryRowContext(ctx, `SELECT count(*) FROM remote_sessions WHERE user_id::text=$1 AND status='created'`, userB).Scan(&activeB))
+	if activeB != 0 {
+		t.Fatalf("target sessions survived password reset: %d", activeB)
 	}
 }
 
