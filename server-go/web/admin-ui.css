@@ -38,6 +38,7 @@ dialog.modal-shell>.modal-form{display:flex;min-height:0;flex:1 1 auto;flex-dire
 .modal-shell .modal-head .muted{margin:6px 0 0}
 .modal-shell .modal-body{min-height:0;overflow:auto;padding:18px 32px 24px 30px;scrollbar-gutter:stable;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .modal-shell .modal-body>:first-child{margin-top:0}
+.modal-shell .modal-body.gateway-delete-dialog{padding-block:24px}.modal-shell .gateway-delete-dialog>.management-modal-copy{margin:0}
 .modal-shell .form-actions{flex:0 0 auto;margin:0;padding:14px 32px calc(18px + env(safe-area-inset-bottom)) 30px;border-top:1px solid #edf0f5;background:inherit}
 .modal-shell .form-field,.modal-shell .check-line{min-width:0}
 .modal-shell .form-field :is(input,select,textarea),.modal-shell .permission-option span{min-width:0;overflow-wrap:anywhere}
