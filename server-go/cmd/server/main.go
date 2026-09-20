@@ -64,6 +64,11 @@ type registerMessage struct {
 	MemoryTotalBytes int64   `json:"memoryTotalBytes,omitempty"`
 	MemoryUsedBytes  int64   `json:"memoryUsedBytes,omitempty"`
 }
+
+func gatewayConnected(last *time.Time, now time.Time) bool {
+	return last != nil && now.Sub(*last) <= 60*time.Second
+}
+
 type gatewayAuthMessage struct {
 	Type      string `json:"type"`
 	GatewayID string `json:"gatewayId,omitempty"`
@@ -2260,7 +2265,7 @@ func (a *app) loadGateway(ctx context.Context, id string) (*Gateway, error) {
 	if last.Valid {
 		g.LastHeartbeat = &last.Time
 		g.LastSeen = &last.Time
-		g.Connected = time.Since(last.Time) <= 60*time.Second
+		g.Connected = gatewayConnected(g.LastHeartbeat, time.Now())
 	}
 	rows, e := a.db.QueryContext(ctx, `SELECT cidr::text FROM gateway_allowed_networks WHERE gateway_id=(SELECT id FROM gateways WHERE gateway_id=$1) ORDER BY cidr`, id)
 	if e == nil {
