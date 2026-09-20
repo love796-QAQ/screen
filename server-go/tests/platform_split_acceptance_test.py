@@ -54,7 +54,9 @@ class PlatformFixture(FixtureHandler):
             return self.send_json({"id": "created-platform-admin", **body})
         if path == "/api/v1/organizations":
             self.__class__.organization_posts.append(body)
-            return self.send_json({"id": "created-org", **body})
+            row={"id": "created-org", "state": "active", **body}
+            self.__class__.organizations.append(row)
+            return self.send_json(row)
         if path.endswith("/bind"):
             self.__class__.bind_posts.append(body)
             return self.send_json({})
@@ -96,6 +98,9 @@ class PlatformFixture(FixtureHandler):
         path = urlparse(self.path).path
         if path.startswith("/api/v1/platform-administrators/"):
             self.__class__.deleted_admins.append(path.rsplit("/", 1)[-1])
+        if path.startswith("/api/v1/organizations/"):
+            org_id=path.rsplit("/", 1)[-1]
+            self.__class__.organizations=[row for row in self.__class__.organizations if row["id"]!=org_id]
         return self.send_json({})
 
     def do_PATCH(self):  # noqa: N802
@@ -117,6 +122,10 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
         PlatformFixture.organization_posts = []
         PlatformFixture.deleted_admins = []
         PlatformFixture.empty_directory = False
+        PlatformFixture.organizations = [
+            {"id": "org-empty", "name": "空组织", "state": "active"},
+            {"id": "org-dept", "name": "有部门组织", "state": "active"},
+        ]
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PlatformFixture)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -307,3 +316,27 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                     browser.close()
         finally:
             PlatformFixture.empty_directory = False
+
+    def test_platform_organization_crud_keeps_selector_hidden_and_refreshes_cards(self):
+        with sync_playwright() as self.playwright:
+            browser, page, faults = self.page("chromium")
+            try:
+                page.goto(self.base_url + "/admin#platform?tab=platformOrganizations", wait_until="domcontentloaded")
+                page.locator("body.authenticated").wait_for()
+                page.locator('[data-platform-new-org]').click()
+                page.locator('#managementOrgName').fill('新组织')
+                page.locator('#managementDialogAccept').click()
+                page.locator('#managementDialog').wait_for(state='hidden')
+                page.locator('[data-platform-org-edit="created-org"]').wait_for()
+                self.assertTrue(page.locator('#globalOrganizationControl').is_hidden())
+                page.locator('[data-platform-org-delete="created-org"]').click()
+                page.locator('#platformDeleteOrganization').fill('新组织')
+                page.locator('#managementDialogAccept').click()
+                page.locator('#managementDialog').wait_for(state='hidden')
+                self.assertEqual(page.locator('[data-platform-org-edit="created-org"]').count(), 0)
+                self.assertTrue(page.locator('#globalOrganizationControl').is_hidden())
+                page.locator('.nav [data-view="settings"]').click()
+                page.locator('#globalOrganizationControl').wait_for(state='visible')
+                self.assert_clean(faults)
+            finally:
+                browser.close()
