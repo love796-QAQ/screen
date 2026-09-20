@@ -32,6 +32,7 @@ class PlatformFixture(FixtureHandler):
     organization_posts: list[dict] = []
     deleted_admins: list[str] = []
     empty_directory = False
+    gateway_connected = True
     organizations = [
         {"id": "org-empty", "name": "空组织", "state": "active"},
         {"id": "org-dept", "name": "有部门组织", "state": "active"},
@@ -75,8 +76,8 @@ class PlatformFixture(FixtureHandler):
             return self.send_json(self.__class__.organizations)
         if path == "/api/v1/gateways":
             return self.send_json([
-                {"gatewayId": "pending-gw", "name": "待绑定网关", "status": "online"},
-                {"gatewayId": "bound-gw", "name": "已绑定网关", "canteenId": "dept-org-dept", "status": "online"},
+                {"gatewayId": "pending-gw", "name": "待绑定网关", "connected": self.__class__.gateway_connected},
+                {"gatewayId": "bound-gw", "name": "已绑定网关", "canteenId": "dept-org-dept", "connected": self.__class__.gateway_connected},
             ])
         if path == "/api/v1/gateways/pending":
             return self.send_json([{"gatewayId": "pending-gw", "name": "待绑定网关"}])
@@ -122,6 +123,7 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
         PlatformFixture.organization_posts = []
         PlatformFixture.deleted_admins = []
         PlatformFixture.empty_directory = False
+        PlatformFixture.gateway_connected = True
         PlatformFixture.organizations = [
             {"id": "org-empty", "name": "空组织", "state": "active"},
             {"id": "org-dept", "name": "有部门组织", "state": "active"},
@@ -297,6 +299,33 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                 self.assertEqual(page.locator('.settings-tabs [data-settings="platformAdmins"]').count(), 0)
                 self.assert_clean(faults)
             finally:
+                browser.close()
+
+    def test_gateway_card_poll_updates_only_while_platform_gateway_view_is_visible(self):
+        with sync_playwright() as self.playwright:
+            browser, page, faults = self.page("chromium")
+            try:
+                PlatformFixture.gateway_connected = True
+                page.goto(self.base_url + "/admin#platform?tab=platformGateways", wait_until="domcontentloaded")
+                page.locator("body.authenticated").wait_for()
+                card = page.locator(".platform-gateway-access-grid .gateway-access-card").filter(has_text="已绑定网关")
+                card.locator(".status-dot.online").wait_for()
+
+                PlatformFixture.gateway_connected = False
+                card.locator(".status-dot:not(.online)").wait_for(timeout=10000)
+
+                page.locator('.nav [data-view="overview"]').click()
+                before = sum(urlparse(path).path == "/api/v1/gateways" for path in PlatformFixture.requests)
+                page.wait_for_timeout(8500)
+                after = sum(urlparse(path).path == "/api/v1/gateways" for path in PlatformFixture.requests)
+                self.assertEqual(after, before, "gateway polling continued after leaving platform settings")
+
+                page.locator('.nav [data-view="platform"]').click()
+                page.locator('.settings-tabs [data-settings="platformGateways"].active').wait_for()
+                card.locator(".status-dot:not(.online)").wait_for()
+                self.assert_clean(faults)
+            finally:
+                PlatformFixture.gateway_connected = True
                 browser.close()
 
     def test_platform_zero_organization_directory_keeps_platform_entry_available(self):
