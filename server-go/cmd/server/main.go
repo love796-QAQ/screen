@@ -43,6 +43,7 @@ type Gateway struct {
 	CanteenID        *string    `json:"canteenId,omitempty"`
 	LastHeartbeat    *time.Time `json:"lastHeartbeat,omitempty"`
 	LastSeen         *time.Time `json:"lastSeen,omitempty"`
+	Connected        bool       `json:"connected"`
 	UptimeSeconds    int64      `json:"uptimeSeconds,omitempty"`
 	CPUPercent       float64    `json:"cpuPercent,omitempty"`
 	MemoryTotalBytes int64      `json:"memoryTotalBytes,omitempty"`
@@ -2259,6 +2260,7 @@ func (a *app) loadGateway(ctx context.Context, id string) (*Gateway, error) {
 	if last.Valid {
 		g.LastHeartbeat = &last.Time
 		g.LastSeen = &last.Time
+		g.Connected = time.Since(last.Time) <= 60*time.Second
 	}
 	rows, e := a.db.QueryContext(ctx, `SELECT cidr::text FROM gateway_allowed_networks WHERE gateway_id=(SELECT id FROM gateways WHERE gateway_id=$1) ORDER BY cidr`, id)
 	if e == nil {
