@@ -2420,11 +2420,16 @@ func (a *app) bind(ctx context.Context, id string, r bindRequest) (*Gateway, err
 		return nil, e
 	}
 	defer tx.Rollback()
+	if e = lockTenantStructure(ctx, tx); e != nil {
+		return nil, e
+	}
 	var dbid, oldCanteen, oldSchool, targetSchool string
 	if e = tx.QueryRowContext(ctx, `SELECT g.id::text,COALESCE(g.canteen_id::text,''),COALESCE(c.school_id::text,'') FROM gateways g LEFT JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$1 FOR UPDATE OF g`, id).Scan(&dbid, &oldCanteen, &oldSchool); e != nil {
 		return nil, e
 	}
-	if e = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, r.CanteenID).Scan(&targetSchool); e != nil {
+	// FOR SHARE keeps the target department stable through the assignment. The
+	// shared tenant structure lock above also covers the recursive delete path.
+	if e = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active' FOR SHARE`, r.CanteenID).Scan(&targetSchool); e != nil {
 		return nil, errors.New("target department is unavailable")
 	}
 	// A gateway row owns devices, SSH settings, and audit relationships. Moving
@@ -2552,11 +2557,14 @@ func (a *app) updateGatewaySettings(ctx context.Context, id string, r gatewaySet
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err = lockTenantStructure(ctx, tx); err != nil {
+		return nil, err
+	}
 	var dbID, currentOrg, currentDepartment, targetOrg string
 	if err = tx.QueryRowContext(ctx, `SELECT g.id::text,c.school_id::text,c.id::text FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$1 AND g.deleted_at IS NULL FOR UPDATE OF g`, id).Scan(&dbID, &currentOrg, &currentDepartment); err != nil {
 		return nil, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, r.CanteenID).Scan(&targetOrg); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active' FOR SHARE`, r.CanteenID).Scan(&targetOrg); err != nil {
 		return nil, errors.New("target department is unavailable")
 	}
 	if currentOrg != targetOrg {

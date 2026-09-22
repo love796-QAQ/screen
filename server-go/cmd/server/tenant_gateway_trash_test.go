@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,6 +76,15 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "t"})
 		return r
 	}
+	// Ordinary department deletion must fail before it reaches the recycle bin,
+	// including a bound gateway in a descendant.  The response is user-facing,
+	// so preserve the Chinese guidance rather than the old late English purge
+	// error.
+	boundDepartment := httptest.NewRecorder()
+	app.tenantDepartmentDetail(boundDepartment, req(http.MethodDelete, dept), dept, false)
+	if boundDepartment.Code != http.StatusConflict || !strings.Contains(boundDepartment.Body.String(), "仍绑定网关") {
+		t.Fatalf("bound department delete=%d %q", boundDepartment.Code, boundDepartment.Body.String())
+	}
 	boundRec := httptest.NewRecorder()
 	app.tenantGatewayTrash(boundRec, req(http.MethodDelete, bound), bound)
 	if boundRec.Code == http.StatusNoContent {
@@ -108,11 +118,30 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	}
 	var manualDepartment string
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name,state,deleted_at,trash_batch) VALUES($1::uuid,'manual purge','trashed',now(),gen_random_uuid()) RETURNING id::text`, org).Scan(&manualDepartment))
+	if _, err := app.bind(ctx, unbound, bindRequest{CanteenID: manualDepartment, Name: "must-not-bind"}); err == nil || err.Error() != "target department is unavailable" {
+		t.Fatalf("bind to trashed department err=%v", err)
+	}
 	purgeDepartment := httptest.NewRecorder()
 	app.tenantTrashPurge(purgeDepartment, req(http.MethodDelete, ""), org, "department", manualDepartment)
 	if purgeDepartment.Code != http.StatusNoContent {
 		t.Fatalf("manual department purge=%d %s", purgeDepartment.Code, purgeDepartment.Body.String())
 	}
+	var linkedDepartment, linkedGateway string
+	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name,state,deleted_at,trash_batch) VALUES($1::uuid,'linked purge','trashed',now(),gen_random_uuid()) RETURNING id::text`, org).Scan(&linkedDepartment))
+	must(db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES('gw-trash-purge-linked',$1::uuid,'k','online') RETURNING id::text`, linkedDepartment).Scan(&linkedGateway))
+	linkedPurge := httptest.NewRecorder()
+	app.tenantTrashPurge(linkedPurge, req(http.MethodDelete, ""), org, "department", linkedDepartment)
+	if linkedPurge.Code != http.StatusConflict || !strings.Contains(linkedPurge.Body.String(), "无法彻底删除") {
+		t.Fatalf("linked department purge=%d %q", linkedPurge.Code, linkedPurge.Body.String())
+	}
+	must(func() error {
+		_, e := db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text=$1`, linkedGateway)
+		return e
+	}())
+	must(func() error {
+		_, e := db.ExecContext(ctx, `DELETE FROM canteens WHERE id::text=$1`, linkedDepartment)
+		return e
+	}())
 	activeOrganization := httptest.NewRecorder()
 	app.tenantTrashOrganizationPurge(activeOrganization, req(http.MethodDelete, ""), org)
 	if activeOrganization.Code == http.StatusNoContent {

@@ -3,11 +3,63 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 )
+
+func TestDepartmentTrashRejectsBoundGatewayInOwnOrChildTreePostgres(t *testing.T) {
+	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Skip(err)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	suffix := fmt.Sprintf("trash-bound-tree-%d", time.Now().UnixNano())
+	var org, root, child, gateway string
+	if err = db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES($1) RETURNING id::text`, suffix).Scan(&org); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text=$1`, gateway)
+		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text=$1`, org)
+	}()
+	if err = db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, org, suffix+"-root").Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,parent_id,name) VALUES($1::uuid,$2::uuid,$3) RETURNING id::text`, org, root, suffix+"-child").Scan(&child); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES($1,$2::uuid,'key','online') RETURNING id::text`, suffix, child).Scan(&gateway); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{db: db}
+	if err = a.tenantTrashDepartmentTree(ctx, org, root, ""); !errors.Is(err, errDepartmentTreeHasBoundGateway) {
+		t.Fatalf("parent delete with child gateway err=%v", err)
+	}
+	if err = a.tenantTrashDepartmentTree(ctx, org, child, ""); !errors.Is(err, errDepartmentTreeHasBoundGateway) {
+		t.Fatalf("child delete with own gateway err=%v", err)
+	}
+	if _, err = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text=$1`, gateway); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.tenantTrashDepartmentTree(ctx, org, root, ""); err != nil {
+		t.Fatalf("unbound tree delete err=%v", err)
+	}
+	var trashed int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM canteens WHERE id::text IN ($1,$2) AND deleted_at IS NOT NULL AND state='trashed'`, root, child).Scan(&trashed); err != nil {
+		t.Fatal(err)
+	}
+	if trashed != 2 {
+		t.Fatalf("unbound tree delete trashed=%d", trashed)
+	}
+}
 
 func TestTenantTrashPurgePostgres(t *testing.T) {
 	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))

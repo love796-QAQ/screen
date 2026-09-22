@@ -9,6 +9,19 @@ import (
 
 var errDepartmentTreeHasBoundGateway = errors.New("department tree has bound gateway")
 
+// tenantStructureLock serializes a gateway assignment with every operation
+// that can remove its target department.  Gateway updates lock the gateway
+// row first, while a recursive department delete naturally locks canteens
+// first; using this transaction-scoped lock ahead of either row lock prevents
+// that opposite order from deadlocking or leaving a just-bound gateway in a
+// deleted tree.
+const tenantStructureLock = 804617265
+
+func lockTenantStructure(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, tenantStructureLock)
+	return err
+}
+
 // tenantOrganizationTrash is the platform recycle-bin index.  A deleted
 // organization has no active membership by design, so an org_admin cannot use
 // a stale former grant to enumerate or restore it; platform administrators
@@ -133,6 +146,10 @@ func (a *app) tenantTrashPurge(w http.ResponseWriter, r *http.Request, organizat
 		return
 	}
 	defer tx.Rollback()
+	if err = lockTenantStructure(r.Context(), tx); err != nil {
+		http.Error(w, "department purge unavailable", 503)
+		return
+	}
 	var batch string
 	if err = tx.QueryRowContext(r.Context(), `SELECT COALESCE(trash_batch::text,'') FROM canteens WHERE id::text=$1 AND school_id::text=$2 AND deleted_at IS NOT NULL FOR UPDATE`, id, organizationID).Scan(&batch); err != nil || batch == "" {
 		http.NotFound(w, r)
@@ -232,6 +249,9 @@ func (a *app) tenantTrashDepartmentTree(ctx context.Context, organizationID, id,
 		return err
 	}
 	defer tx.Rollback()
+	if err = lockTenantStructure(ctx, tx); err != nil {
+		return err
+	}
 	var batch string
 	// Guard the whole recursive tree before trashing it.  Purge must preserve
 	// live/rebound gateways, so allowing this delete would strand the batch.
@@ -344,6 +364,10 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 		return
 	}
 	defer tx.Rollback()
+	if err = lockTenantStructure(r.Context(), tx); err != nil {
+		http.Error(w, "organization trash unavailable", 503)
+		return
+	}
 	if _, err = tx.ExecContext(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, organizationID); err != nil {
 		http.Error(w, "organization trash unavailable", 503)
 		return
