@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Focused real-Chromium refresh coverage for both recycle-bin views."""
+"""Real-Chromium recycle-bin regression coverage for tenant and platform views."""
+import json
 import sys
 import unittest
+from urllib.parse import urlparse
 
 sys.path.insert(0, "server-go/tests")
 import settings_runtime_browser_test as runtime
@@ -18,53 +20,105 @@ class TrashRefreshBrowserTest(unittest.TestCase):
     def tearDownClass(cls):
         runtime.SettingsRuntimeBrowserTest.tearDownClass()
 
-    def test_tenant_and_platform_trash_refresh_after_success_and_partial_failure(self):
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+    def test_recycle_bins_refresh_after_single_and_batch_actions(self):
+        tenant, platform, calls = [], [], []
+
+        def dispatcher(route):
+            request = route.request
+            parsed, method = urlparse(request.url), request.method
+            path = parsed.path
+            calls.append(f"{method} {path}")
+            status, payload = 200, []
+            if path == "/api/v1/auth/me":
+                payload = {"username": "runtime-admin", "role": "admin", "platformAdmin": True}
+            elif path == "/api/v1/auth/activity":
+                payload = {}
+            elif path in ("/api/v1/organization-directory", "/api/v1/organizations"):
+                payload = [{"id": "org-a", "name": "组织 A", "state": "active"}]
+            elif path == "/api/v1/trash/organizations":
+                payload = platform
+            elif path.endswith(("/departments", "/members", "/roles")) or path.startswith("/api/v1/ssh-identities"):
+                payload = []
+            elif path.endswith("/trash"):
+                payload = tenant if parsed.query == "kind=department" else []
+            elif method == "POST" and path.endswith("/restore"):
+                item_id = path.split("/")[-2]
+                if item_id.endswith("held"):
+                    status, payload = 409, {"message": "受保留项"}
+                else:
+                    tenant[:] = [x for x in tenant if x["id"] != item_id]
+                    platform[:] = [x for x in platform if x["id"] != item_id]
+                    payload = {}
+            elif method == "DELETE" and path.endswith("/purge"):
+                item_id = path.split("/")[-2]
+                if item_id.endswith("held"):
+                    status, payload = 409, {"message": "受保留项"}
+                else:
+                    tenant[:] = [x for x in tenant if x["id"] != item_id]
+                    platform[:] = [x for x in platform if x["id"] != item_id]
+                    payload = {}
+            route.fulfill(status=status, content_type="application/json", body=json.dumps(payload))
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
             page = browser.new_page()
             page.set_default_timeout(5000)
+            page.route("**/api/**", dispatcher)
             page.goto(self.url + "/admin", wait_until="domcontentloaded")
             page.locator("body.authenticated").wait_for()
-            page.wait_for_timeout(700)  # let the production bootstrap settle
-            page.evaluate("() => ManagementSettings.refresh()")
+            page.wait_for_timeout(300)  # finish the production bootstrap before mutating fixtures
             page.evaluate("async () => { selectView('settings'); await showSettingsTab('trash') }")
-            tenant_items = [{"id": "ok", "name": "OK", "kind": "department", "deletedAt": "2026-09-01"}, {"id": "held", "name": "Held", "kind": "department", "deletedAt": "2026-09-01"}]
-            page.evaluate("items => { ManagementSettings.state.organizationId='org-a'; ManagementSettings.state.activeTab='trash'; ManagementSettings.state.trash=items; ManagementSettings.showTrash() }", tenant_items)
-            page.route("**/trash/department/ok/restore", lambda route: route.fulfill(status=200, body="{}"))
-            page.route("**/organizations/org-a/trash?kind=department", lambda route: route.fulfill(content_type="application/json", body='[{"id":"held","name":"Held","kind":"department","deletedAt":"2026-09-01"}]'))
-            page.evaluate("() => ManagementSettings.restoreTrash('department','ok')")
-            page.wait_for_timeout(250)
-            self.assertEqual(page.locator('[data-trash-id][value="held"]').count(), 1)
-            self.assertEqual(page.locator('[data-trash-id][value="ok"]').count(), 0)
-            self.assertTrue(page.locator('#managementBatchRestore').is_disabled())
 
-            page.route("**/trash/department/held/restore", lambda route: route.fulfill(status=409, body="held"))
-            page.evaluate("() => ManagementSettings.restoreTrash('department','held')")
-            page.wait_for_timeout(100)
-            self.assertEqual(page.locator('[data-trash-id][value="held"]').count(), 1, "failed item must remain")
-            page.evaluate("() => { ManagementSettings.state.trash=[{id:'purge-ok',name:'Purge OK',kind:'department',deletedAt:'2026-09-01'}]; ManagementSettings.showTrash() }")
-            page.route("**/trash/department/purge-ok/purge", lambda route: route.fulfill(status=200, body="{}"))
-            page.evaluate("() => { void ManagementSettings.purgeTrash('department','purge-ok','Purge OK') }")
-            page.wait_for_timeout(50)
-            dialogs = page.evaluate("() => [...document.querySelectorAll('dialog')].map(d=>({id:d.id,open:d.open,display:getComputedStyle(d).display,visible:!!(d.offsetWidth||d.offsetHeight)}))")
-            print("purge dialogs", dialogs, flush=True)
-            self.assertTrue(any(d["open"] for d in dialogs), dialogs)
-            page.locator('#confirmAccept').click()
+            def tenant_view(items):
+                tenant[:] = items
+                page.evaluate("async () => { await ManagementSettings.refresh() }")
+                page.locator("#managementTrashResult").wait_for(state="attached")
 
+            def platform_view(items):
+                platform[:] = items
+                page.evaluate("async () => { await ManagementSettings.refresh(); selectView('platform'); await showSettingsTab('platformTrash') }")
+                page.locator("#platformTrashResult").wait_for(state="attached")
 
-            platform_items = [{"id": "org-ok", "name": "Org OK", "deletedAt": "2026-09-01"}, {"id": "org-held", "name": "Org Held", "deletedAt": "2026-09-01"}]
-            page.evaluate("async items => { ManagementSettings.state.organizationTrash=items; selectView('platform'); await showSettingsTab('platformTrash') }", platform_items)
-            page.route("**/organizations/org-ok/restore", lambda route: route.fulfill(status=200, body="{}"))
-            page.route("**/organizations/org-held/restore", lambda route: route.fulfill(status=409, body="held"))
-            page.route("**/trash/organizations", lambda route: route.fulfill(content_type="application/json", body='[{"id":"org-held","name":"Org Held","deletedAt":"2026-09-01"}]'))
-            page.locator('[data-platform-trash-all]').check()
-            page.locator('#platformBatchRestore').click()
-            page.wait_for_timeout(250)
-            self.assertEqual(page.locator('[data-platform-trash][value="org-held"]').count(), 1)
-            self.assertEqual(page.locator('[data-platform-trash][value="org-ok"]').count(), 0)
-            self.assertIn("已恢复 1/1", page.locator('#platformTrashResult').inner_text())
-            self.assertTrue(page.locator('#platformBatchRestore').is_disabled())
+            # Every group confirms live UI wiring, a completed refresh, and disabled batch controls.
+            tenant_view([{"id":"tenant-restore","name":"Tenant restore","kind":"department","deletedAt":"2026-09-01"}])
+            page.locator('[data-trash-id][value="tenant-restore"]').locator("xpath=../../td[last()]").locator("button").first.click()
+            page.locator('[data-trash-id][value="tenant-restore"]').wait_for(state="detached")
+            self.assertTrue(page.locator("#managementBatchRestore").is_disabled())
+            tenant_view([{"id":"tenant-purge","name":"Tenant purge","kind":"department","deletedAt":"2026-09-01"}])
+            page.locator('[data-trash-id][value="tenant-purge"]').locator("xpath=../../td[last()]").locator("button").nth(1).click(); page.locator("#confirmAccept").click()
+            page.locator('[data-trash-id][value="tenant-purge"]').wait_for(state="detached")
+            self.assertTrue(page.locator("#managementBatchPurge").is_disabled())
 
+            tenant_view([{"id":"tenant-batch-ok","name":"OK","kind":"department","deletedAt":"2026-09-01"},{"id":"tenant-batch-held","name":"Held","kind":"department","deletedAt":"2026-09-01"}])
+            page.locator("[data-trash-all]").check(); page.locator("#managementBatchRestore").click()
+            page.wait_for_function("() => document.querySelector('#managementTrashResult').textContent.includes('tenant-batch-held')")
+            self.assertEqual(page.locator('[data-trash-id][value="tenant-batch-ok"]').count(), 0); self.assertEqual(page.locator('[data-trash-id][value="tenant-batch-held"]').count(), 1)
+            self.assertTrue(page.locator("#managementBatchRestore").is_disabled())
+            tenant_view([{"id":"tenant-purge-ok","name":"OK","kind":"department","deletedAt":"2026-09-01"},{"id":"tenant-purge-held","name":"Held","kind":"department","deletedAt":"2026-09-01"}])
+            page.locator("[data-trash-all]").check(); page.locator("#managementBatchPurge").click(); page.locator("#confirmAccept").click()
+            page.wait_for_function("() => document.querySelector('#managementTrashResult').textContent.includes('tenant-purge-held')")
+            self.assertEqual(page.locator('[data-trash-id][value="tenant-purge-ok"]').count(), 0); self.assertEqual(page.locator('[data-trash-id][value="tenant-purge-held"]').count(), 1)
+            self.assertTrue(page.locator("#managementBatchPurge").is_disabled())
+
+            platform_view([{"id":"platform-restore","name":"Platform restore","deletedAt":"2026-09-01"}])
+            page.locator('[data-platform-trash][value="platform-restore"]').locator("xpath=../../td[last()]").locator("button").first.click()
+            page.locator('[data-platform-trash][value="platform-restore"]').wait_for(state="detached")
+            self.assertTrue(page.locator("#platformBatchRestore").is_disabled())
+            platform_view([{"id":"platform-purge","name":"Platform purge","deletedAt":"2026-09-01"}])
+            page.locator('[data-platform-trash][value="platform-purge"]').locator("xpath=../../td[last()]").locator("button").nth(1).click(); page.locator("#confirmAccept").click()
+            page.locator('[data-platform-trash][value="platform-purge"]').wait_for(state="detached")
+            self.assertTrue(page.locator("#platformBatchPurge").is_disabled())
+
+            platform_view([{"id":"platform-batch-ok","name":"OK","deletedAt":"2026-09-01"},{"id":"platform-batch-held","name":"Held","deletedAt":"2026-09-01"}])
+            page.locator("[data-platform-trash-all]").check(); page.locator("#platformBatchRestore").click()
+            page.wait_for_function("() => document.querySelector('#platformTrashResult').textContent.includes('platform-batch-held')")
+            self.assertEqual(page.locator('[data-platform-trash][value="platform-batch-ok"]').count(), 0); self.assertEqual(page.locator('[data-platform-trash][value="platform-batch-held"]').count(), 1)
+            self.assertTrue(page.locator("#platformBatchRestore").is_disabled())
+            platform_view([{"id":"platform-purge-ok","name":"OK","deletedAt":"2026-09-01"},{"id":"platform-purge-held","name":"Held","deletedAt":"2026-09-01"}])
+            page.locator("[data-platform-trash-all]").check(); page.locator("#platformBatchPurge").click(); page.locator("#confirmAccept").click()
+            page.wait_for_function("() => document.querySelector('#platformTrashResult').textContent.includes('platform-purge-held')")
+            self.assertEqual(page.locator('[data-platform-trash][value="platform-purge-ok"]').count(), 0); self.assertEqual(page.locator('[data-platform-trash][value="platform-purge-held"]').count(), 1)
+            self.assertTrue(page.locator("#platformBatchPurge").is_disabled())
             browser.close()
 
 
