@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 )
+
+var errDepartmentTreeHasBoundGateway = errors.New("department tree has bound gateway")
 
 // tenantOrganizationTrash is the platform recycle-bin index.  A deleted
 // organization has no active membership by design, so an org_admin cannot use
@@ -141,7 +144,7 @@ func (a *app) tenantTrashPurge(w http.ResponseWriter, r *http.Request, organizat
 		return
 	}
 	if gateways != 0 {
-		http.Error(w, "department still has active or rebound gateways", http.StatusConflict)
+		http.Error(w, "该部门仍有关联网关，无法彻底删除；请先恢复部门并处理网关绑定", http.StatusConflict)
 		return
 	}
 	// Only physical records that remain soft-deleted and still point into this
@@ -230,6 +233,16 @@ func (a *app) tenantTrashDepartmentTree(ctx context.Context, organizationID, id,
 	}
 	defer tx.Rollback()
 	var batch string
+	// Guard the whole recursive tree before trashing it.  Purge must preserve
+	// live/rebound gateways, so allowing this delete would strand the batch.
+	var gatewayID string
+	err = tx.QueryRowContext(ctx, "WITH RECURSIVE tree AS (SELECT id FROM canteens WHERE id::text=$1 AND school_id::text=$2 UNION ALL SELECT c.id FROM canteens c JOIN tree t ON c.parent_id=t.id) SELECT g.id::text FROM gateways g JOIN tree t ON t.id=g.canteen_id WHERE g.deleted_at IS NULL LIMIT 1 FOR KEY SHARE", id, organizationID).Scan(&gatewayID)
+	if err == nil {
+		return errDepartmentTreeHasBoundGateway
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
 	if err = tx.QueryRowContext(ctx, `SELECT gen_random_uuid()::text`).Scan(&batch); err != nil {
 		return err
 	}

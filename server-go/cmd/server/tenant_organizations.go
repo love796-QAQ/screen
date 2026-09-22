@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -445,6 +446,10 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 		if err := a.tenantTrashDepartmentTree(r.Context(), organizationID, id, principal(r).UserID); err != nil {
 			if err == sql.ErrNoRows {
 				http.NotFound(w, r)
+				return
+			}
+			if errors.Is(err, errDepartmentTreeHasBoundGateway) {
+				http.Error(w, "该部门或下级部门仍绑定网关，请先解绑或转移网关，再删除部门", http.StatusConflict)
 				return
 			}
 			http.Error(w, "department trash failed", 503)
