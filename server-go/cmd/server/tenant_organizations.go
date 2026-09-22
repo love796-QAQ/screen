@@ -222,7 +222,10 @@ func (a *app) tenantDepartments(w http.ResponseWriter, r *http.Request, organiza
 	}
 	switch r.Method {
 	case http.MethodGet:
-		rows, err := a.db.QueryContext(r.Context(), `SELECT id::text,name,COALESCE(parent_id::text,''),state,sort_order,deleted_at FROM canteens WHERE school_id=$1::uuid ORDER BY sort_order,created_at`, organizationID)
+		// The management tree is the active directory.  Trashed departments are
+		// deliberately exposed only through the separate trash endpoint, so a
+		// soft-deleted row can never occupy both views after a refresh.
+		rows, err := a.db.QueryContext(r.Context(), `SELECT id::text,name,COALESCE(parent_id::text,''),state,sort_order,deleted_at FROM canteens WHERE school_id=$1::uuid AND deleted_at IS NULL AND state IN ('active','suspended') ORDER BY sort_order,created_at`, organizationID)
 		if err != nil {
 			http.Error(w, "departments unavailable", 503)
 			return

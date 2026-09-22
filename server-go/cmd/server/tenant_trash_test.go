@@ -109,6 +109,18 @@ func TestDepartmentTrashBatchPreservesPriorStatePostgres(t *testing.T) {
 	if err = a.tenantTrashDepartmentTree(ctx, org, root, ""); err != nil {
 		t.Fatal(err)
 	}
+	// This mirrors the two public list contracts after a delete: the normal
+	// directory must drop exactly these IDs while the trash view owns them.
+	var normalAfterDelete, trashAfterDelete int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM canteens WHERE school_id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended') AND id::text IN ($2,$3,$4)`, org, root, active, suspended).Scan(&normalAfterDelete); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM canteens WHERE school_id::text=$1 AND deleted_at IS NOT NULL AND id::text IN ($2,$3,$4)`, org, root, active, suspended).Scan(&trashAfterDelete); err != nil {
+		t.Fatal(err)
+	}
+	if normalAfterDelete != 0 || trashAfterDelete != 3 {
+		t.Fatalf("delete list split normal=%d trash=%d", normalAfterDelete, trashAfterDelete)
+	}
 	var s1, s2, s3 string
 	db.QueryRowContext(ctx, `SELECT state FROM canteens WHERE id::text=$1`, active).Scan(&s1)
 	db.QueryRowContext(ctx, `SELECT state FROM canteens WHERE id::text=$1`, suspended).Scan(&s2)
@@ -124,6 +136,16 @@ func TestDepartmentTrashBatchPreservesPriorStatePostgres(t *testing.T) {
 	db.QueryRowContext(ctx, `SELECT state FROM canteens WHERE id::text=$1`, old).Scan(&s3)
 	if s1 != "active" || s2 != "suspended" || s3 != "trashed" {
 		t.Fatalf("restore states %q %q %q", s1, s2, s3)
+	}
+	var normalAfterRestore, trashAfterRestore int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM canteens WHERE school_id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended') AND id::text IN ($2,$3,$4)`, org, root, active, suspended).Scan(&normalAfterRestore); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM canteens WHERE school_id::text=$1 AND deleted_at IS NOT NULL AND id::text IN ($2,$3,$4)`, org, root, active, suspended).Scan(&trashAfterRestore); err != nil {
+		t.Fatal(err)
+	}
+	if normalAfterRestore != 3 || trashAfterRestore != 0 {
+		t.Fatalf("restore list split normal=%d trash=%d", normalAfterRestore, trashAfterRestore)
 	}
 	// A later delete makes a fresh batch for the restored portion.  Age every
 	// trashed node past the retention period and verify purge walks the whole
