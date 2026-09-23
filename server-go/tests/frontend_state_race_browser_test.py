@@ -73,6 +73,7 @@ class FrontendStateRaceBrowserTest(unittest.TestCase):
         self.playwright = sync_playwright().start(); self.browser = self.playwright.chromium.launch(headless=True)
         self.page = self.browser.new_page(); self.page.goto(self.base, wait_until="domcontentloaded")
         self.page.locator("body.authenticated").wait_for()
+        self.page.wait_for_function("() => ManagementSettings.state.organizations.length === 1")
 
     def tearDown(self):
         self.browser.close(); self.playwright.stop()
