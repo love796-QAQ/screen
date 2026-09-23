@@ -750,7 +750,7 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 			return
 		}
 		var found bool
-		if sshIdentityID != "" && (a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM ssh_identities WHERE id=$1::uuid)`, sshIdentityID).Scan(&found) != nil || !found) {
+		if sshIdentityID != "" && (a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM ssh_identities i JOIN gateways g ON g.gateway_id=$2 JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL)`, sshIdentityID, gatewayID).Scan(&found) != nil || !found) {
 			http.Error(w, "select a saved SSH identity", http.StatusBadRequest)
 			return
 		}
@@ -778,10 +778,10 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 	var expiry time.Time
 	err := a.db.QueryRowContext(r.Context(), `WITH created AS (
 		INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,protocol,tls_fingerprint,ssh_identity_id,access_action)
-		SELECT NULLIF($2,'')::uuid,g.id,$4,$3::inet,$5,'created',now()+interval '30 minutes',$6,$7,NULLIF($9,'')::uuid,$12
+		SELECT NULLIF($2,'')::uuid,g.id,$4,$3::inet,$5,'created',now()+interval '30 minutes',$6,$7,NULLIF($8,'')::uuid,$12
 		FROM gateways g WHERE g.gateway_id=$1 AND g.status='online' AND g.canteen_id IS NOT NULL
-
 		AND EXISTS(SELECT 1 FROM gateway_allowed_networks n WHERE n.gateway_id=g.id AND $3::inet <<= n.cidr)
+		AND (NULLIF($8,'')::uuid IS NULL OR EXISTS(SELECT 1 FROM ssh_identities i JOIN canteens c ON c.id=g.canteen_id WHERE i.id=NULLIF($8,'')::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL))
 		RETURNING *
 	), logged AS (
 		INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
@@ -2073,6 +2073,15 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 	a.markDevicesOffline(ctx, gatewayID, m.TaskID, completedScope, started)
 }
 
+// failGatewayScan accepts an Agent error only for that Agent's own running
+// task. A task id alone is not an authorization boundary between gateways.
+func (a *app) failGatewayScan(ctx context.Context, gatewayID, taskID string) {
+	if a.db == nil || gatewayID == "" || taskID == "" {
+		return
+	}
+	_, _ = a.db.ExecContext(ctx, `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE id=$1::uuid AND status='running' AND gateway_id=(SELECT id FROM gateways WHERE gateway_id=$2)`, taskID, gatewayID)
+}
+
 func canonicalIPAddress(value string) string {
 	value = strings.TrimSpace(value)
 	if ip, _, err := net.ParseCIDR(value); err == nil {
@@ -3124,7 +3133,7 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 		case "SCAN_ERROR":
 			if id != "" {
 				if task, ok := raw["taskId"].(string); ok && a.db != nil {
-					_, _ = a.db.ExecContext(r.Context(), `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE id=$1::uuid`, task)
+					a.failGatewayScan(r.Context(), id, task)
 				}
 			}
 		case "DIAG_RESULT":

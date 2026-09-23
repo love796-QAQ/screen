@@ -598,7 +598,7 @@ func (a *app) sshAuthForSession(ctx context.Context, s *remoteSession) (sshAuthM
 	var username, authType string
 	var sealed []byte
 	if s.SSHIdentityID != "" {
-		if err := a.db.QueryRowContext(ctx, `SELECT username,auth_type,secret_ciphertext FROM ssh_identities WHERE id=$1::uuid`, s.SSHIdentityID).Scan(&username, &authType, &sealed); err != nil {
+		if err := a.db.QueryRowContext(ctx, `SELECT i.username,i.auth_type,i.secret_ciphertext FROM ssh_identities i JOIN gateways g ON g.gateway_id=$2 JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL`, s.SSHIdentityID, s.GatewayID).Scan(&username, &authType, &sealed); err != nil {
 			return sshAuthMessage{}, errors.New("saved SSH identity is unavailable")
 		}
 	} else if s.DeviceID == "" && s.Host != "127.0.0.1" {
