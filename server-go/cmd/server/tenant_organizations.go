@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -410,6 +411,33 @@ func (a *app) tenantParentAllowed(w http.ResponseWriter, r *http.Request, orgID 
 	return true
 }
 
+// tenantParentAllowedTx applies the same organization and cycle rules while a
+// department update holds the tenant structure lock. Keeping this check in the
+// transaction prevents a concurrent trash/bind from changing the tree between
+// validation and the update.
+func tenantParentAllowedTx(ctx context.Context, tx *sql.Tx, orgID string, parentID *string, childID string) (bool, error) {
+	parent := optionalID(parentID)
+	if parent == "" {
+		return true, nil
+	}
+	var valid bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM canteens p WHERE p.id::text=$1 AND p.school_id::text=$2 AND p.deleted_at IS NULL AND p.state='active' FOR KEY SHARE)`, parent, orgID).Scan(&valid); err != nil {
+		return false, err
+	}
+	if !valid {
+		return false, nil
+	}
+	if childID == "" {
+		return true, nil
+	}
+	var cycle bool
+	err := tx.QueryRowContext(ctx, `WITH RECURSIVE descendants AS (SELECT id FROM canteens WHERE id::text=$1 UNION ALL SELECT c.id FROM canteens c JOIN descendants d ON c.parent_id=d.id) SELECT EXISTS(SELECT 1 FROM descendants WHERE id::text=$2)`, childID, parent).Scan(&cycle)
+	if err != nil {
+		return false, err
+	}
+	return !cycle, nil
+}
+
 func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id string, restore bool) {
 	if !a.auth(w, r) || a.db == nil {
 		return
@@ -470,22 +498,48 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 	if !decodeManagementJSON(w, r, &body) {
 		return
 	}
-	var orgID string
-	if err := a.db.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id::text=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&orgID); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if body.ParentID != nil && !a.tenantParentAllowed(w, r, orgID, body.ParentID, id) {
-		return
-	}
 	if body.State != nil && *body.State != "active" && *body.State != "suspended" {
 		http.Error(w, "invalid department state", 400)
 		return
 	}
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "department update unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer tx.Rollback()
+	if err = lockTenantStructure(r.Context(), tx); err != nil {
+		http.Error(w, "department update unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var orgID string
+	if err = tx.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended') FOR UPDATE`, id).Scan(&orgID); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if body.ParentID != nil {
+		valid, parentErr := tenantParentAllowedTx(r.Context(), tx, orgID, body.ParentID, id)
+		if parentErr != nil {
+			http.Error(w, "department update unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !valid {
+			http.Error(w, "parent department is unavailable or would create a cycle", http.StatusConflict)
+			return
+		}
+	}
 	name := strings.TrimSpace(body.Name)
-	_, err := a.db.ExecContext(r.Context(), `UPDATE canteens SET name=CASE WHEN $2='' THEN name ELSE $2 END,parent_id=CASE WHEN $3 THEN NULLIF($4,'')::uuid ELSE parent_id END,state=COALESCE($5,state),sort_order=COALESCE($6,sort_order) WHERE id::text=$1`, id, name, body.ParentID != nil, optionalID(body.ParentID), body.State, body.SortOrder)
+	res, err := tx.ExecContext(r.Context(), `UPDATE canteens SET name=CASE WHEN $2='' THEN name ELSE $2 END,parent_id=CASE WHEN $3 THEN NULLIF($4,'')::uuid ELSE parent_id END,state=COALESCE($5,state),sort_order=COALESCE($6,sort_order) WHERE id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended')`, id, name, body.ParentID != nil, optionalID(body.ParentID), body.State, body.SortOrder)
 	if err != nil {
 		http.Error(w, "department update failed", 503)
+		return
+	}
+	if changed, _ := res.RowsAffected(); changed != 1 {
+		http.Error(w, "department changed while updating", http.StatusConflict)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "department update failed", http.StatusServiceUnavailable)
 		return
 	}
 	if err := a.revokeUnauthorizedOrganizationSessions(r.Context(), orgID); err != nil {
