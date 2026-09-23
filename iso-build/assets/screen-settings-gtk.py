@@ -1346,7 +1346,10 @@ class NetworkConfigWindow(Gtk.Window):
         if result.returncode != 0:
             self.error.set_text("保存失败，请检查 IP、掩码、网关和 DNS 格式")
             return
-        subprocess.run(["nmcli", "connection", "up", self.connection], capture_output=True, text=True, check=False)
+        activated = subprocess.run(["nmcli", "connection", "up", self.connection], capture_output=True, text=True, check=False)
+        if activated.returncode != 0:
+            self.error.set_text("网络参数已保存，但连接未能启用；请检查网络设置后重试")
+            return
         self.destroy()
 
     def on_key_press(self, _widget, event):
