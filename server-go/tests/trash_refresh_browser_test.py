@@ -81,6 +81,12 @@ class TrashRefreshBrowserTest(unittest.TestCase):
 
             # Every group confirms live UI wiring, a completed refresh, and disabled batch controls.
             tenant_view([{"id":"tenant-restore","name":"Tenant restore","kind":"department","deletedAt":"2026-09-01"}])
+            tenant_table = page.locator(".management-trash .platform-settings-table")
+            self.assertEqual(tenant_table.locator("thead th").count(), 4)
+            self.assertEqual(tenant_table.locator("thead th").all_text_contents(), ["", "部门名称", "删除时间", "操作"])
+            self.assertEqual(tenant_table.locator("tbody tr").first.locator("td").count(), 4)
+            self.assertTrue(tenant_table.evaluate("table => { const box=table.closest('.table-scroll'); return box.scrollWidth <= box.clientWidth }"))
+            self.assertEqual(tenant_table.evaluate("table => [...table.querySelectorAll('thead th')].map((cell, i) => Math.round(cell.getBoundingClientRect().left) === Math.round(table.querySelectorAll('tbody tr:first-child td')[i].getBoundingClientRect().left))"), [True, True, True, True])
             page.locator('[data-trash-id][value="tenant-restore"]').locator("xpath=../../td[last()]").locator("button").first.click()
             page.locator('[data-trash-id][value="tenant-restore"]').wait_for(state="detached")
             self.assertTrue(page.locator("#managementBatchRestore").is_disabled())
@@ -99,6 +105,12 @@ class TrashRefreshBrowserTest(unittest.TestCase):
             page.wait_for_function("() => document.querySelector('#managementTrashResult').textContent.includes('tenant-purge-held')")
             self.assertEqual(page.locator('[data-trash-id][value="tenant-purge-ok"]').count(), 0); self.assertEqual(page.locator('[data-trash-id][value="tenant-purge-held"]').count(), 1)
             self.assertTrue(page.locator("#managementBatchPurge").is_disabled())
+
+            tenant_view([])
+            tenant_table = page.locator(".management-trash .platform-settings-table")
+            self.assertEqual(tenant_table.locator("thead th").count(), 4)
+            self.assertEqual(tenant_table.locator("tbody .admin-empty-cell").get_attribute("colspan"), "4")
+            self.assertTrue(tenant_table.evaluate("table => { const box=table.closest('.table-scroll'); return box.scrollWidth <= box.clientWidth }"))
 
             platform_view([{"id":"platform-restore","name":"Platform restore","deletedAt":"2026-09-01"}])
             page.locator('[data-platform-trash][value="platform-restore"]').locator("xpath=../../td[last()]").locator("button").first.click()
