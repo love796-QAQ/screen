@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import ctypes
+import hashlib
 import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
@@ -17,7 +18,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11, GLib, Gtk
+from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
 
 
 CSS = b"""
@@ -489,6 +490,12 @@ def raise_window_above(window):
         return
 
 
+def present_window(window):
+    """Focus the one existing settings window for this display session."""
+    raise_window_above(window)
+    window.present()
+
+
 def close_window(window, *_args):
     window.destroy()
     return True
@@ -868,6 +875,31 @@ class Settings(Gtk.Window):
         panel.pack_end(footer, False, False, 0)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
+        self.connect("destroy", self.destroy_children)
+
+    def destroy_children(self, *_args):
+        for child in (self.info_window, self.url_window, self.network_window):
+            if child is not None:
+                child.destroy()
+
+    def active_window(self):
+        for child in (self.network_window, self.url_window, self.info_window):
+            if child is not None and child.get_visible():
+                return child.active_window() if hasattr(child, "active_window") else child
+        return self
+
+    def show_child(self, name, factory):
+        child = getattr(self, name)
+        if child is not None and child.get_visible():
+            present_window(child.active_window() if hasattr(child, "active_window") else child)
+            return child
+        self.set_sensitive(False)
+        child = factory()
+        setattr(self, name, child)
+        child.connect("destroy", lambda *_: (setattr(self, name, None), self.set_sensitive(True)))
+        child.show_all()
+        present_window(child)
+        return child
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -879,21 +911,16 @@ class Settings(Gtk.Window):
             self.show_info(action)
             return
         if action == "url":
-            self.url_window = UrlEditor(self)
-            self.url_window.connect("destroy", lambda *_: setattr(self, "url_window", None))
-            self.url_window.show_all()
-            self.url_window.present()
+            self.show_child("url_window", lambda: UrlEditor(self))
             return
         if action == "network":
-            self.network_window = NetworkMenu(self)
-            self.network_window.connect("destroy", lambda *_: setattr(self, "network_window", None))
-            self.network_window.show_all()
-            self.network_window.present()
+            self.show_child("network_window", lambda: NetworkMenu(self))
             return
 
     def show_info(self, action):
         if action == "status":
-            self.info_window = NetworkStatusWindow(self)
+            self.show_child("info_window", lambda: NetworkStatusWindow(self))
+            return
         else:
             try:
                 with open("/var/lib/screen-kiosk/version", encoding="utf-8") as version_file:
@@ -901,8 +928,7 @@ class Settings(Gtk.Window):
             except OSError:
                 text = "版本信息不可用"
             title = "系统版本"
-            self.info_window = InfoWindow(self, title, text)
-        self.info_window.show_all()
+            self.show_child("info_window", lambda: InfoWindow(self, title, text))
 
 
 class UrlEditor(Gtk.Window):
@@ -1361,6 +1387,7 @@ class NetworkConfigWindow(Gtk.Window):
 class NetworkMenu(Gtk.Window):
     def __init__(self, parent=None):
         super().__init__()
+        self.wifi_window = self.config_window = self.server_window = self.info_window = None
         self.set_title("网络设置")
         self.set_default_size(760, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1437,6 +1464,31 @@ class NetworkMenu(Gtk.Window):
         panel.pack_end(footer, False, False, 0)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
+        self.connect("destroy", self.destroy_children)
+
+    def destroy_children(self, *_args):
+        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window):
+            if child is not None:
+                child.destroy()
+
+    def active_window(self):
+        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window):
+            if child is not None and child.get_visible():
+                return child
+        return self
+
+    def show_child(self, name, factory):
+        child = getattr(self, name)
+        if child is not None and child.get_visible():
+            present_window(child)
+            return child
+        self.set_sensitive(False)
+        child = factory()
+        setattr(self, name, child)
+        child.connect("destroy", lambda *_: (setattr(self, name, None), self.set_sensitive(True)))
+        child.show_all()
+        present_window(child)
+        return child
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1448,10 +1500,7 @@ class NetworkMenu(Gtk.Window):
         # the chooser. Hiding a modal parent can leave the child unmapped on
         # lightweight Openbox sessions; sensitivity preserves a reliable
         # transient relationship and still prevents double clicks.
-        self.set_sensitive(False)
-        self.wifi_window = WifiChooser(self)
-        self.wifi_window.connect("destroy", self.wifi_finished)
-        self.wifi_window.show_all()
+        self.show_child("wifi_window", lambda: WifiChooser(self))
 
     def wifi_finished(self, *_args):
         self.set_sensitive(True)
@@ -1459,12 +1508,9 @@ class NetworkMenu(Gtk.Window):
 
     def _open_config(self, device):
         if not device:
-            self.info_window = InfoWindow(self, "没有可用网卡", "未检测到对应的活动网卡。", error=True)
-            self.info_window.show_all()
+            self.show_child("info_window", lambda: InfoWindow(self, "没有可用网卡", "未检测到对应的活动网卡。", error=True))
             return
-        self.config_window = NetworkConfigWindow(self, device)
-        self.config_window.connect("destroy", lambda *_: setattr(self, "config_window", None))
-        self.config_window.show_all()
+        self.show_child("config_window", lambda: NetworkConfigWindow(self, device))
 
     def open_wifi_config(self):
         self._open_config(wifi_device())
@@ -1475,9 +1521,7 @@ class NetworkMenu(Gtk.Window):
         self._open_config(device)
 
     def open_server_config(self):
-        self.server_window = ServerConfigWindow(self)
-        self.server_window.connect("destroy", lambda *_: setattr(self, "server_window", None))
-        self.server_window.show_all()
+        self.show_child("server_window", lambda: ServerConfigWindow(self))
 
 
 class ServerConfigWindow(Gtk.Window):
@@ -1622,22 +1666,47 @@ class ServerConfigWindow(Gtk.Window):
         return False
 
 
+class SettingsApplication(Gtk.Application):
+    """One settings process per user session and X display."""
+    def __init__(self):
+        display = os.environ.get("DISPLAY", "default")
+        suffix = hashlib.sha256(display.encode()).hexdigest()[:12]
+        super().__init__(application_id="com.remoteops.screen.settings.d" + suffix,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.window = None
+
+    def do_command_line(self, command_line):
+        args = command_line.get_arguments()[1:]
+        mode = args[0] if args and args[0] in ("network", "url") else "settings"
+        self.open(mode)
+        self.activate()
+        return 0
+
+    def do_activate(self):
+        self.open("settings")
+
+    def open(self, mode):
+        if self.window is None:
+            self.window = Settings()
+            self.window.connect("destroy", lambda *_: setattr(self, "window", None))
+            self.add_window(self.window)
+            self.window.show_all()
+            if mode != "settings":
+                self.window.activate(None, mode)
+            present_window(self.window.active_window())
+            return
+        active = self.window.active_window()
+        if active is not self.window:
+            present_window(active)
+        elif mode != "settings":
+            self.window.activate(None, mode)
+        else:
+            present_window(self.window)
+
+
 def run():
-    Gtk.init([])
-    apply_css()
-    mode = sys.argv[1] if len(sys.argv) > 1 else "settings"
-    if mode == "url":
-        window = UrlEditor()
-    elif mode == "network":
-        window = NetworkMenu()
-    else:
-        window = Settings()
-    # The url/network modes remain available as standalone entrypoints for the
-    # shell wrappers. From the settings center they are created in-process,
-    # while this top-level window still owns the GTK loop in standalone use.
-    window.connect("destroy", lambda *_: Gtk.main_quit())
-    window.show_all()
-    Gtk.main()
+    app = SettingsApplication()
+    return app.run(sys.argv)
 
 
 if __name__ == "__main__":

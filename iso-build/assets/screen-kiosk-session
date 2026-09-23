@@ -6,6 +6,16 @@ if ! locale -a 2>/dev/null | grep -qi 'zh_CN'; then
   export LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE=C
 fi
 export XDG_CONFIG_HOME=/home/screen/.config XDG_CACHE_HOME=/home/screen/.cache XDG_DATA_HOME=/home/screen/.local/share
+# Gtk.Application uses the user session bus for a same-display singleton.
+# startx does not create one consistently on a system service login, so create
+# it once around the whole kiosk session and let Openbox launchers inherit it.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  command -v dbus-run-session >/dev/null 2>&1 || {
+    echo "screen kiosk requires dbus-run-session for settings activation" >&2
+    exit 1
+  }
+  exec dbus-run-session -- "$0" "$@"
+fi
 xset s off
 xset -dpms
 xset s noblank
