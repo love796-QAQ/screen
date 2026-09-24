@@ -307,6 +307,90 @@ def apply_css():
 
 _X11 = None
 _XEXT = None
+_INPUT_SHIELD = None
+
+
+class _XSetWindowAttributes(ctypes.Structure):
+    """Subset of XSetWindowAttributes needed for an invisible input shield."""
+    _fields_ = [
+        ("background_pixmap", ctypes.c_ulong), ("background_pixel", ctypes.c_ulong),
+        ("border_pixmap", ctypes.c_ulong), ("border_pixel", ctypes.c_ulong),
+        ("bit_gravity", ctypes.c_int), ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int),
+        ("event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int), ("colormap", ctypes.c_ulong),
+        ("cursor", ctypes.c_ulong),
+    ]
+
+
+class _KioskInputShield:
+    """A transparent X11 InputOnly window that absorbs clicks behind settings."""
+
+    # Xlib constants.  Keeping these local avoids an additional Python/X11
+    # dependency in the image.
+    _INPUT_ONLY = 2
+    _CW_OVERRIDE_REDIRECT = 1 << 9
+    _CW_EVENT_MASK = 1 << 11
+    _BUTTON_PRESS_MASK = 1 << 2
+    _BUTTON_RELEASE_MASK = 1 << 3
+
+    def __init__(self):
+        self.display = None
+        self.window = 0
+
+    def ensure(self):
+        if self.window:
+            return True
+        try:
+            x11, _ = _load_x11()
+            display_name = _x_display_name()
+            self.display = x11.XOpenDisplay(display_name)
+            if not self.display:
+                return False
+            root = x11.XDefaultRootWindow(self.display)
+            screen = Gdk.Screen.get_default()
+            attributes = _XSetWindowAttributes()
+            attributes.override_redirect = 1
+            attributes.event_mask = self._BUTTON_PRESS_MASK | self._BUTTON_RELEASE_MASK
+            self.window = x11.XCreateWindow(
+                self.display, root, 0, 0, screen.get_width(), screen.get_height(),
+                0, 0, self._INPUT_ONLY, None,
+                self._CW_OVERRIDE_REDIRECT | self._CW_EVENT_MASK, ctypes.byref(attributes),
+            )
+            if not self.window:
+                x11.XCloseDisplay(self.display)
+                self.display = None
+                return False
+            # Map before raising the visible settings panel.  The shield is
+            # therefore above Chromium but below every settings window.
+            x11.XMapRaised(self.display, self.window)
+            x11.XFlush(self.display)
+            return True
+        except (OSError, RuntimeError, TypeError, AttributeError):
+            self.close()
+            return False
+
+    def close(self):
+        if self.display:
+            try:
+                if self.window:
+                    _load_x11()[0].XDestroyWindow(self.display, self.window)
+                _load_x11()[0].XCloseDisplay(self.display)
+            except (OSError, RuntimeError, TypeError):
+                pass
+        self.display = None
+        self.window = 0
+
+
+_INPUT_SHIELD = _KioskInputShield()
+
+
+def _x_display_name():
+    """Return the active X display even when GDK omits its display name."""
+    display = Gdk.Display.get_default()
+    name = display.get_name() if display is not None else None
+    return (name or os.environ.get("DISPLAY", ":0")).encode()
 
 
 def _load_x11():
@@ -360,6 +444,16 @@ def _load_x11():
             ctypes.c_int,
         ]
         _X11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _X11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        _X11.XDefaultRootWindow.restype = ctypes.c_ulong
+        _X11.XCreateWindow.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+        ]
+        _X11.XCreateWindow.restype = ctypes.c_ulong
+        _X11.XMapRaised.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _X11.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         _X11.XFlush.argtypes = [ctypes.c_void_p]
     if _XEXT is None:
         _XEXT = ctypes.CDLL("libXext.so.6")
@@ -385,7 +479,7 @@ def apply_rounded_shape(window, radius, inset):
     """
     try:
         x11, xext = _load_x11()
-        display_name = Gdk.Display.get_default().get_name().encode()
+        display_name = _x_display_name()
         display = x11.XOpenDisplay(display_name)
         if not display:
             return
@@ -459,9 +553,6 @@ def make_rounded_window(window, radius=20, inset=0):
 
     window.connect("map-event", on_map)
     window.connect("focus-in-event", on_focus)
-    # Buttons and window-manager closes can destroy a window without going
-    # through close_window; always release any active pointer grab.
-    window.connect("destroy", lambda *_: Gdk.pointer_ungrab(Gdk.CURRENT_TIME))
 
 
 def raise_window_above(window):
@@ -478,7 +569,7 @@ def raise_window_above(window):
         if gdk_window is None:
             return
         x11, _ = _load_x11()
-        display_name = Gdk.Display.get_default().get_name().encode()
+        display_name = _x_display_name()
         display = x11.XOpenDisplay(display_name)
         if not display:
             return
@@ -494,24 +585,15 @@ def raise_window_above(window):
 
 def present_window(window):
     """Focus the one existing settings window for this display session."""
+    # Do not grab the pointer: GTK popup windows (notably ComboBox) are
+    # separate X windows and a global grab prevents them receiving clicks.
+    # The InputOnly shield absorbs only clicks that land outside settings.
+    _INPUT_SHIELD.ensure()
     raise_window_above(window)
     window.present()
-    # Openbox may focus Chromium's fullscreen window when the user clicks the
-    # background.  Grab only the pointer while a settings window is active so
-    # that click cannot be delivered to Chromium; keyboard input remains
-    # normal for entries, IME and combo boxes.
-    gdk_window = window.get_window()
-    if gdk_window is not None:
-        Gdk.pointer_grab(
-            gdk_window, True,
-            Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
-            Gdk.EventMask.POINTER_MOTION_MASK,
-            None, None, Gdk.CURRENT_TIME,
-        )
 
 
 def close_window(window, *_args):
-    Gdk.pointer_ungrab(Gdk.CURRENT_TIME)
     window.destroy()
     return True
 
@@ -1724,7 +1806,10 @@ class SettingsApplication(Gtk.Application):
     def open(self, mode):
         if self.window is None:
             self.window = Settings()
-            self.window.connect("destroy", lambda *_: setattr(self, "window", None))
+            def root_closed(*_args):
+                self.window = None
+                _INPUT_SHIELD.close()
+            self.window.connect("destroy", root_closed)
             self.add_window(self.window)
             self.window.show_all()
             if mode != "settings":
