@@ -1,9 +1,6 @@
 #!/bin/sh
 set -eu
 
-# Keep the address editor in the same custom GTK interface as the settings
-# center. This wrapper remains the stable runtime entrypoint.
-export DISPLAY=${DISPLAY:-:0}
-export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
-export GTK_THEME=${GTK_THEME:-Adwaita:light}
-exec python3 /usr/local/bin/screen-settings-gtk.py url
+# Keep the address editor on the common supervisor rather than bypassing its
+# post-exit restart sequence.
+exec /usr/local/bin/screen-settings url

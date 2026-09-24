@@ -2,7 +2,6 @@
 """Modern, self-contained settings windows for the screen kiosk."""
 
 import os
-import pwd
 import ipaddress
 import re
 import subprocess
@@ -1023,15 +1022,17 @@ class UrlEditor(Gtk.Window):
         except OSError as exc:
             self.error.set_text("保存失败：" + str(exc))
             return
-        user = pwd.getpwuid(os.getuid()).pw_name
-        subprocess.run(["pkill", "-u", user, "-x", "chromium"], check=False)
         parent = self.parent_window
-        self.destroy()
         if parent is not None:
-            # Saving the URL intentionally closes the whole settings center.
-            # Chromium is then restarted by the kiosk session and remains in
-            # its normal fullscreen kiosk mode.
+            application = parent.get_application()
+            if isinstance(application, SettingsApplication):
+                application.request_browser_restart()
+            # End the whole settings tree before restarting Chromium.  The
+            # owning application performs that restart only after app.run()
+            # returns, so no settings window can survive beneath the kiosk.
             parent.destroy()
+        else:
+            self.destroy()
 
 
 def wifi_device():
@@ -1674,6 +1675,10 @@ class SettingsApplication(Gtk.Application):
         super().__init__(application_id="com.remoteops.screen.settings.d" + suffix,
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.window = None
+        self.restart_browser = False
+
+    def request_browser_restart(self):
+        self.restart_browser = True
 
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
@@ -1706,7 +1711,13 @@ class SettingsApplication(Gtk.Application):
 
 def run():
     app = SettingsApplication()
-    return app.run(sys.argv)
+    status = app.run(sys.argv)
+    if app.restart_browser:
+        # The launcher waits for this GTK process to exit before it restarts
+        # Chromium.  A remote Gtk.Application activation has its own app
+        # object and therefore cannot produce this status by itself.
+        return 75
+    return status
 
 
 if __name__ == "__main__":

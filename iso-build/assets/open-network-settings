@@ -1,8 +1,6 @@
 #!/bin/sh
 set -eu
 
-# Keep all network operations in the same custom GTK interface.
-export DISPLAY=${DISPLAY:-:0}
-export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
-export GTK_THEME=${GTK_THEME:-Adwaita:light}
-exec python3 /usr/local/bin/screen-settings-gtk.py network
+# Use the common supervisor so every settings entry has the same singleton
+# activation and post-exit browser-restart behavior.
+exec /usr/local/bin/screen-settings network

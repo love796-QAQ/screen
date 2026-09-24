@@ -3,4 +3,21 @@ set -eu
 export DISPLAY=${DISPLAY:-:0}
 export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
 export GTK_THEME=${GTK_THEME:-Adwaita:light}
-exec python3 /usr/local/bin/screen-settings-gtk.py
+
+# A successful URL change returns 75 only after the GTK application has
+# destroyed its whole window tree and left its event loop.  Keep this small
+# supervisor outside GTK so Chromium is never restarted under a live menu.
+set +e
+python3 /usr/local/bin/screen-settings-gtk.py "$@"
+status=$?
+set -e
+if [ "$status" -eq 75 ]; then
+  user=$(id -un)
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 pkill -u "$user" -x chromium || true
+  else
+    pkill -u "$user" -x chromium || true
+  fi
+  exit 0
+fi
+exit "$status"
