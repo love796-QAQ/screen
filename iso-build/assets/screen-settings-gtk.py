@@ -1677,6 +1677,11 @@ class SettingsApplication(Gtk.Application):
         self.window = None
         self.restart_browser = False
 
+    def do_startup(self):
+        """Install the kiosk stylesheet before any application window exists."""
+        Gtk.Application.do_startup(self)
+        apply_css()
+
     def request_browser_restart(self):
         self.restart_browser = True
 
