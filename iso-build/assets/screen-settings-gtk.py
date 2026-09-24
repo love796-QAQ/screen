@@ -459,6 +459,9 @@ def make_rounded_window(window, radius=20, inset=0):
 
     window.connect("map-event", on_map)
     window.connect("focus-in-event", on_focus)
+    # Buttons and window-manager closes can destroy a window without going
+    # through close_window; always release any active pointer grab.
+    window.connect("destroy", lambda *_: Gdk.pointer_ungrab(Gdk.CURRENT_TIME))
 
 
 def raise_window_above(window):
@@ -493,9 +496,22 @@ def present_window(window):
     """Focus the one existing settings window for this display session."""
     raise_window_above(window)
     window.present()
+    # Openbox may focus Chromium's fullscreen window when the user clicks the
+    # background.  Grab only the pointer while a settings window is active so
+    # that click cannot be delivered to Chromium; keyboard input remains
+    # normal for entries, IME and combo boxes.
+    gdk_window = window.get_window()
+    if gdk_window is not None:
+        Gdk.pointer_grab(
+            gdk_window, True,
+            Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+            Gdk.EventMask.POINTER_MOTION_MASK,
+            None, None, Gdk.CURRENT_TIME,
+        )
 
 
 def close_window(window, *_args):
+    Gdk.pointer_ungrab(Gdk.CURRENT_TIME)
     window.destroy()
     return True
 
@@ -895,7 +911,12 @@ class Settings(Gtk.Window):
         self.set_sensitive(False)
         child = factory()
         setattr(self, name, child)
-        child.connect("destroy", lambda *_: (setattr(self, name, None), self.set_sensitive(True)))
+        def child_closed(*_args):
+            setattr(self, name, None)
+            if self.get_visible():
+                self.set_sensitive(True)
+                present_window(self)
+        child.connect("destroy", child_closed)
         child.show_all()
         present_window(child)
         return child
@@ -1486,7 +1507,12 @@ class NetworkMenu(Gtk.Window):
         self.set_sensitive(False)
         child = factory()
         setattr(self, name, child)
-        child.connect("destroy", lambda *_: (setattr(self, name, None), self.set_sensitive(True)))
+        def child_closed(*_args):
+            setattr(self, name, None)
+            if self.get_visible():
+                self.set_sensitive(True)
+                present_window(self)
+        child.connect("destroy", child_closed)
         child.show_all()
         present_window(child)
         return child
