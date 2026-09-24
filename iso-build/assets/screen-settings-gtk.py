@@ -10,6 +10,7 @@ import ctypes
 import hashlib
 import threading
 import time
+import weakref
 from urllib.parse import urlsplit, urlunsplit
 
 import gi
@@ -324,6 +325,28 @@ class _XSetWindowAttributes(ctypes.Structure):
     ]
 
 
+class _XWindowChanges(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_int), ("y", ctypes.c_int),
+        ("width", ctypes.c_int), ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int), ("sibling", ctypes.c_ulong),
+        ("stack_mode", ctypes.c_int),
+    ]
+
+
+class _XPropertyEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong), ("atom", ctypes.c_ulong),
+        ("time", ctypes.c_ulong), ("state", ctypes.c_int),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [("property", _XPropertyEvent), ("padding", ctypes.c_long * 24)]
+
+
 class _KioskInputShield:
     """A transparent X11 InputOnly window that absorbs clicks behind settings."""
 
@@ -334,10 +357,20 @@ class _KioskInputShield:
     _CW_EVENT_MASK = 1 << 11
     _BUTTON_PRESS_MASK = 1 << 2
     _BUTTON_RELEASE_MASK = 1 << 3
+    _CW_SIBLING = 1 << 5
+    _CW_STACK_MODE = 1 << 6
+    _BELOW = 1
+    _PROPERTY_CHANGE_MASK = 1 << 22
+    _PROPERTY_NOTIFY = 28
 
     def __init__(self):
         self.display = None
         self.window = 0
+        self.root = 0
+        self.stack_atom = 0
+        self.active_window = None
+        self.watch = None
+        self.channel = None
 
     def ensure(self):
         if self.window:
@@ -362,6 +395,16 @@ class _KioskInputShield:
                 x11.XCloseDisplay(self.display)
                 self.display = None
                 return False
+            self.root = root
+            self.stack_atom = x11.XInternAtom(
+                self.display, b"_NET_CLIENT_LIST_STACKING", False
+            )
+            x11.XSelectInput(self.display, root, self._PROPERTY_CHANGE_MASK)
+            self.channel = GLib.IOChannel.unix_new(x11.XConnectionNumber(self.display))
+            self.watch = GLib.io_add_watch(
+                self.channel, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN,
+                self._on_x_event,
+            )
             # Map before raising the visible settings panel.  The shield is
             # therefore above Chromium but below every settings window.
             x11.XMapRaised(self.display, self.window)
@@ -372,6 +415,10 @@ class _KioskInputShield:
             return False
 
     def close(self):
+        if self.watch is not None:
+            GLib.source_remove(self.watch)
+            self.watch = None
+        self.channel = None
         if self.display:
             try:
                 if self.window:
@@ -381,6 +428,62 @@ class _KioskInputShield:
                 pass
         self.display = None
         self.window = 0
+        self.root = 0
+        self.stack_atom = 0
+        self.active_window = None
+
+    def _on_x_event(self, _channel, _condition):
+        """Restack only after Openbox reports its completed stacking update."""
+        should_restack = False
+        x11, _ = _load_x11()
+        event = _XEvent()
+        while self.display and x11.XPending(self.display):
+            x11.XNextEvent(self.display, ctypes.byref(event))
+            if (event.property.type == self._PROPERTY_NOTIFY and
+                    event.property.window == self.root and
+                    event.property.atom == self.stack_atom):
+                should_restack = True
+        if should_restack:
+            self.place_active_below()
+        return bool(self.display)
+
+    def place_active_below(self):
+        window = self.active_window() if self.active_window else None
+        if window is not None and window.get_visible():
+            self.place_below(window)
+
+    def place_below(self, visible_window):
+        """Keep the click shield directly below the active GTK window.
+
+        An InputOnly root child mapped above Chromium also sits above ordinary
+        GTK windows unless it is explicitly restacked.  Put it immediately
+        below the visible panel so the panel (and GTK popup windows it opens)
+        remains interactive while background Chromium clicks are absorbed.
+        """
+        if not self.display or not self.window:
+            return
+        self.active_window = weakref.ref(visible_window)
+        try:
+            gdk_window = visible_window.get_window()
+            if gdk_window is None:
+                return
+            # Openbox reparents the GTK client into a frame. The shield is a
+            # root child, therefore XConfigureWindow requires that frame (not
+            # the client) as its sibling or X returns BadMatch.
+            sibling = _root_child_window(
+                self.display, GdkX11.X11Window.get_xid(gdk_window)
+            )
+            if not sibling:
+                return
+            changes = _XWindowChanges(sibling=sibling, stack_mode=self._BELOW)
+            x11, _ = _load_x11()
+            x11.XConfigureWindow(
+                self.display, self.window,
+                self._CW_SIBLING | self._CW_STACK_MODE, ctypes.byref(changes),
+            )
+            x11.XFlush(self.display)
+        except (OSError, RuntimeError, TypeError, AttributeError):
+            return
 
 
 _INPUT_SHIELD = _KioskInputShield()
@@ -453,6 +556,22 @@ def _load_x11():
         ]
         _X11.XCreateWindow.restype = ctypes.c_ulong
         _X11.XMapRaised.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _X11.XConfigureWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_void_p]
+        _X11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        _X11.XInternAtom.restype = ctypes.c_ulong
+        _X11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+        _X11.XConnectionNumber.argtypes = [ctypes.c_void_p]
+        _X11.XConnectionNumber.restype = ctypes.c_int
+        _X11.XPending.argtypes = [ctypes.c_void_p]
+        _X11.XPending.restype = ctypes.c_int
+        _X11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        _X11.XQueryTree.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        _X11.XQueryTree.restype = ctypes.c_int
+        _X11.XFree.argtypes = [ctypes.c_void_p]
         _X11.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         _X11.XFlush.argtypes = [ctypes.c_void_p]
     if _XEXT is None:
@@ -467,6 +586,29 @@ def _load_x11():
             ctypes.c_int,
         ]
     return _X11, _XEXT
+
+
+def _root_child_window(display, xid):
+    """Return the Openbox frame which is a direct child of the X root."""
+    x11, _ = _load_x11()
+    root = x11.XDefaultRootWindow(display)
+    current = xid
+    while current and current != root:
+        query_root = ctypes.c_ulong()
+        parent = ctypes.c_ulong()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        count = ctypes.c_uint()
+        if not x11.XQueryTree(
+            display, current, ctypes.byref(query_root), ctypes.byref(parent),
+            ctypes.byref(children), ctypes.byref(count),
+        ):
+            return 0
+        if children:
+            x11.XFree(children)
+        if parent.value == root:
+            return current
+        current = parent.value
+    return 0
 
 
 def apply_rounded_shape(window, radius, inset):
@@ -589,8 +731,12 @@ def present_window(window):
     # separate X windows and a global grab prevents them receiving clicks.
     # The InputOnly shield absorbs only clicks that land outside settings.
     _INPUT_SHIELD.ensure()
-    raise_window_above(window)
     window.present()
+    raise_window_above(window)
+    # Flush GTK's map/present request now; Openbox's later stack completion is
+    # observed through _NET_CLIENT_LIST_STACKING by the shield's X connection.
+    Gdk.Display.get_default().flush()
+    _INPUT_SHIELD.place_below(window)
 
 
 def close_window(window, *_args):
