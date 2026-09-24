@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +138,73 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         assets = Path(__file__).resolve().parents[1] / "assets"
         self.assertIn("exec /usr/local/bin/screen-settings network", (assets / "open-network-settings").read_text(encoding="utf-8"))
         self.assertIn("exec /usr/local/bin/screen-settings url", (assets / "configure-display-url").read_text(encoding="utf-8"))
+
+    def test_production_main_exit_codes_and_wrapper_restart_order(self):
+        """Run __main__ under real GTK; no network file or real pkill is used."""
+        assets = Path(__file__).resolve().parents[1] / "assets"
+        source = assets / "screen-settings-gtk.py"
+        launcher_source = (assets / "screen-settings").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            target, result, events = (temporary_path / name for name in ("kiosk-url", "result", "events"))
+            runner = temporary_path / "real-main.py"
+            runner.write_text(textwrap.dedent("""
+                import atexit, builtins, os, runpy, sys
+                from gi.repository import GLib, Gtk
+                source, target, result, mode = sys.argv[1:]
+                original_open = builtins.open
+                def redirected(path, *args, **kwargs):
+                    if path == '/var/lib/screen-kiosk/kiosk-url':
+                        if mode == 'failure': raise OSError('test write failure')
+                        return original_open(target, *args, **kwargs)
+                    return original_open(path, *args, **kwargs)
+                builtins.open = redirected
+                def widgets(widget):
+                    yield widget
+                    if isinstance(widget, Gtk.Container):
+                        for child in widget.get_children(): yield from widgets(child)
+                def act():
+                    windows = Gtk.Window.list_toplevels()
+                    if mode in ('success', 'failure'):
+                        for window in windows:
+                            entries = [x for x in widgets(window) if isinstance(x, Gtk.Entry)]
+                            saves = [x for x in widgets(window) if isinstance(x, Gtk.Button) and x.get_label() == '保存']
+                            if entries and saves:
+                                entries[0].set_text('https://example.test/screen')
+                                saves[0].emit('clicked')
+                                if mode == 'failure':
+                                    GLib.timeout_add(150, lambda: (original_open(result, 'w').write(str(window.get_visible())), window.get_transient_for().destroy(), False)[-1])
+                                return False
+                    for window in windows: window.destroy()
+                    return False
+                GLib.timeout_add(1500 if mode == 'remote-primary' else 250, act)
+                sys.argv = [source, 'url'] if mode != 'normal' else [source]
+                runpy.run_path(source, run_name='__main__')
+            """), encoding="utf-8")
+            environment = os.environ.copy()
+            environment["EVENT_LOG"] = str(events)
+            for mode, expected in (("success", 75), ("normal", 0), ("failure", 0)):
+                run = subprocess.run(["xvfb-run", "-a", "dbus-run-session", "--", "python3", str(runner), str(source), str(target), str(result), mode], env=environment, capture_output=True, text=True, timeout=12)
+                self.assertEqual(run.returncode, expected, run.stderr)
+            self.assertEqual(result.read_text(encoding="utf-8"), "True")
+            remote_script = " ".join([
+                "set -eu; Xvfb :97 -screen 0 1024x768x24 >/dev/null 2>&1 & x=$!;",
+                "trap 'kill $p $x 2>/dev/null || true; wait $p 2>/dev/null || true; wait $x 2>/dev/null || true' EXIT;",
+                "DISPLAY=:97 python3 " + str(runner) + " " + str(source) + " " + str(target) + " " + str(result) + " remote-primary & p=$!;",
+                "sleep .5; DISPLAY=:97 python3 " + str(source) + " network; wait $p",
+            ])
+            run = subprocess.run(["dbus-run-session", "--", "bash", "-c", remote_script], env=environment, capture_output=True, text=True, timeout=12)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            fake_pkill = temporary_path / "pkill"
+            fake_pkill.write_text("#!/bin/sh\nprintf 'pkill\\n' >> \"$EVENT_LOG\"\n", encoding="utf-8")
+            fake_pkill.chmod(fake_pkill.stat().st_mode | stat.S_IXUSR)
+            launcher = temporary_path / "screen-settings"
+            launcher.write_text(launcher_source.replace("/usr/local/bin/screen-settings-gtk.py", str(runner)), encoding="utf-8")
+            launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+            environment["PATH"] = str(temporary_path) + os.pathsep + environment["PATH"]
+            run = subprocess.run(["xvfb-run", "-a", "dbus-run-session", "--", "/bin/sh", str(launcher), str(source), str(target), str(result), "success"], env=environment, capture_output=True, text=True, timeout=12)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(events.read_text(encoding="utf-8").splitlines(), ["pkill"])
 
 
 if __name__ == "__main__":
