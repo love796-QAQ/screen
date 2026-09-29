@@ -242,7 +242,7 @@ func rewriteHPHTTPSUpgrade(raw []byte, origin string, secure bool) []byte {
 	return bytes.ReplaceAll(raw, from, to)
 }
 
-func rewriteProxyTextResponse(body io.ReadCloser, contentType string, s *remoteSession, origin string) io.ReadCloser {
+func rewriteProxyTextResponse(body io.ReadCloser, contentType string, s *remoteSession, origin string) (io.ReadCloser, error) {
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	var patterns []*regexp.Regexp
 	switch mediaType {
@@ -251,22 +251,23 @@ func rewriteProxyTextResponse(body io.ReadCloser, contentType string, s *remoteS
 	case "text/css":
 		patterns = []*regexp.Regexp{cssURLSpecifier, cssImportSpecifier}
 	default:
-		return body
+		return body, nil
 	}
 	const maxRewriteBytes = 4 << 20
 	prefix, err := io.ReadAll(io.LimitReader(body, maxRewriteBytes+1))
 	if err != nil {
-		return body
+		_ = body.Close()
+		return nil, err
 	}
 	if len(prefix) > maxRewriteBytes {
-		return &joinedReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), closer: body}
+		return &joinedReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), closer: body}, nil
 	}
 	_ = body.Close()
 	rewritten := rewriteTextRootURLs(prefix, s, origin, patterns...)
 	if mediaType == "application/javascript" || mediaType == "application/ecmascript" || mediaType == "text/javascript" || mediaType == "text/ecmascript" {
 		rewritten = rewriteHPHTTPSUpgrade(rewritten, origin, sessionWebProtocol(s) == "https")
 	}
-	return io.NopCloser(bytes.NewReader(rewritten))
+	return io.NopCloser(bytes.NewReader(rewritten)), nil
 }
 
 type joinedReadCloser struct {
@@ -441,7 +442,19 @@ const proxyPath = proxy.pathname.replace(/\/$/, "");
 targetSocket.protocol = target.protocol === "https:" ? "wss:" : "ws:";
 proxySocket.protocol = proxy.protocol === "https:" ? "wss:" : "ws:";
 function mapURL(value, base) {
-  const parsed = new URL(String(value), base || document.baseURI);
+  // Resolve relative references in the device namespace, not the proxy's
+  // session directory: ../ at the device root must stay at the device root.
+  const raw = String(value);
+  const deviceBase = new URL(base || document.baseURI);
+  if (proxyPath !== "" && deviceBase.origin === proxy.origin &&
+      (deviceBase.pathname === proxyPath || deviceBase.pathname.startsWith(proxyPath + "/"))) {
+    deviceBase.pathname = deviceBase.pathname.slice(proxyPath.length) || "/";
+    deviceBase.protocol = target.protocol;
+    deviceBase.host = target.host;
+    deviceBase.port = target.port;
+  }
+  const alreadyMapped = proxyPath !== "" && raw.startsWith(proxyPath + "/");
+  const parsed = new URL(raw, alreadyMapped ? proxy : deviceBase);
   if (parsed.username || parsed.password) throw new TypeError("URL credentials are not supported");
   if (parsed.protocol === "data:" || (parsed.protocol === "blob:" && parsed.origin === proxy.origin)) return parsed.href;
   const socket = parsed.protocol === "ws:" || parsed.protocol === "wss:";
@@ -452,6 +465,7 @@ function mapURL(value, base) {
   if (parsed.origin !== expected.origin && parsed.origin !== local.origin) throw new TypeError("URL does not belong to the session target");
   parsed.protocol = local.protocol;
   parsed.host = local.host;
+  parsed.port = local.port;
   if (proxyPath !== "") parsed.pathname = proxyPath + (parsed.pathname.startsWith("/") ? parsed.pathname : "/" + parsed.pathname);
   return parsed.href;
 }

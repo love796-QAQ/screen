@@ -3,8 +3,19 @@ set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$root_dir"
-test -s "${CANTEEN_AGENT_BINARY:-$root_dir/../agent/dist/canteen-agent-linux-amd64}" || {
+agent_binary=${CANTEEN_AGENT_BINARY:-$root_dir/../agent/dist/canteen-agent-linux-amd64}
+test -s "$agent_binary" || {
   echo 'Build the Agent first: sh ../agent/build.sh' >&2
+  exit 1
+}
+screen_version=$(head -n 1 "$root_dir/../screen-version.txt")
+printf '%s\n' "$screen_version" | grep -Eq '^v?[0-9]+(\.[0-9]+){2}$' || {
+  echo 'screen-version.txt must contain a semantic version on its first line' >&2
+  exit 1
+}
+agent_version=$("$agent_binary" --version)
+printf '%s\n' "$agent_version" | grep -Eq '^[0-9]+(\.[0-9]+){2}$' || {
+  echo 'Agent binary returned an invalid semantic version' >&2
   exit 1
 }
 
@@ -36,6 +47,7 @@ lb config \
 
 mkdir -p config/package-lists config/includes.chroot/usr/local/bin \
   config/includes.chroot/etc/systemd/system \
+  config/includes.chroot/etc \
   config/includes.chroot/etc/systemd/system/graphical.target.wants \
   config/includes.chroot/etc/NetworkManager/system-connections \
   config/includes.chroot/etc/skel/.config/openbox \
@@ -53,6 +65,7 @@ cp assets/screen-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-settings-gtk.py config/includes.chroot/usr/local/bin/
 cp assets/screen-installer-live.service config/includes.chroot/etc/systemd/system/
 cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
+printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > config/includes.chroot/etc/screen-kiosk-version
 cp assets/openbox-rc.xml config/includes.chroot/etc/skel/.config/openbox/rc.xml
 cp assets/gtk.css config/includes.chroot/etc/skel/.config/gtk-3.0/gtk.css
 

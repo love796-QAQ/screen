@@ -59,4 +59,16 @@ class OpsWorkspaceBrowserTest(unittest.TestCase):
    scan=page.get_by_role('button',name='扫描局域网'); self.assertTrue(scan.is_visible()); scan.click(); page.locator('#scanDialogSave').click(); queued=page.locator('.gateway-scan-progress.is-queued'); queued.wait_for(); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); self.assertEqual(queued.evaluate('e=>getComputedStyle(e).backgroundColor'),'rgba(0, 0, 0, 0)'); self.assertEqual(Fixture.scan_posts,1)
    Fixture.scan_status='running'; page.locator('.gateway-scan-progress.is-running').wait_for(timeout=5000); Fixture.scan_poll_error=True; page.wait_for_timeout(2700); self.assertTrue(page.locator('.gateway-scan-progress.is-running').is_visible()); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); self.assertFalse(errors,errors)
    Fixture.scan_poll_error=False; page.reload(wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.locator('#opsSearchFilter').fill('10.1.0.2'); page.locator('#canteenOps .gateway-workspace').wait_for(); page.wait_for_timeout(800); page.locator('.gateway-scan-progress.is-running').wait_for(); Fixture.scan_status='completed'; page.locator('.gateway-scan-progress.is-completed').wait_for(timeout=5000); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); page.wait_for_timeout(4200); self.assertTrue(page.get_by_role('button',name='扫描局域网').is_visible()); page.locator('.nav [data-view="overview"]').click(); self.assertFalse(page.locator('.gateway-scan-progress').is_visible()); self.assertFalse(errors,errors); browser.close()
+ def test_direct_workspace_reload_loads_scan_state(self):
+  with sync_playwright() as p:
+   Fixture.scan_status='none'; Fixture.scan_poll_error=False
+   browser=p.chromium.launch(headless=True); page=browser.new_page(); page.set_default_timeout(12000)
+   page.route('**/api/v1/gateways',lambda route: route.fulfill(json=[{'gatewayId':'gw-a1','canteenId':'dept-root','name':'A gateway','status':'online'}]))
+   page.goto(self.url+'/admin#canteen',wait_until='domcontentloaded')
+   page.locator('body.authenticated').wait_for()
+   page.get_by_role('button',name='扫描局域网').wait_for()
+   page.reload(wait_until='domcontentloaded')
+   page.get_by_role('button',name='扫描局域网').wait_for()
+   self.assertEqual(page.locator('.gateway-scan-progress.is-queued').count(),0)
+   browser.close()
 if __name__=='__main__': unittest.main(verbosity=2)

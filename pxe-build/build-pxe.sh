@@ -46,12 +46,18 @@ cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/home/screen/.confi
 sed -i '/^url=$(cat \/run\/live\/medium\/screen-kiosk-url.txt/a if [ -z "$url" ]; then url=$(tr " " "\\n" < /proc/cmdline | sed -n "s/^kiosk\\.url=//p" | head -n 1); fi' "$tmp/rootfs/usr/local/bin/kiosk-install"
 chmod 755 "$tmp/rootfs/usr/local/bin/kiosk-install"
 sh "$(dirname "$0")/../agent/stage-image.sh" "$tmp/rootfs"
+screen_version=$(head -n 1 "$(dirname "$0")/../screen-version.txt")
+agent_version=$("$tmp/rootfs/usr/local/bin/canteen-agent" --version)
+printf '%s\n' "$screen_version" | grep -Eq '^v?[0-9]+(\.[0-9]+){2}$' || { echo 'screen-version.txt is invalid' >&2; exit 1; }
+printf '%s\n' "$agent_version" | grep -Eq '^[0-9]+(\.[0-9]+){2}$' || { echo 'Agent binary returned an invalid semantic version' >&2; exit 1; }
+printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > "$tmp/rootfs/etc/screen-kiosk-version"
+cp "$tmp/rootfs/etc/screen-kiosk-version" "$out/screen-kiosk-version.txt"
 rm -f "$out/filesystem.squashfs"
 mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend -processors "${SQUASHFS_PROCESSORS:-4}" >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
 (
   cd "$out"
-  sha256sum filesystem.squashfs vmlinuz initrd > SHA256SUMS
+  sha256sum filesystem.squashfs vmlinuz initrd screen-kiosk-version.txt > SHA256SUMS
 )
 cat > "$out/boot.ipxe" <<EOF
 #!ipxe

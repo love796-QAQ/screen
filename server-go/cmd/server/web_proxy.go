@@ -262,7 +262,11 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 				// Preserve device status codes and payloads. Only module/CSS URL
 				// references need a session-path adjustment before the browser sees
 				// them; all other response formats remain untouched.
-				resp.Body = rewriteProxyTextResponse(resp.Body, resp.Header.Get("Content-Type"), session, origin)
+				body, err := rewriteProxyTextResponse(resp.Body, resp.Header.Get("Content-Type"), session, origin)
+				if err != nil {
+					return err
+				}
+				resp.Body = body
 			}
 			return nil
 		},

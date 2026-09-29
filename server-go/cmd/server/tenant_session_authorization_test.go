@@ -64,8 +64,8 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	}())
 	must(db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES($1,$2::uuid,'key-a','online') RETURNING id::text`, suffix+"-ga", deptA).Scan(&gatewayA))
 	must(db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES($1,$2::uuid,'key-b','online') RETURNING id::text`, suffix+"-gb", deptB).Scan(&gatewayB))
-	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed) VALUES($1::uuid,'a','192.0.2.10',80,'online',true) RETURNING id::text`, gatewayA).Scan(&deviceA))
-	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed) VALUES($1::uuid,'b','192.0.2.11',80,'online',true) RETURNING id::text`, gatewayB).Scan(&deviceB))
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed,web_enabled,ssh_enabled) VALUES($1::uuid,'a','192.0.2.10',80,'online',true,true,true) RETURNING id::text`, gatewayA).Scan(&deviceA))
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed,web_enabled,ssh_enabled) VALUES($1::uuid,'b','192.0.2.11',80,'online',true,true,true) RETURNING id::text`, gatewayB).Scan(&deviceB))
 
 	a := &app{db: db, operatorTokens: map[string]loginSession{credentialHash("tenant-session"): {UserID: user, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}}}
 	call := func(method, target string, body any) *httptest.ResponseRecorder {
@@ -88,6 +88,53 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 		ID string `json:"id"`
 	}
 	must(json.Unmarshal(created.Body.Bytes(), &createdSession))
+	// A pending session use is registered before the DB validation/write. Hold
+	// this row so beginSessionWithAction blocks in SQL, then prove it does not
+	// retain the global session mutex while waiting on PostgreSQL.
+	lockTx, e := db.BeginTx(ctx, nil)
+	must(e)
+	_, e = lockTx.ExecContext(ctx, `UPDATE remote_sessions SET last_active_at=last_active_at WHERE id::text=$1`, createdSession.ID)
+	must(e)
+	requestCtx, cancelPending := context.WithCancel(context.Background())
+	p := loginSession{token: credentialHash("tenant-session"), UserID: user, Role: "operator", ExpiresAt: time.Now().Add(time.Hour)}
+	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(context.WithValue(requestCtx, principalKey{}, p))
+	pendingDone := make(chan struct{})
+	go func() {
+		defer close(pendingDone)
+		_, _, release, ok := a.beginSessionWithAction(httptest.NewRecorder(), req, createdSession.ID, "web", "web_request")
+		if ok {
+			release()
+		}
+	}()
+	pendingDeadline := time.Now().Add(3 * time.Second)
+	pendingSeen := false
+	for time.Now().Before(pendingDeadline) {
+		a.sessionMu.Lock()
+		pendingSeen = len(a.sessionUses[createdSession.ID]) > 0
+		a.sessionMu.Unlock()
+		if pendingSeen {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !pendingSeen {
+		cancelPending()
+		_ = lockTx.Commit()
+		t.Fatal("beginSessionWithAction did not register its pending use")
+	}
+	if !a.sessionMu.TryLock() {
+		cancelPending()
+		_ = lockTx.Commit()
+		t.Fatal("sessionMu remained held during pending DB work")
+	}
+	a.sessionMu.Unlock()
+	cancelPending()
+	must(lockTx.Commit())
+	select {
+	case <-pendingDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled pending session start did not return")
+	}
 	if got := call(http.MethodGet, deviceA, nil); got.Code != http.StatusOK {
 		t.Fatalf("new-role same-org SSH settings=%d %s", got.Code, got.Body.String())
 	}

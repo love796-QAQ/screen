@@ -36,6 +36,7 @@ test -n "$kernel" && test -n "$initrd"
 cp "$kernel" "$STAGE/live/vmlinuz"
 cp "$initrd" "$STAGE/live/initrd.img"
 cp "$BUILD/screen-kiosk-url.txt" "$STAGE/screen-kiosk-url.txt"
+cp "$BUILD/config/includes.chroot/etc/screen-kiosk-version" "$STAGE/screen-kiosk-version.txt"
 cat > "$STAGE/boot/grub/grub.cfg" <<'EOF'
 set default=0
 set timeout_style=hidden

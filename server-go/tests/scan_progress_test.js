@@ -11,7 +11,7 @@ const progress = new Function('canteenScans', 'scanClientErrors', 'scanDisplay',
   value => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
 );
 if (progress.latestGatewayScan('gw').id !== 'new') throw new Error('latest scan task selection failed');
-const historicOnly = new Function('task', 'scanDisplay', 'esc', `${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay=scanDisplay||{};return scanProgressMarkup('gw')`)({id:'historic',status:'completed',createdAt:'2026-09-10T00:00:00Z'}, {}, value=>String(value));
+const historicOnly = new Function('task', 'scanDisplay', 'esc', `const scanClientErrors={};${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay=scanDisplay||{};return scanProgressMarkup('gw')`)({id:'historic',status:'completed',createdAt:'2026-09-10T00:00:00Z'}, {}, value=>String(value));
 if (historicOnly) throw new Error('completed scan history must not occupy the detail header after reload');
 for (const [status, label, style] of [['queued', '准备中', 'is-queued'], ['running', '扫描中', 'is-running'], ['completed', '已完成', 'is-completed'], ['failed', '失败', 'is-failed']]) {
   const rendered = new Function('task', 'scanClientErrors', 'scanDisplay', 'esc', `${html.slice(start, end)};canteenScans={gw:[task]};scanDisplay=scanDisplay||{};if(!['queued','running'].includes(task.status))scanDisplay.gw=task;return scanProgressMarkup('gw')`)({ id: status, status, createdAt: '2026-09-10T00:00:00Z' }, { failed: 'gateway offline' }, {}, value => String(value));

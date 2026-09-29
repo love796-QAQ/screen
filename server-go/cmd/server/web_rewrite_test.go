@@ -100,7 +100,10 @@ func TestRewriteExternalHPUnifiedHTTPSUpgrade(t *testing.T) {
 		{"https virtual device scheme", "https", "e.hlp.isOverHttps=function(){return true};e.hlp.switchToHttps=function(){void 0}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(source)), "application/javascript", &remoteSession{Protocol: tc.protocol}, origin)
+			body, err := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(source)), "application/javascript", &remoteSession{Protocol: tc.protocol}, origin)
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer body.Close()
 			got, err := io.ReadAll(body)
 			if err != nil || !strings.Contains(string(got), tc.want) || strings.Contains(string(got), `replace(/^http`) {
@@ -115,7 +118,10 @@ func TestRewriteExternalHPUnifiedHTTPSUpgrade(t *testing.T) {
 		})
 	}
 	const unrelated = `other.isOverHttps=function(){return other.hasHttpsPrefix(String(window.location))};`
-	body := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(unrelated)), "application/javascript", &remoteSession{Protocol: "https"}, origin)
+	body, err := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(unrelated)), "application/javascript", &remoteSession{Protocol: "https"}, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer body.Close()
 	got, err := io.ReadAll(body)
 	if err != nil || string(got) != unrelated {
@@ -151,7 +157,10 @@ func TestRewriteProxyTextResponseRewritesModuleAndCSSRoots(t *testing.T) {
 		"const lazy = import(\"/src/lazy.ts\");\n" +
 		"const text = \"/this-is-display-text\";\n" +
 		"fetch(\"/api/runtime\");"
-	body := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(js)), "text/javascript; charset=utf-8", session, origin)
+	body, err := rewriteProxyTextResponse(io.NopCloser(strings.NewReader(js)), "text/javascript; charset=utf-8", session, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gotBytes, err := io.ReadAll(body)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +179,10 @@ func TestRewriteProxyTextResponseRewritesModuleAndCSSRoots(t *testing.T) {
 		}
 	}
 	redirects := "window.location.href = \"/login?redirect=home\"; location.replace('/logout');"
-	body = rewriteProxyTextResponse(io.NopCloser(strings.NewReader(redirects)), "application/javascript", session, origin)
+	body, err = rewriteProxyTextResponse(io.NopCloser(strings.NewReader(redirects)), "application/javascript", session, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gotBytes, err = io.ReadAll(body)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +197,10 @@ func TestRewriteProxyTextResponseRewritesModuleAndCSSRoots(t *testing.T) {
 		}
 	}
 	css := "@import \"/assets/base.css\"; .logo{background:url('/assets/logo.svg')} .font{src:url(/fonts/device.woff2)}"
-	body = rewriteProxyTextResponse(io.NopCloser(strings.NewReader(css)), "text/css", session, origin)
+	body, err = rewriteProxyTextResponse(io.NopCloser(strings.NewReader(css)), "text/css", session, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gotBytes, err = io.ReadAll(body)
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +210,22 @@ func TestRewriteProxyTextResponseRewritesModuleAndCSSRoots(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
 		}
+	}
+}
+
+type rewriteFailingReader struct{ closed bool }
+
+func (r *rewriteFailingReader) Read(p []byte) (int, error) {
+	copy(p, `import "/prefix";`)
+	return len(`import "/prefix";`), errors.New("upstream read failed")
+}
+func (r *rewriteFailingReader) Close() error { r.closed = true; return nil }
+
+func TestRewriteProxyTextResponsePropagatesUpstreamReadError(t *testing.T) {
+	source := &rewriteFailingReader{}
+	body, err := rewriteProxyTextResponse(source, "application/javascript", &remoteSession{}, "http://session.local")
+	if err == nil || body != nil || !source.closed {
+		t.Fatalf("read failure must fail closed and close upstream: body=%v err=%v closed=%v", body, err, source.closed)
 	}
 }
 
@@ -333,19 +364,25 @@ func TestServeProxyClient(t *testing.T) {
 }
 
 func TestProxyClientCSSURLMapperRuntime(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node is required for the client-script runtime check")
-	}
-	server := &app{}
-	session := &remoteSession{Host: "192.168.1.104", Port: 443, Protocol: "https"}
-	response := httptest.NewRecorder()
-	server.serveProxyClient(response, httptest.NewRequest(http.MethodGet, proxyClientPath, nil), session, "https://session.proxy.example/__remote_ops/web/test-session")
-	script := response.Body.String()
-	if !strings.HasSuffix(script, "})();\n") {
-		t.Fatal("unexpected proxy client wrapper")
-	}
-	script = strings.TrimSuffix(script, "})();\n") + ";globalThis.__test={rewriteCSSURLs,mapResourceTree};})();\n"
-	const harness = `
+	for _, origins := range []struct{ target, proxy string }{
+		{"https://192.168.1.104", "https://session.proxy.example"},
+		{"http://192.168.1.1", "http://91.213.189.202:18080"},
+		{"http://192.168.1.1:8080", "http://session.proxy.example"},
+	} {
+		t.Run(origins.target+"_via_"+origins.proxy, func(t *testing.T) {
+			if _, err := exec.LookPath("node"); err != nil {
+				t.Skip("node is required for the client-script runtime check")
+			}
+			server := &app{}
+			session := &remoteSession{Host: "192.168.1.104", Port: 443, Protocol: "https"}
+			response := httptest.NewRecorder()
+			server.serveProxyClient(response, httptest.NewRequest(http.MethodGet, proxyClientPath, nil), session, "https://session.proxy.example/__remote_ops/web/test-session")
+			script := response.Body.String()
+			if !strings.HasSuffix(script, "})();\n") {
+				t.Fatal("unexpected proxy client wrapper")
+			}
+			script = strings.TrimSuffix(script, "})();\n") + ";globalThis.__test={rewriteCSSURLs,mapResourceTree,mapURL};})();\n"
+			const harness = `
 const vm=require("vm"), fs=require("fs");
 class Sheet { constructor(href){this.href=href} insertRule(rule){this.rule=rule;return 0} }
 class Decl { setProperty(name,value){this.property=[name,value]} get cssText(){return this.text||""} set cssText(value){this.text=value} }
@@ -358,6 +395,23 @@ vm.runInNewContext(fs.readFileSync(0,"utf8"),context);
 const map=context.__test.rewriteCSSURLs;
 const cssBase="https://192.168.1.104/framework/Unified.css";
 const docBase="https://session.proxy.example/__remote_ops/web/test-session/";
+const urlMap=context.__test.mapURL;
+for (const [input,base,path] of [
+ ["../cgi-bin/ajax",docBase,"/cgi-bin/ajax"],
+ ["../../cgi-bin/ajax?x=1#reply",docBase,"/cgi-bin/ajax?x=1#reply"],
+ ["../cgi-bin/ajax",docBase+"html/login.html","/cgi-bin/ajax"],
+ ["./login",docBase+"html/index.html","/html/login"],
+ ["/cgi-bin/ajax",docBase,"/cgi-bin/ajax"],
+ ["./img/login/login_phone.png",docBase,"/img/login/login_phone.png"],
+ ["/__remote_ops/web/test-session/cgi-bin/ajax",docBase,"/cgi-bin/ajax"],
+ [docBase+"cgi-bin/ajax",docBase,"/cgi-bin/ajax"]
+]) {
+ const want=docBase.slice(0,-1)+path;
+ if(urlMap(input,base)!==want) throw new Error("incorrect session URL: "+input+" => "+urlMap(input,base));
+ if(urlMap(want,base)!==want) throw new Error("URL mapping is not idempotent");
+}
+let blocked=false; try {urlMap("https://outside.example/api",docBase)} catch (_) {blocked=true}
+if(!blocked) throw new Error("external target was allowed");
 const sheet=new context.CSSStyleSheet(cssBase); sheet.insertRule(".x{background:url(icons/lock.png)}");
 const decl=new context.CSSStyleDeclaration(); decl.setProperty("background-image","url(/images/cartridge.png)"); decl.cssText="mask-image:url(/images/mask.png)";
 const style={nodeType:1,tagName:"STYLE",baseURI:docBase,textContent:".x:before{content:url(/images/pseudo.png)}",querySelectorAll:()=>[]}; context.__test.mapResourceTree(style);
@@ -371,33 +425,38 @@ process.stdout.write(JSON.stringify({
  idempotent:map(map(".x{background:url(/images/once.png)}",docBase),docBase),
  insertRule:sheet.rule,setProperty:decl.property[1],cssText:decl.text,styleText:style.textContent
 }));`
-	cmd := exec.Command("node", "-e", harness)
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("client mapper runtime failed: %v", err)
-	}
-	var got map[string]string
-	if err := json.Unmarshal(out, &got); err != nil {
-		t.Fatalf("invalid client mapper output %q: %v", out, err)
-	}
-	checks := map[string]string{
-		"relative":    `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/framework/icons/lock.png)}`,
-		"root":        `.x{background:url('https://session.proxy.example/__remote_ops/web/test-session/images/cartridge.png')}`,
-		"external":    `.x{background:url(https://outside.example/x.png)}`,
-		"opaque":      `.x{background:url(data:image/svg+xml,a(b,c));mask:url(blob:https://outside.example/id);content:url(#fragment)}`,
-		"literal":     `/* url(/images/comment.png) */.x:before{content:'url(/images/literal.png)'} .myurl(/images/not-a-function)`,
-		"escaped":     `.x{background:url(/images/lock\2epng)}`,
-		"idempotent":  `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/images/once.png)}`,
-		"insertRule":  `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/framework/icons/lock.png)}`,
-		"setProperty": `url(https://session.proxy.example/__remote_ops/web/test-session/images/cartridge.png)`,
-		"cssText":     `mask-image:url(https://session.proxy.example/__remote_ops/web/test-session/images/mask.png)`,
-		"styleText":   `.x:before{content:url(https://session.proxy.example/__remote_ops/web/test-session/images/pseudo.png)}`,
-	}
-	for name, want := range checks {
-		if got[name] != want {
-			t.Errorf("%s mapper output = %q, want %q", name, got[name], want)
-		}
+			replace := strings.NewReplacer("https://192.168.1.104:443", origins.target, "https://192.168.1.104", origins.target, "https://session.proxy.example", origins.proxy)
+			script = replace.Replace(script)
+			cmd := exec.Command("node", "-e", replace.Replace(harness))
+			cmd.Stdin = strings.NewReader(script)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("client mapper runtime failed: %v", err)
+			}
+			var got map[string]string
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("invalid client mapper output %q: %v", out, err)
+			}
+			checks := map[string]string{
+				"relative":    `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/framework/icons/lock.png)}`,
+				"root":        `.x{background:url('https://session.proxy.example/__remote_ops/web/test-session/images/cartridge.png')}`,
+				"external":    `.x{background:url(https://outside.example/x.png)}`,
+				"opaque":      `.x{background:url(data:image/svg+xml,a(b,c));mask:url(blob:https://outside.example/id);content:url(#fragment)}`,
+				"literal":     `/* url(/images/comment.png) */.x:before{content:'url(/images/literal.png)'} .myurl(/images/not-a-function)`,
+				"escaped":     `.x{background:url(/images/lock\2epng)}`,
+				"idempotent":  `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/images/once.png)}`,
+				"insertRule":  `.x{background:url(https://session.proxy.example/__remote_ops/web/test-session/framework/icons/lock.png)}`,
+				"setProperty": `url(https://session.proxy.example/__remote_ops/web/test-session/images/cartridge.png)`,
+				"cssText":     `mask-image:url(https://session.proxy.example/__remote_ops/web/test-session/images/mask.png)`,
+				"styleText":   `.x:before{content:url(https://session.proxy.example/__remote_ops/web/test-session/images/pseudo.png)}`,
+			}
+			for name, want := range checks {
+				want = replace.Replace(want)
+				if got[name] != want {
+					t.Errorf("%s mapper output = %q, want %q", name, got[name], want)
+				}
+			}
+		})
 	}
 }
 

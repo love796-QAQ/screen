@@ -32,6 +32,8 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
+const agentVersion = "1.0.0"
+
 type Config struct {
 	Server struct {
 		URL string `json:"url"`
@@ -487,11 +489,16 @@ func reconnectDelay(failures int) time.Duration {
 }
 
 func main() {
+	versionFlag := flag.Bool("version", false, "print Agent version and exit")
 	cfgPath := flag.String("config", "/etc/canteen-agent/config.json", "config path")
 	stateDirFlag := flag.String("state-dir", "/var/lib/canteen-agent", "state directory")
 	serverURLFileFlag := flag.String("server-url-file", "/home/screen/.config/canteen-agent/server-url", "optional server URL file")
 	normalizeFlag := flag.String("normalize-server-url", "", "validate and print a server HTTP(S) URL, then exit")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println(agentVersion)
+		return
+	}
 	normalizeRequested := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "normalize-server-url" {
@@ -591,7 +598,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	collector := &metricsCollector{}
 	initialMetrics := collector.snapshot()
 	lanIP, reportedLANCIDR := lanNetwork()
-	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: "0.3.1", KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
+	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: agentVersion, KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
 	streams := map[string]*stream{}
 	var smu sync.Mutex
 	bound := false
@@ -833,12 +840,52 @@ func normalizedScanPorts(input []int) []int {
 	return ports
 }
 
+func startScanWorkers(hosts <-chan string, workers int, scan func(string)) func() {
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for host := range hosts {
+				scan(host)
+			}
+		}()
+	}
+	return wg.Wait
+}
+
 func scanNetwork(task string, networks []string, requestedPorts []int, send func(any) error) {
 	ports := normalizedScanPorts(requestedPorts)
 	results := []ScanResult{}
 	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 128)
+	const scanWorkers = 128
+	hosts := make(chan string, scanWorkers)
+	waitWorkers := startScanWorkers(hosts, scanWorkers, func(host string) {
+		if probeICMP(host, 200*time.Millisecond) {
+			mu.Lock()
+			results = append(results, ScanResult{IP: host, Reachable: true, Protocol: "icmp"})
+			mu.Unlock()
+		}
+		for _, p := range ports {
+			c, e := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(p)), 250*time.Millisecond)
+			if e != nil {
+				continue
+			}
+			result := ScanResult{IP: host, Port: p, Open: true}
+			if isWebProbePort(p) {
+				_ = c.Close()
+				result = probeWeb(host, p)
+				result.IP, result.Port, result.Open = host, p, true
+			} else if p == 22 {
+				result.SSHBanner = probeSSHBanner(c)
+			} else {
+				_ = c.Close()
+			}
+			mu.Lock()
+			results = append(results, result)
+			mu.Unlock()
+		}
+	})
 	for _, n := range networks {
 		_, ipnet, e := net.ParseCIDR(strings.TrimSpace(n))
 		if e != nil {
@@ -862,39 +909,11 @@ func scanNetwork(task string, networks []string, requestedPorts []int, send func
 				continue
 			}
 			host := ip.String()
-			wg.Add(1)
-			go func(host string) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				if probeICMP(host, 200*time.Millisecond) {
-					mu.Lock()
-					results = append(results, ScanResult{IP: host, Reachable: true, Protocol: "icmp"})
-					mu.Unlock()
-				}
-				for _, p := range ports {
-					c, e := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(p)), 250*time.Millisecond)
-					if e != nil {
-						continue
-					}
-					result := ScanResult{IP: host, Port: p, Open: true}
-					if isWebProbePort(p) {
-						_ = c.Close()
-						result = probeWeb(host, p)
-						result.IP, result.Port, result.Open = host, p, true
-					} else if p == 22 {
-						result.SSHBanner = probeSSHBanner(c)
-					} else {
-						_ = c.Close()
-					}
-					mu.Lock()
-					results = append(results, result)
-					mu.Unlock()
-				}
-			}(host)
+			hosts <- host
 		}
 	}
-	wg.Wait()
+	close(hosts)
+	waitWorkers()
 	arps := arpTable()
 	for i := range results {
 		results[i].MAC = arps[results[i].IP]

@@ -900,6 +900,11 @@ func (a *app) closeSession(w http.ResponseWriter, r *http.Request) {
 		a.sshTerminal(w, r, id)
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/detach") {
+		id := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/"), "/detach")
+		a.detachSession(w, r, id)
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/sftp/list") {
 		id := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/"), "/sftp/list")
 		a.sftpList(w, r, id)
@@ -3221,7 +3226,7 @@ func main() {
 		if !pgOK || !redisOK {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-		jsonOut(w, map[string]any{"ok": pgOK && redisOK, "postgres": pgOK, "redis": redisOK})
+		jsonOut(w, healthzPayload(pgOK, redisOK))
 	})
 	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -50,10 +51,14 @@ func sessionActionCompatible(purpose, action string) bool {
 }
 
 type sessionUse struct {
-	cancel context.CancelFunc
-	token  string
-	action string
+	cancel          context.CancelFunc
+	token           string
+	action          string
+	downloadLease   bool
+	downloadLeaseID string
 }
+
+type sessionUseContextKey struct{}
 
 type webLease struct {
 	connections int
@@ -159,7 +164,49 @@ func (a *app) beginSessionWithAction(w http.ResponseWriter, r *http.Request, id,
 		return nil, nil, nil, false
 	}
 	p := principal(r)
-	allowed, tenantErr := a.tenantSessionBusinessAllowed(r.Context(), p.UserID, id, action)
+	ctx, cancel := context.WithCancel(r.Context())
+	u := &sessionUse{cancel: cancel, token: p.token, action: action}
+	a.sessionMu.Lock()
+	a.mu.RLock()
+	_, valid := a.operatorTokens[p.token]
+	a.mu.RUnlock()
+	if !valid {
+		a.sessionMu.Unlock()
+		cancel()
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return nil, nil, nil, false
+	}
+	if a.sessionUses == nil {
+		a.sessionUses = make(map[string]map[*sessionUse]struct{})
+	}
+	if a.sessionUses[id] == nil {
+		a.sessionUses[id] = make(map[*sessionUse]struct{})
+	}
+	a.sessionUses[id][u] = struct{}{}
+	a.sessionMu.Unlock()
+	var once sync.Once
+	var cancelDeadline context.CancelFunc
+	done := func() {
+		once.Do(func() {
+			cancel()
+			if cancelDeadline != nil {
+				cancelDeadline()
+			}
+			a.sessionMu.Lock()
+			delete(a.sessionUses[id], u)
+			if len(a.sessionUses[id]) == 0 {
+				delete(a.sessionUses, id)
+			}
+			a.sessionMu.Unlock()
+		})
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			done()
+		}
+	}()
+	allowed, tenantErr := a.tenantSessionBusinessAllowed(ctx, p.UserID, id, action)
 	if tenantErr != nil {
 		http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
 		return nil, nil, nil, false
@@ -168,20 +215,11 @@ func (a *app) beginSessionWithAction(w http.ResponseWriter, r *http.Request, id,
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return nil, nil, nil, false
 	}
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	a.mu.RLock()
-	_, valid := a.operatorTokens[p.token]
-	a.mu.RUnlock()
-	if !valid {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, nil, nil, false
-	}
 	s := &remoteSession{}
-	err := a.db.QueryRowContext(r.Context(), `SELECT s.id::text,g.gateway_id,COALESCE(s.device_id::text,'') ,host(s.target_host),s.target_port,s.session_type,COALESCE(s.user_id::text,''),s.expires_at,s.protocol,s.tls_fingerprint,COALESCE(s.ssh_identity_id::text,''),COALESCE(s.access_action,'')
+	err := a.db.QueryRowContext(ctx, `SELECT s.id::text,g.gateway_id,COALESCE(s.device_id::text,'') ,host(s.target_host),s.target_port,s.session_type,COALESCE(s.user_id::text,''),s.expires_at,s.protocol,s.tls_fingerprint,COALESCE(s.ssh_identity_id::text,''),COALESCE(s.access_action,'')
 		FROM remote_sessions s JOIN gateways g ON g.id=s.gateway_id
 		WHERE s.id::text=$1 AND s.user_id::text=$3
-		AND ($2='' OR s.session_type=$2) AND s.status IN ('created','active')
+		AND ($2='' OR s.session_type=$2) AND s.status IN ('created','active') AND s.detached_at IS NULL
 		AND s.expires_at>now() AND g.status='online' AND g.canteen_id IS NOT NULL
 		AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND ((s.session_type='web' AND d.web_enabled) OR (s.session_type='ssh' AND d.ssh_enabled))))`, id, sessionType, p.UserID).
 		Scan(&s.ID, &s.GatewayID, &s.DeviceID, &s.Host, &s.Port, &s.Type, &s.UserID, &s.ExpiresAt, &s.Protocol, &s.TLSFingerprint, &s.SSHIdentityID, &s.AccessAction)
@@ -204,7 +242,12 @@ func (a *app) beginSessionWithAction(w http.ResponseWriter, r *http.Request, id,
 		http.Error(w, "session expired", http.StatusGone)
 		return nil, nil, nil, false
 	}
-	res, err := a.db.ExecContext(r.Context(), `UPDATE remote_sessions SET status='active',last_active_at=now() WHERE id=$1::uuid AND status IN ('created','active') AND expires_at>now()`, id)
+	ctx, cancelDeadline = context.WithDeadline(ctx, deadline)
+	if ctx.Err() != nil {
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return nil, nil, nil, false
+	}
+	res, err := a.db.ExecContext(ctx, `UPDATE remote_sessions SET status='active',last_active_at=now() WHERE id=$1::uuid AND status IN ('created','active') AND detached_at IS NULL AND expires_at>now()`, id)
 	if err != nil {
 		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
 		return nil, nil, nil, false
@@ -213,28 +256,24 @@ func (a *app) beginSessionWithAction(w http.ResponseWriter, r *http.Request, id,
 		http.Error(w, "session unavailable", http.StatusNotFound)
 		return nil, nil, nil, false
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	u := &sessionUse{cancel: cancel, token: p.token, action: action}
-	if a.sessionUses == nil {
-		a.sessionUses = make(map[string]map[*sessionUse]struct{})
+	a.sessionMu.Lock()
+	if ctx.Err() != nil {
+		a.sessionMu.Unlock()
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return nil, nil, nil, false
 	}
-	if a.sessionUses[id] == nil {
-		a.sessionUses[id] = make(map[*sessionUse]struct{})
+	a.mu.RLock()
+	_, valid = a.operatorTokens[p.token]
+	a.mu.RUnlock()
+	if !valid || ctx.Err() != nil {
+		a.sessionMu.Unlock()
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return nil, nil, nil, false
 	}
-	a.sessionUses[id][u] = struct{}{}
-	var once sync.Once
-	done := func() {
-		once.Do(func() {
-			cancel()
-			a.sessionMu.Lock()
-			delete(a.sessionUses[id], u)
-			if len(a.sessionUses[id]) == 0 {
-				delete(a.sessionUses, id)
-			}
-			a.sessionMu.Unlock()
-		})
-	}
+	a.sessionMu.Unlock()
+	ctx = context.WithValue(ctx, sessionUseContextKey{}, u)
 	context.AfterFunc(ctx, done)
+	registered = true
 	return ctx, s, done, true
 }
 
@@ -285,45 +324,204 @@ func (a *app) cancelSessionLocked(id string) {
 	}
 }
 
+// acquireSFTPDownloadLease lets only a transfer that has authenticated, opened,
+// and statted its remote file survive a page-detach. The lease is shared via
+// PostgreSQL so another server instance can distinguish it from browsing work.
+func (a *app) acquireSFTPDownloadLease(ctx context.Context, id string) (func(), error) {
+	u, ok := ctx.Value(sessionUseContextKey{}).(*sessionUse)
+	if !ok || ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var status string
+	var detached, unexpired bool
+	if err = tx.QueryRowContext(ctx, `SELECT status,detached_at IS NOT NULL,expires_at>now() FROM remote_sessions WHERE id=$1::uuid FOR UPDATE`, id).Scan(&status, &detached, &unexpired); err != nil {
+		return nil, err
+	}
+	if status != "active" || detached || !unexpired {
+		return nil, errors.New("session unavailable")
+	}
+	var leaseID string
+	err = tx.QueryRowContext(ctx, `INSERT INTO sftp_download_leases(session_id) VALUES($1::uuid) RETURNING lease_id::text`, id).Scan(&leaseID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	a.sessionMu.Lock()
+	if ctx.Err() != nil {
+		a.sessionMu.Unlock()
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _ = a.db.ExecContext(cleanupCtx, `DELETE FROM sftp_download_leases WHERE lease_id=$1::uuid`, leaseID)
+		return nil, context.Canceled
+	}
+	u.downloadLease = true
+	u.downloadLeaseID = leaseID
+	a.sessionMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, _ = a.db.ExecContext(cleanupCtx, `DELETE FROM sftp_download_leases WHERE lease_id=$1::uuid`, leaseID)
+			var closed string
+			err := a.db.QueryRowContext(cleanupCtx, `UPDATE remote_sessions s SET status='closed',last_active_at=now(),ended_at=now() WHERE s.id=$1::uuid AND s.status='active' AND s.detached_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sftp_download_leases l WHERE l.session_id=s.id AND l.expires_at>now()) RETURNING s.id::text`, id).Scan(&closed)
+			a.sessionMu.Lock()
+			u.downloadLease = false
+			u.downloadLeaseID = ""
+			if err == nil {
+				a.cancelSessionLocked(closed)
+			}
+			a.sessionMu.Unlock()
+		})
+	}, nil
+}
+
+func (a *app) detachSession(w http.ResponseWriter, r *http.Request, id string) {
+	if !a.auth(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p := principal(r)
+	allowed, err := a.tenantSessionOwnerAllowed(r.Context(), p.UserID, id)
+	if err != nil {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
+	var detached string
+	err = a.db.QueryRowContext(r.Context(), `UPDATE remote_sessions SET detached_at=COALESCE(detached_at,now()) WHERE id::text=$1 AND user_id::text=$2 AND session_type='ssh' AND access_action='sftp_list' AND status IN ('created','active') RETURNING id::text`, id, p.UserID).Scan(&detached)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	var closed string
+	closeErr := a.db.QueryRowContext(r.Context(), `UPDATE remote_sessions s SET status='closed',last_active_at=now(),ended_at=now() WHERE s.id::text=$1 AND s.status IN ('created','active') AND s.detached_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sftp_download_leases l WHERE l.session_id=s.id AND l.expires_at>now()) RETURNING s.id::text`, id).Scan(&closed)
+	a.sessionMu.Lock()
+	for use := range a.sessionUses[id] {
+		if closeErr == nil || !use.downloadLease {
+			use.cancel()
+		}
+	}
+	if closeErr == nil {
+		a.cancelSessionLocked(id)
+	}
+	a.sessionMu.Unlock()
+	jsonOut(w, map[string]any{"id": id, "detached": true})
+}
+
 // API mutations cancel immediately in this process. This check also catches
 // revocations committed by another Server connected to the same database.
 func (a *app) revalidateActiveSessions(ctx context.Context) {
 	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
 	if len(a.sessionUses) == 0 {
+		a.sessionMu.Unlock()
 		return
 	}
-	ids := make([]string, 0, len(a.sessionUses))
-	for id := range a.sessionUses {
-		ids = append(ids, id)
+	type useSnapshot struct {
+		use             *sessionUse
+		leaseID, action string
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT s.id::text,COALESCE(s.user_id::text,'') FROM remote_sessions s WHERE s.id=ANY($1::uuid[]) AND s.status IN ('created','active') AND s.expires_at>now() AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND ((s.session_type='web' AND d.web_enabled) OR (s.session_type='ssh' AND d.ssh_enabled))))`, ids)
-	users := map[string]string{}
+	snapshot := make(map[string][]useSnapshot, len(a.sessionUses))
+	ids := make([]string, 0, len(a.sessionUses))
+	leaseArgs := []string{}
+	for id, uses := range a.sessionUses {
+		ids = append(ids, id)
+		for use := range uses {
+			leaseID, action := use.downloadLeaseID, use.action
+			snapshot[id] = append(snapshot[id], useSnapshot{use: use, leaseID: leaseID, action: action})
+			if leaseID != "" {
+				leaseArgs = append(leaseArgs, leaseID)
+			}
+		}
+	}
+	a.sessionMu.Unlock()
+	rows, err := a.db.QueryContext(ctx, `SELECT s.id::text,COALESCE(s.user_id::text,''),COALESCE(s.access_action,''),s.detached_at IS NOT NULL,EXISTS(SELECT 1 FROM sftp_download_leases l WHERE l.session_id=s.id AND l.expires_at>now()) FROM remote_sessions s WHERE s.id=ANY($1::uuid[]) AND s.status IN ('created','active') AND s.expires_at>now() AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND ((s.session_type='web' AND d.web_enabled) OR (s.session_type='ssh' AND d.ssh_enabled))))`, ids)
+	type state struct {
+		user, purpose    string
+		detached, leased bool
+	}
+	states := map[string]state{}
 	if err == nil {
 		for rows.Next() {
-			var id, userID string
-			if rows.Scan(&id, &userID) == nil {
-				users[id] = userID
+			var id string
+			var value state
+			if rows.Scan(&id, &value.user, &value.purpose, &value.detached, &value.leased) == nil {
+				states[id] = value
 			}
 		}
 		err = rows.Err()
 		rows.Close()
 	}
-	for id, uses := range a.sessionUses {
-		if err != nil || users[id] == "" {
-			a.cancelSessionLocked(id)
+	validLeases := map[string]bool{}
+	if err == nil && len(leaseArgs) > 0 {
+		leaseRows, e := a.db.QueryContext(ctx, `SELECT lease_id::text FROM sftp_download_leases WHERE lease_id=ANY($1::uuid[]) AND expires_at>now()`, leaseArgs)
+		if e != nil {
+			err = e
+		} else {
+			for leaseRows.Next() {
+				var lid string
+				if leaseRows.Scan(&lid) == nil {
+					validLeases[lid] = true
+				}
+			}
+			if e = leaseRows.Err(); e != nil {
+				err = e
+			}
+			leaseRows.Close()
+		}
+	}
+	cancelUse := map[*sessionUse]bool{}
+	cancelIfLeaseUnchanged := map[*sessionUse]string{}
+	for id, uses := range snapshot {
+		value, exists := states[id]
+		if err != nil || !exists || value.user == "" {
+			for _, item := range uses {
+				cancelUse[item.use] = true
+			}
 			continue
 		}
-		for use := range uses {
-			var purpose string
-			_ = a.db.QueryRowContext(ctx, `SELECT COALESCE(access_action,'') FROM remote_sessions WHERE id::text=$1`, id).Scan(&purpose)
-			purposeOK, _ := a.tenantSessionBusinessAllowed(ctx, users[id], id, purpose)
-			actionOK, _ := a.tenantSessionBusinessAllowed(ctx, users[id], id, use.action)
+		purposeOK, _ := a.tenantSessionBusinessAllowed(ctx, value.user, id, value.purpose)
+		for _, item := range uses {
+			if value.detached && (!strings.HasPrefix(item.action, "sftp_download") || item.leaseID == "" || !validLeases[item.leaseID]) {
+				cancelUse[item.use] = true
+				cancelIfLeaseUnchanged[item.use] = item.leaseID
+				continue
+			}
+			actionOK, _ := a.tenantSessionBusinessAllowed(ctx, value.user, id, item.action)
 			if !purposeOK || !actionOK {
-				use.cancel()
+				cancelUse[item.use] = true
 			}
 		}
 	}
+	a.sessionMu.Lock()
+	for id, uses := range a.sessionUses {
+		for use := range uses {
+			if cancelUse[use] {
+				if snapshotLease, conditional := cancelIfLeaseUnchanged[use]; conditional && use.downloadLeaseID != snapshotLease {
+					continue
+				}
+				use.cancel()
+			}
+		}
+		if len(uses) == 0 {
+			delete(a.sessionUses, id)
+		}
+	}
+	a.sessionMu.Unlock()
 }
 
 // Both state change and its audit record commit in one statement.
@@ -362,6 +560,17 @@ func (a *app) expireSessions(ctx context.Context) {
 	}
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
+	_, _ = a.db.ExecContext(ctx, `DELETE FROM sftp_download_leases WHERE expires_at<=now()`)
+	detachedRows, detachedErr := a.db.QueryContext(ctx, `UPDATE remote_sessions s SET status='closed',last_active_at=now(),ended_at=now() WHERE s.detached_at IS NOT NULL AND s.status='active' AND NOT EXISTS(SELECT 1 FROM sftp_download_leases l WHERE l.session_id=s.id AND l.expires_at>now()) RETURNING s.id::text`)
+	if detachedErr == nil {
+		for detachedRows.Next() {
+			var id string
+			if detachedRows.Scan(&id) == nil {
+				a.cancelSessionLocked(id)
+			}
+		}
+		detachedRows.Close()
+	}
 	rows, err := a.db.QueryContext(ctx, `WITH ended AS (
 		UPDATE remote_sessions SET status='expired',last_active_at=now(),ended_at=now()
 		WHERE expires_at<=now() AND status IN ('created','active') RETURNING *

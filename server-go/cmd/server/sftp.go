@@ -14,15 +14,39 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
 )
 
 const (
-	maxSFTPZipFiles = 64
-	maxSFTPZipBytes = 256 << 20
+	maxSFTPZipFiles         = 64
+	maxSFTPZipBytes         = 256 << 20
+	maxSFTPDownloadDuration = time.Hour
+	sftpDownloadIdleTimeout = 2 * time.Minute
 )
+
+type sftpProgressWriter struct {
+	w     io.Writer
+	mu    sync.Mutex
+	timer *time.Timer
+}
+
+func (w *sftpProgressWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.timer.Reset(sftpDownloadIdleTimeout)
+	w.mu.Unlock()
+	return w.w.Write(p)
+}
+func beginSFTPTransfer(w http.ResponseWriter, parent context.Context) (context.Context, io.Writer, func()) {
+	ctx, cancel := context.WithTimeout(parent, maxSFTPDownloadDuration)
+	controller := http.NewResponseController(w)
+	timer := time.AfterFunc(sftpDownloadIdleTimeout, cancel)
+	stop := context.AfterFunc(ctx, func() { _ = controller.SetWriteDeadline(time.Now()) })
+	progress := &sftpProgressWriter{w: w, timer: timer}
+	return ctx, progress, func() { timer.Stop(); stop(); cancel() }
+}
 
 func validSFTPPath(p string) bool {
 	if p == "" || len(p) > 4096 || strings.ContainsRune(p, 0) {
@@ -351,13 +375,15 @@ func (a *app) sftpDownload(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	outcome := "failed"
 	defer func() { finish(outcome) }()
+	transferCtx, output, stopTransfer := beginSFTPTransfer(w, ctx)
+	defer stopTransfer()
 	targetPath := r.URL.Query().Get("path")
 	if !validSFTPPath(targetPath) {
 		outcome = "invalid_request"
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	s, done, err := a.sftpClient(ctx, remote)
+	s, done, err := a.sftpClient(transferCtx, remote)
 	if err != nil {
 		outcome = "connection_failed"
 		http.Error(w, friendlySSHError(err), http.StatusBadGateway)
@@ -370,11 +396,28 @@ func (a *app) sftpDownload(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(targetPath)}))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if n, err := io.Copy(w, f); err != nil {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 {
+		http.Error(w, "file unavailable", http.StatusNotFound)
+		return
+	}
+	if r.URL.Query().Get("preflight") == "1" {
+		outcome = "completed"
+		jsonOut(w, map[string]any{"ok": true, "bytes": info.Size()})
+		return
+	}
+	releaseLease, err := a.acquireSFTPDownloadLease(transferCtx, id)
+	if err != nil {
+		http.Error(w, "session unavailable", http.StatusNotFound)
+		return
+	}
+	defer releaseLease()
+	setSFTPDownloadHeaders(w, targetPath, info.Size())
+	if n, err := copySFTPDownload(output, f, info.Size()); err != nil {
 		if n == 0 {
 			w.Header().Del("Content-Disposition")
+			w.Header().Del("Content-Length")
+			w.Header().Del("Content-Type")
 			http.Error(w, "file download failed", http.StatusBadGateway)
 			return
 		}
@@ -382,6 +425,16 @@ func (a *app) sftpDownload(w http.ResponseWriter, r *http.Request, id string) {
 		panic(http.ErrAbortHandler)
 	}
 	outcome = "completed"
+}
+
+func setSFTPDownloadHeaders(w http.ResponseWriter, targetPath string, size int64) {
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(targetPath)}))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+}
+
+func copySFTPDownload(w io.Writer, src io.Reader, size int64) (int64, error) {
+	return io.CopyN(w, src, size)
 }
 
 // sftpDownloadZip streams a single archive after all selected targets have
@@ -410,7 +463,9 @@ func (a *app) sftpDownloadZip(w http.ResponseWriter, r *http.Request, id string)
 	}
 	outcome := "failed"
 	defer func() { finish(outcome) }()
-	s, done, err := a.sftpClient(ctx, remote)
+	transferCtx, output, stopTransfer := beginSFTPTransfer(w, ctx)
+	defer stopTransfer()
+	s, done, err := a.sftpClient(transferCtx, remote)
 	if err != nil {
 		outcome = "connection_failed"
 		http.Error(w, friendlySSHError(err), http.StatusBadGateway)
@@ -437,7 +492,13 @@ func (a *app) sftpDownloadZip(w http.ResponseWriter, r *http.Request, id string)
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "sftp-files.zip"}))
 	w.Header().Set("Content-Type", "application/zip")
-	zw := zip.NewWriter(w)
+	zw := zip.NewWriter(output)
+	var releaseLease func()
+	defer func() {
+		if releaseLease != nil {
+			releaseLease()
+		}
+	}()
 	for _, target := range paths {
 		info, _ := s.Lstat(target) // already preflighted; re-check below keeps races non-successful.
 		if info == nil || !info.Mode().IsRegular() {
@@ -452,6 +513,16 @@ func (a *app) sftpDownloadZip(w http.ResponseWriter, r *http.Request, id string)
 		if statErr != nil || !opened.Mode().IsRegular() || opened.Size() != info.Size() {
 			_ = f.Close()
 			panic(http.ErrAbortHandler)
+		}
+		if releaseLease == nil {
+			releaseLease, err = a.acquireSFTPDownloadLease(transferCtx, id)
+			if err != nil {
+				_ = f.Close()
+				w.Header().Del("Content-Disposition")
+				w.Header().Del("Content-Type")
+				http.Error(w, "session unavailable", http.StatusNotFound)
+				return
+			}
 		}
 		copyErr := writeSFTPZipFile(zw, path.Base(target), f, info.Size())
 		closeErr := f.Close()

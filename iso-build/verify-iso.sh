@@ -33,7 +33,8 @@ for path in \
   /live/vmlinuz \
   /live/initrd.img \
   /live/filesystem.squashfs \
-  /screen-kiosk-url.txt
+  /screen-kiosk-url.txt \
+  /screen-kiosk-version.txt
 do
   xorriso -indev "$ISO" -find "$path" -type f -exec lsdl 2>/dev/null | grep -q "'$path'" \
     || fail "ISO 内缺少或无法读取：$path"

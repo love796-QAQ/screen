@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,45 @@ func TestNormalizeServerURL(t *testing.T) {
 		if err != nil || got != tt.want {
 			t.Errorf("websocketEndpoint(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
 		}
+	}
+}
+
+func TestAgentReleaseVersion(t *testing.T) {
+	if agentVersion != "1.0.0" {
+		t.Fatalf("agentVersion = %q, want 1.0.0", agentVersion)
+	}
+}
+
+func TestScanWorkerPoolBoundsConcurrencyAndProcessesEveryHost(t *testing.T) {
+	const workers, count = 128, 1000
+	hosts := make(chan string, count)
+	for i := 0; i < count; i++ {
+		hosts <- strconv.Itoa(i)
+	}
+	close(hosts)
+	var mu sync.Mutex
+	active, maximum, processed := 0, 0, 0
+	wait := startScanWorkers(hosts, workers, func(string) {
+		mu.Lock()
+		active++
+		processed++
+		if active > maximum {
+			maximum = active
+		}
+		mu.Unlock()
+		time.Sleep(time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+	})
+	wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if processed != count {
+		t.Fatalf("processed %d of %d hosts", processed, count)
+	}
+	if maximum > workers {
+		t.Fatalf("peak worker concurrency %d exceeds %d", maximum, workers)
 	}
 }
 

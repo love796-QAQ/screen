@@ -58,6 +58,14 @@ fail() {
 }
 
 # ---- 标题 ----
+version_metadata=/etc/screen-kiosk-version
+screen_version=$(head -n 1 "$version_metadata" 2>/dev/null || true)
+agent_version=$(sed -n 's/^agent=//p' "$version_metadata" 2>/dev/null | head -n 1)
+if ! printf '%s\n' "$screen_version" | grep -Eq '^v?[0-9]+(\.[0-9]+){2}$' ||
+   ! printf '%s\n' "$agent_version" | grep -Eq '^[0-9]+(\.[0-9]+){2}$'; then
+  echo 'ERROR: screen kiosk version metadata is missing or invalid.' >&2
+  exit 1
+fi
 echo ''
 echo '========================================================'
 echo '                   SCREEN KIOSK INSTALLER'
@@ -125,7 +133,7 @@ fi
 # 4. 写入配置
 printf '  [ 55%% ] Write system configuration ... '
 if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
-        printf 'v5.1\ncommit=v5.1\ninstall-mode=offline-or-pxe\n' > /mnt/var/lib/screen-kiosk/version &&
+        printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > /mnt/var/lib/screen-kiosk/version &&
         chown screen:screen /mnt/var/lib/screen-kiosk/kiosk-url &&
         rm -f /mnt/etc/systemd/system/graphical.target.wants/screen-installer-live.service &&
         ln -sf /etc/systemd/system/screen-kiosk.service /mnt/etc/systemd/system/multi-user.target.wants/screen-kiosk.service &&

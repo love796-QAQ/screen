@@ -5,6 +5,7 @@ set -Eeuo pipefail
 SCREEN_URL='https://example.com/public-screen'
 ADMIN_USER='screenadmin'
 SCREEN_USER='screen'
+SCREEN_VERSION_FILE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/screen-version.txt"
 
 if [[ ${EUID} -ne 0 ]]; then
   echo '请使用 sudo bash install-screen.sh 运行。' >&2
@@ -19,6 +20,15 @@ if [[ ${ID:-} != debian || ${VERSION_CODENAME:-} != trixie ]]; then
   echo "当前系统为 ${PRETTY_NAME:-未知}；请在 Debian 13 (trixie) 上运行。" >&2
   exit 1
 fi
+if [[ ! -r $SCREEN_VERSION_FILE ]]; then
+  echo '找不到 screen-version.txt。' >&2
+  exit 1
+fi
+SCREEN_VERSION=$(head -n 1 "$SCREEN_VERSION_FILE")
+if [[ ! $SCREEN_VERSION =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo 'screen-version.txt 格式无效。' >&2
+  exit 1
+fi
 if ! id "$ADMIN_USER" &>/dev/null; then
   echo "管理员用户 $ADMIN_USER 不存在。请修改脚本中的 ADMIN_USER 后重试。" >&2
   exit 1
@@ -28,6 +38,11 @@ test -s "$agent_dir/dist/canteen-agent-linux-amd64" || {
   echo '请先构建 agent/dist/canteen-agent-linux-amd64。' >&2
   exit 1
 }
+AGENT_VERSION=$("$agent_dir/dist/canteen-agent-linux-amd64" --version)
+if [[ ! $AGENT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo 'Agent 二进制返回的版本号无效。' >&2
+  exit 1
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -52,7 +67,7 @@ install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings-gtk.py" /usr/l
 install -m 0755 "$(dirname "$0")/iso-build/assets/open-network-settings" /usr/local/bin/open-network-settings
 install -m 0755 "$(dirname "$0")/iso-build/assets/configure-display-url" /usr/local/bin/configure-display-url
 install -m 0644 "$(dirname "$0")/iso-build/assets/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
-printf 'v5.1\ncommit=v5.1\ninstall-mode=online\n' > /var/lib/screen-kiosk/version
+printf '%s\nagent=%s\ninstall-mode=online\n' "$SCREEN_VERSION" "$AGENT_VERSION" > /var/lib/screen-kiosk/version
 
 cat > /etc/screen-kiosk.conf <<EOF
 # 修改后执行：sudo systemctl restart screen-kiosk

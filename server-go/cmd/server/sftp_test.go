@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -77,6 +78,36 @@ func TestWriteSFTPZipFileContentAndLimit(t *testing.T) {
 			t.Errorf("unsafe zip entry accepted: %+v", tc)
 		}
 		_ = zw.Close()
+	}
+}
+
+func TestSFTPDownloadHeadersAndExactLengthCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		size int64
+		want string
+	}{{"complete", "report data", 11, "report data"}, {"empty", "", 0, ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			setSFTPDownloadHeaders(w, "/remote/report.txt", tc.size)
+			if got := w.Header().Get("Content-Length"); got != strconv.FormatInt(tc.size, 10) {
+				t.Fatalf("Content-Length = %q, want %d", got, tc.size)
+			}
+			if got := w.Header().Get("Content-Type"); got != "application/octet-stream" {
+				t.Fatalf("Content-Type = %q", got)
+			}
+			n, err := copySFTPDownload(w, strings.NewReader(tc.body), tc.size)
+			if err != nil || n != tc.size || w.Body.String() != tc.want {
+				t.Fatalf("copy = (%d, %v), body %q", n, err, w.Body.String())
+			}
+		})
+	}
+
+	w := httptest.NewRecorder()
+	n, err := copySFTPDownload(w, strings.NewReader("short"), 10)
+	if !errors.Is(err, io.EOF) || n != 5 || w.Body.String() != "short" {
+		t.Fatalf("truncated copy = (%d, %v), body %q", n, err, w.Body.String())
 	}
 }
 
