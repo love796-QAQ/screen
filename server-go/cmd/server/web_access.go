@@ -134,6 +134,13 @@ func (a *app) routeWebProxy(next http.Handler) http.Handler {
 			copyURL := *r.URL
 			copy.URL = &copyURL
 			copy.URL.Path, copy.URL.RawPath = rest, ""
+			// Retain escaped device path segments (%2F is not a directory
+			// separator) after removing only the ASCII session prefix.
+			if escaped := strings.TrimPrefix(r.URL.EscapedPath(), lanWebBase(id)); escaped != "" && escaped != rest {
+				if decoded, decodeErr := url.PathUnescape(escaped); decodeErr == nil && decoded == rest {
+					copy.URL.RawPath = escaped
+				}
+			}
 			a.isolatedWebProxy(w, copy, id, origin)
 			return
 		}
@@ -444,6 +451,10 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 			return
 		}
 	}
+	if r.URL.Path == "/__remote_ops/device-login" {
+		a.deviceDigestLogin(w, r.WithContext(ctx), s, origin)
+		return
+	}
 	if r.URL.Path == "/__remote_ops/client.js" {
 		a.serveProxyClient(w, r, s, origin)
 		return
@@ -458,6 +469,10 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 	}
 	if r.URL.Path == "/__remote_ops/upgrade-https" {
 		tlsPort, portErr := a.discoveredHTTPSPort(ctx, s)
+		if requested := r.URL.Query().Get("port"); requested != "" && requested != strconv.Itoa(tlsPort) {
+			http.Error(w, "HTTPS redirect port does not match the approved device endpoint", http.StatusConflict)
+			return
+		}
 		secure, allowed := webHTTPSUpgradeTarget(s, tlsPort)
 		if portErr != nil || !allowed {
 			http.Error(w, "HTTPS upgrade unavailable for this session", http.StatusConflict)

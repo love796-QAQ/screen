@@ -26,12 +26,10 @@ const proxyClientPath = "/__remote_ops/client.js"
 // These expressions intentionally cover module syntax only, rather than
 // rewriting arbitrary JavaScript strings that may be application data.
 var (
-	staticModuleSpecifier  = regexp.MustCompile(`(?s)(\b(?:import|export)\s+(?:(?:[\pL\pN_$*{},\s]+)\s+from\s+)?)(["'])(/[^"'\r\n]*)(["'])`)
-	dynamicModuleSpecifier = regexp.MustCompile(`(?s)(\bimport\s*\(\s*)(["'])(/[^"'\r\n]*)(["'])`)
-	locationAssignment     = regexp.MustCompile(`(?s)(\b(?:(?:window|document)\.)?location(?:\.(?:href|pathname))?\s*=\s*)(["'])(/[^"'\r\n]*)(["'])`)
-	locationMethod         = regexp.MustCompile(`(?s)(\b(?:(?:window|document)\.)?location\.(?:assign|replace)\(\s*)(["'])(/[^"'\r\n]*)(["'])`)
-	cssURLSpecifier        = regexp.MustCompile(`(?is)(\burl\(\s*)(["']?)(/[^\s)"']+)(["']?)`)
-	cssImportSpecifier     = regexp.MustCompile(`(?is)(@import\s+)(["'])(/[^"'\r\n]*)(["'])`)
+	staticModuleSpecifier  = regexp.MustCompile(`(?s)(\b(?:import|export)\s+(?:(?:[\pL\pN_$*{},\s]+)\s+from\s+)?)(["'])((?:\.{1,2}/|/)[^"'\r\n]*)(["'])`)
+	dynamicModuleSpecifier = regexp.MustCompile(`(?s)(\bimport\s*\(\s*)(["'])((?:\.{1,2}/|/)[^"'\r\n]*)(["'])`)
+	cssURLSpecifier        = regexp.MustCompile(`(?is)(\burl\(\s*)(["']?)([^\s)"']+)(["']?)`)
+	cssImportSpecifier     = regexp.MustCompile(`(?is)(@import\s+)(["'])([^"'\r\n]*)(["'])`)
 )
 
 var errDeviceURL = errors.New("URL does not belong to the session target")
@@ -106,6 +104,18 @@ func rewriteDeviceURL(raw string, s *remoteSession, origin string) (string, erro
 		if strings.HasPrefix(strings.Trim(raw, " "), "//") {
 			return "", errDeviceURL
 		}
+		// Resolve document-relative references against the device request path,
+		// then send the resulting absolute device URL through the same strict
+		// target and session-prefix checks as other URLs. This keeps ../, ?query,
+		// and fragment-only references inside the authenticated proxy namespace.
+		if s != nil && s.WebPath != "" && !strings.HasPrefix(u.Path, "/") {
+			base, baseErr := url.Parse(deviceWebOrigin(s) + s.WebPath)
+			if baseErr != nil {
+				return "", errDeviceURL
+			}
+			resolved := base.ResolveReference(u)
+			return rewriteDeviceURL(resolved.String(), s, origin)
+		}
 		// Root-relative device assets (for example /hp/device/app.js) would
 		// otherwise resolve at the platform root instead of this session path.
 		if strings.HasPrefix(u.Path, "/") {
@@ -113,8 +123,20 @@ func rewriteDeviceURL(raw string, s *remoteSession, origin string) (string, erro
 			if proxyErr != nil {
 				return "", proxyErr
 			}
+			escapedPrefix := strings.TrimSuffix(proxy.EscapedPath(), "/")
+			basePath := strings.TrimSuffix(proxy.Path, "/")
+			if basePath != "" && (u.Path == basePath || strings.HasPrefix(u.Path, basePath+"/")) {
+				proxy.Path, proxy.RawPath = u.Path, u.RawPath
+				proxy.RawQuery, proxy.ForceQuery = u.RawQuery, u.ForceQuery
+				proxy.Fragment, proxy.RawFragment = u.Fragment, u.RawFragment
+				return proxy.String(), nil
+			}
 			proxy.Path = strings.TrimSuffix(proxy.Path, "/") + u.Path
+			proxy.RawPath = escapedPrefix + u.EscapedPath()
 			proxy.RawQuery = u.RawQuery
+			proxy.ForceQuery = u.ForceQuery
+			proxy.Fragment = u.Fragment
+			proxy.RawFragment = u.RawFragment
 			return proxy.String(), nil
 		}
 		return raw, nil
@@ -122,6 +144,18 @@ func rewriteDeviceURL(raw string, s *remoteSession, origin string) (string, erro
 	protocol := sessionWebProtocol(s)
 	if protocol != "http" && protocol != "https" {
 		return "", errDeviceURL
+	}
+	proxy, proxyErr := validProxyOrigin(origin)
+	if proxyErr != nil {
+		return "", proxyErr
+	}
+	proxyPath := strings.TrimSuffix(proxy.Path, "/")
+	if proxyPath != "" && u.Scheme == proxy.Scheme && sameDeviceHost(u.Hostname(), proxy.Hostname()) && (u.Path == proxyPath || strings.HasPrefix(u.Path, proxyPath+"/")) {
+		urlTargetPort, urlPortErr := urlPort(u)
+		proxyTargetPort, proxyPortErr := urlPort(proxy)
+		if urlPortErr == nil && proxyPortErr == nil && urlTargetPort == proxyTargetPort {
+			return u.String(), nil
+		}
 	}
 	if u.Scheme == "" {
 		u.Scheme = protocol
@@ -134,10 +168,6 @@ func rewriteDeviceURL(raw string, s *remoteSession, origin string) (string, erro
 	port, err := urlPort(u)
 	if err != nil || u.Scheme != expected || !sameDeviceHost(u.Hostname(), s.Host) || port != s.Port || u.Host == "" {
 		return "", errDeviceURL
-	}
-	proxy, err := validProxyOrigin(origin)
-	if err != nil {
-		return "", err
 	}
 	if websocket {
 		proxy.Scheme = "ws" + strings.TrimPrefix(proxy.Scheme, "http")
@@ -246,26 +276,28 @@ func rewriteProxyTextResponse(body io.ReadCloser, contentType string, s *remoteS
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	var patterns []*regexp.Regexp
 	switch mediaType {
-	case "application/javascript", "application/ecmascript", "text/javascript", "text/ecmascript":
-		patterns = []*regexp.Regexp{staticModuleSpecifier, dynamicModuleSpecifier, locationAssignment, locationMethod}
+	case "application/javascript", "application/ecmascript", "text/javascript", "text/ecmascript", "application/x-javascript", "text/jscript", "text/x-javascript":
+		patterns = []*regexp.Regexp{staticModuleSpecifier, dynamicModuleSpecifier}
 	case "text/css":
 		patterns = []*regexp.Regexp{cssURLSpecifier, cssImportSpecifier}
 	default:
 		return body, nil
 	}
-	const maxRewriteBytes = 4 << 20
+	const maxRewriteBytes = 32 << 20
 	prefix, err := io.ReadAll(io.LimitReader(body, maxRewriteBytes+1))
 	if err != nil {
 		_ = body.Close()
 		return nil, err
 	}
 	if len(prefix) > maxRewriteBytes {
-		return &joinedReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix), body), closer: body}, nil
+		_ = body.Close()
+		return nil, errors.New("device web resource exceeds rewrite limit")
 	}
 	_ = body.Close()
 	rewritten := rewriteTextRootURLs(prefix, s, origin, patterns...)
-	if mediaType == "application/javascript" || mediaType == "application/ecmascript" || mediaType == "text/javascript" || mediaType == "text/ecmascript" {
+	if mediaType != "text/css" {
 		rewritten = rewriteHPHTTPSUpgrade(rewritten, origin, sessionWebProtocol(s) == "https")
+		rewritten = rewriteNavigationJS(rewritten)
 	}
 	return io.NopCloser(bytes.NewReader(rewritten)), nil
 }
@@ -311,20 +343,85 @@ func rewriteHTMLURL(raw string, s *remoteSession, origin string) string {
 	return mapped
 }
 
-func rewriteHTMLToken(token html.Token, s *remoteSession, origin string) (html.Token, bool, bool) {
+func rewriteHTMLNavigationURL(raw string, s *remoteSession, origin string) string {
+	if mapped, err := rewriteDeviceURL(raw, s, origin); err == nil {
+		return mapped
+	}
+	if mapped, err := mapHTTPSNavigation(raw, s, origin); err == nil {
+		return mapped
+	}
+	return rewriteHTMLURL(raw, s, origin)
+}
+
+func isHTMLNavigationAttribute(token html.Token, key string) bool {
+	switch {
+	case key == "href" && (token.Data == "a" || token.Data == "area"):
+		return true
+	case key == "action" && token.Data == "form":
+		return true
+	case key == "formaction" && (token.Data == "button" || token.Data == "input"):
+		return true
+	case key == "src" && (token.Data == "iframe" || token.Data == "frame"):
+		return true
+	default:
+		return false
+	}
+}
+
+const maxSrcdocRewriteDepth = 4
+
+func rewriteHTMLToken(token html.Token, s *remoteSession, origin, clientURL string, depth int) (html.Token, bool, bool) {
+	isRefresh := token.Data == "meta" && strings.EqualFold(tokenAttrValue(token.Attr, "http-equiv"), "refresh")
 	if token.Data == "meta" {
 		for _, attr := range token.Attr {
 			if attr.Key == "http-equiv" {
 				switch strings.ToLower(strings.TrimSpace(attr.Val)) {
-				case "refresh", "content-security-policy", "content-security-policy-report-only":
+				case "content-security-policy", "content-security-policy-report-only":
 					return token, false, true
 				}
 			}
 		}
 	}
 	changed := false
-	attrs := token.Attr[:0]
+	attrs := make([]html.Attribute, 0, len(token.Attr))
+	localBodyRewriteEligible := false
 	for _, attr := range token.Attr {
+		if strings.HasPrefix(attr.Key, "on") && len(attr.Key) > 2 {
+			if mapped := rewriteNavigationHandler(attr.Val); mapped != attr.Val {
+				attr.Val, changed = mapped, true
+			}
+		}
+		if (token.Data == "a" || token.Data == "area") && attr.Key == "href" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(attr.Val)), "javascript:") {
+			value := strings.TrimSpace(attr.Val)
+			attr.Val = "javascript:" + rewriteNavigationHandler(value[len("javascript:"):])
+			attrs = append(attrs, attr)
+			changed = true
+			continue
+		}
+		if attr.Key == "srcdoc" && (token.Data == "iframe" || token.Data == "frame") {
+			if depth < maxSrcdocRewriteDepth {
+				attr.Val = rewriteHTMLDocumentString(attr.Val, s, origin, clientURL, depth+1)
+			} else {
+				// Stop nested srcdoc expansion at a fixed bound and leave an empty
+				// document rather than exposing an unrewritten device-root URL.
+				attr.Val = ""
+			}
+			changed = true
+		}
+		if isRefresh && attr.Key == "content" {
+			mapped, ok := rewriteRefresh(attr.Val, func(raw string) (string, error) {
+				if result, err := rewriteDeviceURL(raw, s, origin); err == nil {
+					return result, nil
+				}
+				return mapHTTPSNavigation(raw, s, origin)
+			})
+			if !ok {
+				return token, false, true
+			}
+			if mapped != attr.Val {
+				attr.Val, changed = mapped, true
+			}
+		}
 		switch attr.Key {
 		case "srcset", "imagesrcset", "ping":
 			// These attributes contain URL lists with a separate grammar. Keep
@@ -333,27 +430,127 @@ func rewriteHTMLToken(token html.Token, s *remoteSession, origin string) (html.T
 			continue
 		}
 		if htmlURLAttribute(attr.Key) {
-			mapped := rewriteHTMLURL(attr.Val, s, origin)
+			original := attr.Val
+			mapped := rewriteHTMLURL(original, s, origin)
+			if isHTMLNavigationAttribute(token, attr.Key) {
+				mapped = rewriteHTMLNavigationURL(original, s, origin)
+			}
 			if mapped != attr.Val {
 				attr.Val, changed = mapped, true
+			}
+			if mapped != "about:blank" && isBodyRewriteEligibleURL(original, attr.Key, token, s, origin) {
+				localBodyRewriteEligible = true
 			}
 		}
 		attrs = append(attrs, attr)
 	}
 	token.Attr = attrs
+	if localBodyRewriteEligible && hasIntegrityAttribute(token.Attr) {
+		filtered := make([]html.Attribute, 0, len(token.Attr))
+		for _, attr := range token.Attr {
+			if attr.Key != "integrity" {
+				filtered = append(filtered, attr)
+			}
+		}
+		token.Attr, changed = filtered, true
+	}
 	return token, changed, false
 }
 
+func tokenAttrValue(attrs []html.Attribute, name string) string {
+	for _, attr := range attrs {
+		if attr.Key == name {
+			return attr.Val
+		}
+	}
+	return ""
+}
+
+func hasIntegrityAttribute(attrs []html.Attribute) bool {
+	for _, attr := range attrs {
+		if attr.Key == "integrity" {
+			return true
+		}
+	}
+	return false
+}
+
+func isBodyRewriteEligibleURL(raw, key string, token html.Token, s *remoteSession, origin string) bool {
+	if _, err := rewriteDeviceURL(raw, s, origin); err != nil {
+		return false
+	}
+	switch token.Data {
+	case "script":
+		if key != "src" {
+			return false
+		}
+		typeValue := strings.ToLower(strings.TrimSpace(tokenAttrValue(token.Attr, "type")))
+		return typeValue == "" || typeValue == "module" || typeValue == "text/javascript" || typeValue == "application/javascript" || typeValue == "text/ecmascript" || typeValue == "application/ecmascript"
+	case "link":
+		if key != "href" {
+			return false
+		}
+		rel := strings.Fields(strings.ToLower(tokenAttrValue(token.Attr, "rel")))
+		for _, value := range rel {
+			if value == "stylesheet" || value == "modulepreload" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rewriteHTMLDocumentString(input string, s *remoteSession, origin, clientURL string, depth int) string {
+	var output bytes.Buffer
+	if err := streamDeviceHTMLAt(&output, strings.NewReader(input), s, origin, clientURL, depth, true); err != nil {
+		return ""
+	}
+	return output.String()
+}
+
 func streamDeviceHTML(dst io.Writer, src io.Reader, s *remoteSession, origin, clientURL string) error {
+	return streamDeviceHTMLAt(dst, src, s, origin, clientURL, 0, true)
+}
+
+func resolveDeviceWebPath(raw string, s *remoteSession) (string, bool) {
+	if s == nil || s.WebPath == "" {
+		return "", false
+	}
+	base, err := url.Parse(deviceWebOrigin(s) + s.WebPath)
+	if err != nil {
+		return "", false
+	}
+	ref, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || ref.User != nil || ref.Opaque != "" {
+		return "", false
+	}
+	resolved := base.ResolveReference(ref)
+	port, err := urlPort(resolved)
+	basePort, basePortErr := urlPort(base)
+	if err != nil || basePortErr != nil || resolved.Scheme != base.Scheme ||
+		!sameDeviceHost(resolved.Hostname(), s.Host) || port != basePort {
+		return "", false
+	}
+	return resolved.RequestURI(), true
+}
+
+func streamDeviceHTMLAt(dst io.Writer, src io.Reader, s *remoteSession, origin, clientURL string, depth int, injectClient bool) error {
+	// Base URLs affect only this response document and any srcdoc rewritten
+	// from it. Never mutate the shared remote session used by other requests.
+	localSession := *s
+	activeSession := &localSession
+	baseSeen := false
 	z := html.NewTokenizer(src)
-	z.SetMaxBuf(4 << 20)
+	z.SetMaxBuf(32 << 20)
 	injected := false
+	inScript := false
+	rewriteScriptText := false
 	inject := func() error {
-		if injected {
+		if injected || !injectClient {
 			return nil
 		}
 		injected = true
-		_, err := io.WriteString(dst, `<script src="`+clientURL+`"></script>`)
+		_, err := io.WriteString(dst, `<script data-remote-ops-client src="`+clientURL+`"></script>`)
 		return err
 	}
 	for {
@@ -362,13 +559,45 @@ func streamDeviceHTML(dst io.Writer, src io.Reader, s *remoteSession, origin, cl
 			if err := z.Err(); err != io.EOF {
 				return err
 			}
-			return inject()
+			if injectClient {
+				return inject()
+			}
+			return nil
 		}
 		raw := z.Raw()
+		outputRaw := raw
+		if typ == html.TextToken && inScript && rewriteScriptText {
+			outputRaw = rewriteNavigationJS(raw)
+		}
 		var token html.Token
 		changed, drop := false, false
 		if typ == html.StartTagToken || typ == html.SelfClosingTagToken {
-			token, changed, drop = rewriteHTMLToken(z.Token(), s, origin)
+			token = z.Token()
+			baseHref, baseHrefFound := "", false
+			baseHasHref := token.Data == "base" && !baseSeen
+			if baseHasHref {
+				for _, attr := range token.Attr {
+					if attr.Key == "href" {
+						baseHref = attr.Val
+						baseHrefFound = true
+						baseSeen = true
+						break
+					}
+				}
+			}
+			token, changed, drop = rewriteHTMLToken(token, activeSession, origin, clientURL, depth)
+			if baseHrefFound {
+				if nextPath, ok := resolveDeviceWebPath(baseHref, activeSession); ok {
+					localSession.WebPath = nextPath
+				}
+			}
+			if token.Data == "script" {
+				kind := strings.ToLower(strings.TrimSpace(tokenAttrValue(token.Attr, "type")))
+				rewriteScriptText = kind == "" || kind == "module" || kind == "text/javascript" || kind == "application/javascript" || kind == "application/ecmascript" || kind == "text/ecmascript"
+				inScript = typ == html.StartTagToken
+			}
+		} else if typ == html.EndTagToken {
+			token = z.Token()
 		}
 		if drop {
 			continue
@@ -387,6 +616,8 @@ func streamDeviceHTML(dst io.Writer, src io.Reader, s *remoteSession, origin, cl
 		var err error
 		if changed {
 			_, err = io.WriteString(dst, token.String())
+		} else if !bytes.Equal(outputRaw, raw) {
+			_, err = dst.Write(outputRaw)
 		} else {
 			_, err = dst.Write(raw)
 		}
@@ -397,6 +628,9 @@ func streamDeviceHTML(dst io.Writer, src io.Reader, s *remoteSession, origin, cl
 			if err := inject(); err != nil {
 				return err
 			}
+		}
+		if typ == html.EndTagToken && token.Data == "script" {
+			inScript, rewriteScriptText = false, false
 		}
 	}
 }
@@ -414,9 +648,10 @@ func (a *app) serveProxyClient(w http.ResponseWriter, r *http.Request, s *remote
 		return
 	}
 	config, err := json.Marshal(struct {
-		Target string `json:"target"`
-		Proxy  string `json:"proxy"`
-	}{protocol + "://" + net.JoinHostPort(s.Host, strconv.Itoa(s.Port)), proxy.String()})
+		Target       string `json:"target"`
+		Proxy        string `json:"proxy"`
+		CookiePrefix string `json:"cookiePrefix"`
+	}{protocol + "://" + net.JoinHostPort(s.Host, strconv.Itoa(s.Port)), proxy.String(), deviceCookiePrefix(s, origin)})
 	if err != nil {
 		http.Error(w, "invalid proxy target", http.StatusInternalServerError)
 		return
@@ -428,17 +663,21 @@ func (a *app) serveProxyClient(w http.ResponseWriter, r *http.Request, s *remote
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = fmt.Fprintf(w, proxyClientScript, config)
+	_, _ = fmt.Fprintf(w, strings.Replace(proxyClientScript, "/* proxy-cookie-hooks */", proxyCookieClientScript, 1), config)
 }
 
 const proxyClientScript = `(() => {
 "use strict";
 const config = %s;
+const installKey = "__remote_ops_proxy_client_installed__";
+if (window[installKey]) return;
+window[installKey] = true;
 const target = new URL(config.target);
 const proxy = new URL(config.proxy);
 const targetSocket = new URL(target);
 const proxySocket = new URL(proxy);
 const proxyPath = proxy.pathname.replace(/\/$/, "");
+/* proxy-cookie-hooks */
 targetSocket.protocol = target.protocol === "https:" ? "wss:" : "ws:";
 proxySocket.protocol = proxy.protocol === "https:" ? "wss:" : "ws:";
 function mapURL(value, base) {
@@ -469,6 +708,27 @@ function mapURL(value, base) {
   if (proxyPath !== "") parsed.pathname = proxyPath + (parsed.pathname.startsWith("/") ? parsed.pathname : "/" + parsed.pathname);
   return parsed.href;
 }
+function mapNavigation(value, base) {
+  try { return mapURL(value, base); } catch (mappingError) {
+    try {
+      const candidate = new URL(String(value), base || document.baseURI);
+      if (target.protocol !== "http:" || candidate.protocol !== "https:" ||
+          candidate.username || candidate.password || candidate.hostname.toLowerCase() !== target.hostname.toLowerCase()) throw mappingError;
+      const upgrade = new URL(proxyPath + "/__remote_ops/upgrade-https", proxy.origin);
+      upgrade.searchParams.set("port", candidate.port || "443");
+      upgrade.searchParams.set("next", proxyPath + (candidate.pathname.startsWith("/") ? candidate.pathname : "/" + candidate.pathname) + candidate.search + candidate.hash);
+      return upgrade.href;
+    } catch (_) {
+      throw mappingError;
+    }
+  }
+}
+window.__remoteOpsMapNavigation = function(value, kind) {
+  try {
+    const mapped = mapNavigation(value);
+    return kind === "pathname" ? new URL(mapped, document.baseURI).pathname : mapped;
+  } catch (_) { return value; }
+};
 if (typeof window.fetch === "function") {
   const nativeFetch = window.fetch;
   window.fetch = function(input, init) {
@@ -510,7 +770,7 @@ for (const name of ["WebSocket", "EventSource"]) {
 // device.  Keep third-party URLs untouched: mapURL rejects them and the
 // native browser behavior is preserved.
 function tryMapNavigation(value) {
-  try { return mapURL(value); } catch (_) { return null; }
+  try { return mapNavigation(value); } catch (_) { return null; }
 }
 // HP Unified.js sets image URLs after the initial HTML has been rewritten
 // (for example img.src = "/images/brand_logo"). Those browser resource loads
@@ -653,6 +913,308 @@ if (typeof HTMLImageElement !== "undefined") {
     };
   }
 }
+// Management pages often assign iframe/frame src values after the HTML
+// response has been rewritten. Those navigations bypass fetch/XHR hooks, so
+// map them synchronously before the browser starts the frame request. Keep
+// unsupported or external URLs unchanged to preserve native browser behavior.
+function mapFrameURL(value) {
+  try { return mapNavigation(value); } catch (_) { return value; }
+}
+function mapAnchorURL(value) {
+  try { return mapNavigation(value); } catch (_) { return value; }
+}
+function hookNavigationURL(proto) {
+  if (!proto) return;
+  const href = Object.getOwnPropertyDescriptor(proto, "href");
+  if (href && href.configurable && typeof href.set === "function" && typeof href.get === "function") {
+    try {
+      Object.defineProperty(proto, "href", {
+        configurable: href.configurable,
+        enumerable: href.enumerable,
+        get: href.get,
+        set(value) { return href.set.call(this, mapAnchorURL(value)); }
+      });
+    } catch (_) {}
+  }
+  const nativeSetAttribute = proto.setAttribute;
+  if (typeof nativeSetAttribute === "function") {
+    proto.setAttribute = function(name, value) {
+      if (String(name).toLowerCase() === "href") value = mapAnchorURL(value);
+      return nativeSetAttribute.call(this, name, value);
+    };
+  }
+}
+if (typeof HTMLAnchorElement !== "undefined") hookNavigationURL(HTMLAnchorElement.prototype);
+if (typeof HTMLAreaElement !== "undefined") hookNavigationURL(HTMLAreaElement.prototype);
+function rewriteRefreshContent(value) {
+  const parts = String(value).split(";");
+  const delay = parts.shift().trim();
+  if (!/^\d+(?:\.\d+)?$/.test(delay)) return null;
+  if (!parts.length) return delay;
+  const rest = parts.join(";").trim();
+  const match = rest.match(/^url\s*=\s*(?:(["'])([\s\S]*)\1|([\s\S]*))$/i);
+  if (!match) return null;
+  const raw = match[2] !== undefined ? match[2] : match[3].trim();
+  try { return delay + "; url=" + mapURL(raw); } catch (_) { return null; }
+}
+function rewriteMetaElements(parsed) {
+  parsed.querySelectorAll("meta[http-equiv]").forEach((meta) => {
+    const kind = (meta.getAttribute("http-equiv") || "").trim().toLowerCase();
+    if (kind === "content-security-policy" || kind === "content-security-policy-report-only") {
+      meta.remove();
+    } else if (kind === "refresh") {
+      const mapped = rewriteRefreshContent(meta.getAttribute("content") || "");
+      if (mapped === null) meta.remove();
+      else meta.setAttribute("content", mapped);
+    }
+  });
+}
+function mapRewriteableResourceURL(value) {
+  try {
+    const mapped = mapURL(value);
+    const parsed = new URL(mapped, document.baseURI);
+    const localPath = proxyPath !== "" && (parsed.pathname === proxyPath || parsed.pathname.startsWith(proxyPath + "/"));
+    return {value: mapped, rewriteable: parsed.origin === proxy.origin && localPath && (parsed.protocol === "http:" || parsed.protocol === "https:")};
+  } catch (_) {
+    return {value, rewriteable: false};
+  }
+}
+function isRewriteableResourceElement(element) {
+  if (element && element.tagName === "SCRIPT") {
+    const type = (element.getAttribute("type") || "").trim().toLowerCase();
+    return !type || type === "module" || type === "text/javascript" || type === "application/javascript" || type === "text/ecmascript" || type === "application/ecmascript";
+  }
+  return !!(element && element.tagName === "LINK" && element.relList &&
+    (element.relList.contains("stylesheet") || element.relList.contains("modulepreload")));
+}
+const clientURL = new URL(proxyPath + "/__remote_ops/client.js", proxy.origin).href;
+const maxDynamicSrcdocDepth = 4;
+const nativeElementSetAttribute = Element.prototype.setAttribute;
+const nativeElementInnerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+function rewriteFrameDocument(markup, depth = 0) {
+  if (depth >= maxDynamicSrcdocDepth) return "";
+  try {
+    const parsed = new DOMParser().parseFromString(String(markup), "text/html");
+    rewriteMetaElements(parsed);
+    parsed.querySelectorAll("*").forEach((element) => {
+      for (const name of ["href", "xlink:href", "src", "action", "formaction", "poster", "data", "background", "cite", "longdesc", "manifest"]) {
+        if (!element.hasAttribute(name)) continue;
+        const value = element.getAttribute(name);
+        try {
+          const navigation = name === "href" && (element.tagName === "A" || element.tagName === "AREA") ||
+            name === "action" && element.tagName === "FORM" || name === "formaction" && (element.tagName === "BUTTON" || element.tagName === "INPUT") ||
+            name === "src" && (element.tagName === "IFRAME" || element.tagName === "FRAME");
+          const mapped = navigation ? {value: mapNavigation(value), rewriteable: false} : mapRewriteableResourceURL(value);
+          nativeElementSetAttribute.call(element, name, mapped.value);
+          if (mapped.rewriteable && isRewriteableResourceElement(element)) element.removeAttribute("integrity");
+        } catch (_) {}
+      }
+      if ((element.tagName === "IFRAME" || element.tagName === "FRAME") && element.hasAttribute("srcdoc")) {
+        nativeElementSetAttribute.call(element, "srcdoc", rewriteFrameDocument(element.getAttribute("srcdoc"), depth + 1));
+      }
+    });
+    const head = parsed.head || parsed.documentElement.insertBefore(parsed.createElement("head"), parsed.documentElement.firstChild);
+    if (!head.querySelector('script[data-remote-ops-client]')) {
+      const script = parsed.createElement("script");
+      script.src = clientURL;
+      script.setAttribute("data-remote-ops-client", "");
+      head.insertBefore(script, head.firstChild);
+    }
+    return "<!doctype html>" + parsed.documentElement.outerHTML;
+  } catch (_) {
+    return "";
+  }
+}
+function rewriteHTMLFragment(markup, depth = 0) {
+  if (depth >= maxDynamicSrcdocDepth) return String(markup);
+  const source = String(markup);
+  if (!/<\s*(?:iframe|frame|script|link|meta)\b[^>]*>/i.test(source)) return source;
+  const template = document.createElement("template");
+  if (!nativeElementInnerHTML || typeof nativeElementInnerHTML.set !== "function") return String(markup);
+  nativeElementInnerHTML.set.call(template, source);
+  rewriteMetaElements(template.content);
+  template.content.querySelectorAll("a[href],area[href],iframe,frame,script,link[rel~='stylesheet'],link[rel~='modulepreload']").forEach((element) => {
+    if ((element.tagName === "A" || element.tagName === "AREA") && element.hasAttribute("href")) {
+      const mapped = tryMapNavigation(element.getAttribute("href"));
+      if (mapped !== null) nativeElementSetAttribute.call(element, "href", mapped);
+    }
+    if ((element.tagName === "IFRAME" || element.tagName === "FRAME") && element.hasAttribute("src")) {
+      nativeElementSetAttribute.call(element, "src", mapFrameURL(element.getAttribute("src")));
+    } else if (element.tagName === "SCRIPT" && element.hasAttribute("src")) {
+      const mapped = mapRewriteableResourceURL(element.getAttribute("src"));
+      nativeElementSetAttribute.call(element, "src", mapped.value);
+      if (mapped.rewriteable && isRewriteableResourceElement(element)) element.removeAttribute("integrity");
+    } else if (element.tagName === "LINK" && element.hasAttribute("href")) {
+      const mapped = mapRewriteableResourceURL(element.getAttribute("href"));
+      nativeElementSetAttribute.call(element, "href", mapped.value);
+      if (mapped.rewriteable && isRewriteableResourceElement(element)) element.removeAttribute("integrity");
+    }
+    if ((element.tagName === "IFRAME" || element.tagName === "FRAME") && element.hasAttribute("srcdoc")) {
+      nativeElementSetAttribute.call(element, "srcdoc", rewriteFrameDocument(element.getAttribute("srcdoc"), depth + 1));
+    }
+  });
+  return template.innerHTML;
+}
+function hookFrameURLs(proto) {
+  if (!proto) return;
+  const src = Object.getOwnPropertyDescriptor(proto, "src");
+  if (src && src.configurable && typeof src.set === "function" && typeof src.get === "function") {
+    try {
+      Object.defineProperty(proto, "src", {
+        configurable: src.configurable,
+        enumerable: src.enumerable,
+        get: src.get,
+        set(value) { return src.set.call(this, mapFrameURL(value)); }
+      });
+    } catch (_) {}
+  }
+  const srcdoc = Object.getOwnPropertyDescriptor(proto, "srcdoc");
+  if (srcdoc && srcdoc.configurable && typeof srcdoc.set === "function" && typeof srcdoc.get === "function") {
+    try {
+      Object.defineProperty(proto, "srcdoc", {
+        configurable: srcdoc.configurable,
+        enumerable: srcdoc.enumerable,
+        get: srcdoc.get,
+        set(value) { return srcdoc.set.call(this, rewriteFrameDocument(value)); }
+      });
+    } catch (_) {}
+  }
+  const nativeSetAttribute = proto.setAttribute;
+  if (typeof nativeSetAttribute === "function") {
+    proto.setAttribute = function(name, value) {
+      const attr = String(name).toLowerCase();
+      if (attr === "src") value = mapFrameURL(value);
+      else if (attr === "srcdoc") value = rewriteFrameDocument(value);
+      return nativeSetAttribute.call(this, name, value);
+    };
+  }
+}
+if (typeof HTMLIFrameElement !== "undefined") hookFrameURLs(HTMLIFrameElement.prototype);
+if (typeof HTMLFrameElement !== "undefined") hookFrameURLs(HTMLFrameElement.prototype);
+function hookRewriteableResourceURL(proto, property, attribute) {
+  if (!proto) return;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, property);
+  if (descriptor && descriptor.configurable && typeof descriptor.set === "function" && typeof descriptor.get === "function") {
+    try {
+      Object.defineProperty(proto, property, {
+        configurable: descriptor.configurable,
+        enumerable: descriptor.enumerable,
+        get: descriptor.get,
+        set(value) {
+          const mapped = mapRewriteableResourceURL(value);
+          if (mapped.rewriteable && isRewriteableResourceElement(this)) this.removeAttribute("integrity");
+          return descriptor.set.call(this, mapped.value);
+        }
+      });
+    } catch (_) {}
+  }
+  const nativeSetAttribute = proto.setAttribute;
+  if (typeof nativeSetAttribute === "function") {
+    proto.setAttribute = function(name, value) {
+      const nameLower = String(name).toLowerCase();
+      if (nameLower === attribute) {
+        const mapped = mapRewriteableResourceURL(value);
+        value = mapped.value;
+        if (mapped.rewriteable && isRewriteableResourceElement(this)) this.removeAttribute("integrity");
+      } else if (nameLower === "integrity" && isRewriteableResourceElement(this)) {
+        const resource = mapRewriteableResourceURL(this.getAttribute(attribute) || "");
+        if (resource.rewriteable) {
+          this.removeAttribute("integrity");
+          return;
+        }
+      }
+      return nativeSetAttribute.call(this, name, value);
+    };
+  }
+  const integrity = Object.getOwnPropertyDescriptor(proto, "integrity");
+  if (integrity && integrity.configurable && typeof integrity.set === "function" && typeof integrity.get === "function") {
+    try {
+      Object.defineProperty(proto, "integrity", {
+        configurable: integrity.configurable,
+        enumerable: integrity.enumerable,
+        get: integrity.get,
+        set(value) {
+          const resource = mapRewriteableResourceURL(this.getAttribute(attribute) || "");
+          if (resource.rewriteable && isRewriteableResourceElement(this)) return this.removeAttribute("integrity");
+          return integrity.set.call(this, value);
+        }
+      });
+    } catch (_) {}
+  }
+}
+if (typeof HTMLScriptElement !== "undefined") hookRewriteableResourceURL(HTMLScriptElement.prototype, "src", "src");
+if (typeof HTMLLinkElement !== "undefined") {
+  hookRewriteableResourceURL(HTMLLinkElement.prototype, "href", "href");
+  function clearLinkIntegrityIfRewriteable(link) {
+    if (!isRewriteableResourceElement(link)) return;
+    const resource = mapRewriteableResourceURL(link.getAttribute("href") || "");
+    if (resource.rewriteable) link.removeAttribute("integrity");
+  }
+  const rel = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "rel");
+  if (rel && rel.configurable && typeof rel.set === "function" && typeof rel.get === "function") {
+    try {
+      Object.defineProperty(HTMLLinkElement.prototype, "rel", {
+        configurable: rel.configurable,
+        enumerable: rel.enumerable,
+        get: rel.get,
+        set(value) { const result = rel.set.call(this, value); clearLinkIntegrityIfRewriteable(this); return result; }
+      });
+    } catch (_) {}
+  }
+  const nativeLinkSetAttribute = HTMLLinkElement.prototype.setAttribute;
+  if (typeof nativeLinkSetAttribute === "function") {
+    HTMLLinkElement.prototype.setAttribute = function(name, value) {
+      const result = nativeLinkSetAttribute.call(this, name, value);
+      if (String(name).toLowerCase() === "rel") clearLinkIntegrityIfRewriteable(this);
+      return result;
+    };
+  }
+}
+if (typeof Element !== "undefined") {
+  for (const property of ["innerHTML", "outerHTML"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, property);
+    if (!descriptor || !descriptor.configurable || typeof descriptor.set !== "function") continue;
+    try {
+      Object.defineProperty(Element.prototype, property, {
+        configurable: descriptor.configurable,
+        enumerable: descriptor.enumerable,
+        get: descriptor.get,
+        set(value) {
+          // Re-parsing script/style/raw-text elements changes their text semantics.
+          if (["SCRIPT", "STYLE", "TEXTAREA", "TITLE"].includes(this.tagName)) return descriptor.set.call(this, value);
+          return descriptor.set.call(this, rewriteHTMLFragment(value));
+        }
+      });
+    } catch (_) {}
+  }
+  const nativeAdjacentHTML = Element.prototype.insertAdjacentHTML;
+  if (typeof nativeAdjacentHTML === "function") {
+    Element.prototype.insertAdjacentHTML = function(position, markup) {
+      return nativeAdjacentHTML.call(this, position, rewriteHTMLFragment(markup));
+    };
+  }
+}
+if (typeof Document !== "undefined") {
+  for (const method of ["write", "writeln"]) {
+    const native = Document.prototype[method];
+    if (typeof native !== "function") continue;
+    Document.prototype[method] = function(...parts) {
+      const source = parts.join("");
+      if (/<\s*(?:html|head|body)\b/i.test(source) && /<\/\s*html\s*>/i.test(source)) {
+        return native.call(this, rewriteFrameDocument(source));
+      }
+      return native.call(this, rewriteHTMLFragment(source));
+    };
+  }
+}
+if (typeof Range !== "undefined") {
+  const nativeFragment = Range.prototype.createContextualFragment;
+  if (typeof nativeFragment === "function") {
+    Range.prototype.createContextualFragment = function(markup) {
+      return nativeFragment.call(this, rewriteHTMLFragment(markup));
+    };
+  }
+}
 // Some HP pages insert image markup as HTML strings.  Parser-created elements
 // bypass both the src property and setAttribute hooks above, so watch only IMG
 // source attributes.  The observer is deliberately not a generic DOM URL
@@ -726,16 +1288,18 @@ for (const method of ["pushState", "replaceState"]) {
     return native.call(history, state, title, value);
   };
 }
-document.addEventListener("click", (event) => {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+function mapAnchorBeforeDefault(event) {
+  if (event.defaultPrevented) return;
   const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-  const anchor = path.find((node) => typeof HTMLAnchorElement !== "undefined" && node instanceof HTMLAnchorElement);
-  if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target.toLowerCase() !== "_self")) return;
+  const anchor = path.find((node) =>
+    (typeof HTMLAnchorElement !== "undefined" && node instanceof HTMLAnchorElement) ||
+    (typeof HTMLAreaElement !== "undefined" && node instanceof HTMLAreaElement));
+  if (!anchor) return;
   const mapped = tryMapNavigation(anchor.getAttribute("href") || anchor.href);
-  if (mapped === null || mapped === anchor.href) return;
-  event.preventDefault();
-  location.assign(mapped);
-}, true);
+  if (mapped !== null && mapped !== anchor.href) nativeElementSetAttribute.call(anchor, "href", mapped);
+}
+document.addEventListener("click", mapAnchorBeforeDefault, true);
+document.addEventListener("auxclick", mapAnchorBeforeDefault, true);
 function rewriteFormAction(form) {
   if (!form) return;
   const raw = form.getAttribute("action");
@@ -743,13 +1307,48 @@ function rewriteFormAction(form) {
   const mapped = tryMapNavigation(raw);
   if (mapped !== null) form.setAttribute("action", mapped);
 }
-document.addEventListener("submit", (event) => rewriteFormAction(event.target), true);
+function rewriteSubmitterAction(submitter) {
+  if (!submitter || !submitter.hasAttribute || !submitter.hasAttribute("formaction")) return;
+  const mapped = tryMapNavigation(submitter.getAttribute("formaction"));
+  if (mapped !== null) submitter.setAttribute("formaction", mapped);
+}
+function mapFormAction(value) {
+  return String(value) === "" ? value : (tryMapNavigation(value) || value);
+}
+function hookSubmitterFormAction(proto) {
+  if (!proto) return;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, "formAction");
+  if (descriptor && descriptor.configurable && typeof descriptor.set === "function" && typeof descriptor.get === "function") {
+    try {
+      Object.defineProperty(proto, "formAction", {
+        configurable: descriptor.configurable,
+        enumerable: descriptor.enumerable,
+        get: descriptor.get,
+        set(value) { return descriptor.set.call(this, mapFormAction(value)); }
+      });
+    } catch (_) {}
+  }
+  const nativeSetAttribute = proto.setAttribute;
+  if (typeof nativeSetAttribute === "function") {
+    proto.setAttribute = function(name, value) {
+      if (String(name).toLowerCase() === "formaction") value = mapFormAction(value);
+      return nativeSetAttribute.call(this, name, value);
+    };
+  }
+}
+if (typeof HTMLButtonElement !== "undefined") hookSubmitterFormAction(HTMLButtonElement.prototype);
+if (typeof HTMLInputElement !== "undefined") hookSubmitterFormAction(HTMLInputElement.prototype);
+document.addEventListener("submit", (event) => {
+  rewriteFormAction(event.target);
+  rewriteSubmitterAction(event.submitter);
+}, true);
 if (typeof HTMLFormElement !== "undefined") {
   for (const method of ["submit", "requestSubmit"]) {
     const native = HTMLFormElement.prototype[method];
     if (typeof native !== "function") continue;
     HTMLFormElement.prototype[method] = function(...args) {
       rewriteFormAction(this);
+      if (method === "requestSubmit") rewriteSubmitterAction(args[0]);
       return native.apply(this, args);
     };
   }

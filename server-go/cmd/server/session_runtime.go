@@ -22,7 +22,9 @@ type remoteSession struct {
 	ID, GatewayID, DeviceID, Host, Type, UserID                       string
 	Protocol, TLSFingerprint, TargetType, SSHIdentityID, AccessAction string
 	Port                                                              int
-	ExpiresAt                                                         time.Time
+	// WebPath is request-local URL resolution context, never a session target.
+	WebPath   string
+	ExpiresAt time.Time
 }
 
 func sessionPurpose(sessionType, purpose string) string {

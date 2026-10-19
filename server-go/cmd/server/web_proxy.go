@@ -88,6 +88,8 @@ func webProxyFailureMessage(err error) string {
 	}
 	message := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(message, "web resource exceeds rewrite limit"):
+		return "设备脚本或样式文件超过 32 MiB 兼容处理上限"
 	case strings.Contains(message, "target outside allowed networks"):
 		return "目标不在该网关允许访问的网段内"
 	case strings.Contains(message, "gateway is not bound"):
@@ -134,6 +136,9 @@ func writeWebProxyFailure(w http.ResponseWriter, r *http.Request, message string
 }
 
 func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remoteSession, targetPath *url.URL, origin string, isolated bool) {
+	requestSession := *session
+	requestSession.WebPath = targetPath.RequestURI()
+	session = &requestSession
 	ctx := r.Context()
 	stop := watchProxyCancellation(ctx, w)
 	defer stop()
@@ -160,11 +165,12 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 	}
 	defer transport.CloseIdleConnections()
 	proxy := &httputil.ReverseProxy{
-		Transport:     transport,
+		Transport:     a.wrapDeviceDigestTransport(transport, r, session, origin),
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL = &url.URL{Scheme: session.Protocol, Host: net.JoinHostPort(session.Host, strconv.Itoa(session.Port)), Path: targetPath.Path, RawPath: targetPath.RawPath, RawQuery: targetPath.RawQuery}
-			pr.Out.Host = pr.Out.URL.Host
+			deviceOrigin, _ := url.Parse(deviceWebOrigin(session))
+			pr.Out.Host = deviceOrigin.Host
 			pr.Out.Header.Del("X-SSH-Username")
 			pr.Out.Header.Del("X-SSH-Password")
 			pr.Out.Header.Del("Proxy-Authorization")
@@ -175,18 +181,21 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 			pr.Out.Header.Del("Accept-Encoding")
 			pr.Out.Header.Del("Cookie")
 			if isolated {
-				for _, cookie := range pr.In.Cookies() {
-					if !isProxyCookie(cookie.Name) {
-						pr.Out.AddCookie(cookie)
-					}
-				}
+				proxyRequestCookies(pr.In, pr.Out, deviceCookiePrefix(session, origin))
 			}
 			if pr.Out.Header.Get("Origin") != "" {
-				pr.Out.Header.Set("Origin", session.Protocol+"://"+pr.Out.Host)
+				pr.Out.Header.Set("Origin", deviceWebOrigin(session))
 			}
 			pr.Out.Header.Del("Referer")
+			if isolated {
+				if referer := deviceReferer(pr.In.Header.Get("Referer"), origin, session); referer != "" {
+					pr.Out.Header.Set("Referer", referer)
+				}
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			digestPage := resp.Header.Get("X-Remote-Ops-Digest-Page") == "1"
+			resp.Header.Del("X-Remote-Ops-Digest-Page")
 			// ReverseProxy upgrades a 101 response by taking ownership of the
 			// original read/write connection. Do not wrap or rewrite that body:
 			// doing so turns it into a read-only stream and breaks WebSocket
@@ -221,7 +230,9 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 				resp.Header.Del("Refresh")
 				return nil
 			}
-			resp.Header.Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; worker-src 'none'")
+			resp.Header.Set("Content-Security-Policy", "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; worker-src 'none'")
+			resp.Header.Set("X-Frame-Options", "SAMEORIGIN")
+			resp.Header.Set("Referrer-Policy", "same-origin")
 			resp.Header.Set("Origin-Agent-Cluster", "?1")
 			resp.Header.Set("Cross-Origin-Opener-Policy", "same-origin")
 			proxyOrigin, err := validProxyOrigin(origin)
@@ -234,24 +245,45 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 					continue
 				}
 				cookie.Domain = ""
+				cookie.Name = deviceCookieName(cookie.Name, deviceCookiePrefix(session, origin))
 				cookie.Secure = proxyOrigin.Scheme == "https"
+				if !cookie.Secure {
+					if cookie.SameSite == http.SameSiteNoneMode {
+						cookie.SameSite = http.SameSiteLaxMode
+					}
+					cookie.Partitioned = false
+				}
 				if cookieBase != "" {
 					path := cookie.Path
-					if path == "" {
-						path = "/"
+					if !strings.HasPrefix(path, "/") {
+						path = defaultDeviceCookiePath(targetPath.Path)
 					}
 					cookie.Path = cookieBase + path
 				}
 				resp.Header.Add("Set-Cookie", cookie.String())
 			}
+			if digestPage {
+				return nil
+			}
 			if location := resp.Header.Get("Location"); location != "" {
-				mapped, err := rewriteDeviceURL(location, session, origin)
+				mapped, err := a.mapWebRedirect(ctx, location, session, origin)
 				if err != nil {
 					return err
 				}
 				resp.Header.Set("Location", mapped)
+				if strings.Contains(mapped, "/__remote_ops/upgrade-https?") {
+					// Certificate review is a navigation, not a credential-bearing
+					// replay of the device's POST body to the internal review route.
+					resp.StatusCode = http.StatusSeeOther
+				}
 			}
-			resp.Header.Del("Refresh")
+			if value := resp.Header.Get("Refresh"); value != "" {
+				if mapped, ok := rewriteRefresh(value, func(raw string) (string, error) { return a.mapWebRedirect(ctx, raw, session, origin) }); ok {
+					resp.Header.Set("Refresh", mapped)
+				} else {
+					resp.Header.Del("Refresh")
+				}
+			}
 			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") && r.Method != http.MethodHead && resp.StatusCode != http.StatusSwitchingProtocols {
 				resp.Body = rewriteHTML(resp.Body, session, origin)
 				resp.ContentLength = -1
@@ -267,6 +299,8 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 					return err
 				}
 				resp.Body = body
+				resp.Header.Del("ETag")
+				resp.Header.Del("Content-MD5")
 			}
 			return nil
 		},
