@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Clear only Chromium's HTTP/code/media caches for the fixed kiosk profile."""
+
+import os
+import errno
+from pathlib import Path
+import shlex
+import signal
+import shutil
+import sys
+import time
+
+PROFILE_ROOT = Path("/var/lib/screen-kiosk/chromium-profile")
+CACHE_RELATIVE_PATHS = (
+    Path("Default/Cache"),
+    Path("Default/Code Cache"),
+    Path("Default/Media Cache"),
+)
+
+
+def is_chromium_process(entry):
+    """Verify Chromium identity, using comm only when sandbox blocks exe lookup."""
+    try:
+        executable = os.path.basename(os.readlink(entry / "exe"))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM):
+            raise RuntimeError("无法核验浏览器进程") from exc
+        try:
+            executable = (entry / "comm").read_text(encoding="ascii", errors="strict").strip()
+        except FileNotFoundError:
+            return False
+        except (PermissionError, OSError, UnicodeError) as comm_exc:
+            raise RuntimeError("无法核验浏览器进程") from comm_exc
+    return executable in ("chromium", "chrome")
+
+
+def profile_processes(profile_root=PROFILE_ROOT, proc_root=Path("/proc")):
+    """Return same-UID process IDs whose argv references this exact profile."""
+    marker = "--user-data-dir=" + str(profile_root)
+    found = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError as exc:
+        raise RuntimeError("无法检查浏览器进程") from exc
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            status = (entry / "status").read_text(encoding="ascii", errors="ignore")
+            uid_line = next(line for line in status.splitlines() if line.startswith("Uid:"))
+            if int(uid_line.split()[1]) != os.getuid():
+                continue
+            argv = [arg for arg in (entry / "cmdline").read_bytes().decode(errors="ignore").split("\0") if arg]
+        except FileNotFoundError:
+            continue
+        except (PermissionError, OSError, StopIteration, ValueError) as exc:
+            raise RuntimeError("无法检查浏览器进程") from exc
+        if len(argv) == 1:
+            if marker not in argv[0]:
+                continue
+            try:
+                argv = shlex.split(argv[0])
+            except ValueError as exc:
+                raise RuntimeError("无法解析浏览器进程参数") from exc
+        matches = marker in argv or any(
+            argv[index] == "--user-data-dir" and argv[index + 1] == str(profile_root)
+            for index in range(len(argv) - 1)
+        )
+        if matches and is_chromium_process(entry):
+            found.append(int(entry.name))
+    return found
+
+
+def stop_browser(profile_root=PROFILE_ROOT, proc_root=Path("/proc"), timeout_seconds=5):
+    """Gracefully stop only Chromium processes using the fixed profile."""
+    pids = profile_processes(profile_root, proc_root)
+    original = set(pids)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            raise RuntimeError("无法停止大屏浏览器进程") from exc
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        remaining = set(profile_processes(profile_root, proc_root)) & original
+        if not remaining:
+            return pids
+        time.sleep(0.1)
+    remaining = set(profile_processes(profile_root, proc_root)) & original
+    if remaining:
+        raise RuntimeError("大屏浏览器未能在限定时间内退出")
+    return pids
+
+
+def clear_cache(profile_root=PROFILE_ROOT, proc_root=Path("/proc"), wait_seconds=0):
+    """Clear fixed cache directories; refuse symlinked or running profiles."""
+    profile_root = Path(profile_root)
+    try:
+        root_stat = profile_root.lstat()
+    except FileNotFoundError:
+        return []
+    if not os.path.isdir(profile_root) or os.path.islink(profile_root):
+        raise RuntimeError("大屏浏览器配置目录不是安全的普通目录")
+    if os.getuid() != root_stat.st_uid:
+        raise RuntimeError("必须由大屏用户执行缓存清理")
+    root_real = profile_root.resolve(strict=True)
+    if root_real != profile_root.absolute():
+        raise RuntimeError("大屏浏览器配置目录解析路径异常")
+    deadline = time.monotonic() + max(0, min(wait_seconds, 8))
+    while profile_processes(profile_root, proc_root):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Chromium仍在使用大屏配置，未清理缓存")
+        time.sleep(0.2)
+
+    removed = []
+    for relative in CACHE_RELATIVE_PATHS:
+        target = profile_root / relative
+        try:
+            target_stat = target.lstat()
+        except FileNotFoundError:
+            continue
+        ancestor = profile_root
+        for component in relative.parts[:-1]:
+            ancestor = ancestor / component
+            if os.path.islink(ancestor) or not os.path.isdir(ancestor):
+                raise RuntimeError("缓存目录父目录不是安全的普通目录：" + relative.as_posix())
+        if os.path.islink(target) or not os.path.isdir(target):
+            raise RuntimeError("缓存目录不是安全的普通目录：" + relative.as_posix())
+        resolved = target.resolve(strict=True)
+        if resolved != target.absolute() or not resolved.is_relative_to(root_real):
+            raise RuntimeError("缓存目录越出大屏浏览器配置目录")
+        shutil.rmtree(target)
+        removed.append(relative.as_posix())
+    return removed
+
+
+def main():
+    try:
+        if len(sys.argv) == 2 and sys.argv[1] == "--stop-browser":
+            stopped = stop_browser()
+            print("大屏浏览器已退出" if stopped else "大屏浏览器未运行")
+            return 0
+        if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "--wait-for-exit"):
+            raise RuntimeError("不支持的参数")
+        removed = clear_cache(wait_seconds=8 if len(sys.argv) == 2 else 0)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("已清理：" + ("、".join(removed) if removed else "无现存网页缓存目录"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

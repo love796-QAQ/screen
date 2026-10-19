@@ -4,12 +4,17 @@ source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 [ "$(id -u)" = 0 ] || { echo 'run as root' >&2; exit 1; }
 binary=${CANTEEN_AGENT_BINARY:-$source_dir/dist/canteen-agent-linux-amd64}
 [ -s "$binary" ] || { echo "build the Agent first: $binary" >&2; exit 1; }
+terminal_binary=${SCREEN_TERMINAL_CONTROL_BINARY:-$source_dir/dist/screen-terminal-control-linux-amd64}
+[ -s "$terminal_binary" ] || { echo "build terminal control first: $terminal_binary" >&2; exit 1; }
 server_url=${1:-${CANTEEN_SERVER_URL:-}}
 if [ -n "$server_url" ]; then
   server_url=$("$binary" --normalize-server-url "$server_url")
   command -v python3 >/dev/null || { echo 'python3 is required to update JSON configuration' >&2; exit 1; }
 fi
-install -d -m 0755 /etc/canteen-agent /var/lib/canteen-agent /usr/local/bin /etc/polkit-1/rules.d
+install -d -m 0755 /etc/canteen-agent /var/lib/canteen-agent /usr/local/bin /etc/polkit-1/rules.d /etc/systemd/system
+if id screen >/dev/null 2>&1; then
+  install -d -o screen -g screen -m 0750 /var/lib/screen-kiosk /home/screen/.config/canteen-agent
+fi
 config=/etc/canteen-agent/config.json
 if [ ! -f "$config" ]; then
   install -m 0644 "$source_dir/config.default.json" "$config"
@@ -42,9 +47,14 @@ if [ -f /usr/local/bin/canteen-agent ]; then
   cp -p /usr/local/bin/canteen-agent /usr/local/bin/canteen-agent.previous
 fi
 mv /usr/local/bin/canteen-agent.new /usr/local/bin/canteen-agent
+install -m 0755 "$terminal_binary" /usr/local/bin/screen-terminal-control.new
+mv /usr/local/bin/screen-terminal-control.new /usr/local/bin/screen-terminal-control
+install -m 0644 "$source_dir/screen-terminal-control.service" /etc/systemd/system/screen-terminal-control.service
 install -m 0644 "$source_dir/canteen-agent.service" /etc/systemd/system/canteen-agent.service
 install -m 0644 "$source_dir/49-screen-agent.rules" /etc/polkit-1/rules.d/49-screen-agent.rules
-sed -i 's/\r$//' /etc/systemd/system/canteen-agent.service /etc/polkit-1/rules.d/49-screen-agent.rules
+sed -i 's/\r$//' /etc/systemd/system/canteen-agent.service /etc/systemd/system/screen-terminal-control.service /etc/polkit-1/rules.d/49-screen-agent.rules
 systemctl daemon-reload
 systemctl enable canteen-agent.service
+if id screen >/dev/null 2>&1; then systemctl enable screen-terminal-control.service; fi
 systemctl restart canteen-agent.service
+if id screen >/dev/null 2>&1; then systemctl restart screen-terminal-control.service; fi

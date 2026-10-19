@@ -1,0 +1,660 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+var inputLock sync.Mutex
+var inputRequests sync.Map
+
+func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
+	mux.HandleFunc("/api/v1/terminal/info", s.auth(internal, s.info))
+	mux.HandleFunc("/api/v1/terminal/capabilities", s.auth(internal, func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(w, map[string]bool{"read": true, "manage": true, "input": true})
+	}))
+	mux.HandleFunc("/api/v1/terminal/kiosk", s.auth(internal, s.kiosk))
+	mux.HandleFunc("/api/v1/terminal/agent", s.auth(internal, s.agent))
+	mux.HandleFunc("/api/v1/terminal/input", s.auth(internal, s.input))
+	mux.HandleFunc("/api/v1/terminal/browser/cache-clear", s.auth(internal, s.cacheClear))
+	mux.HandleFunc("/api/v1/terminal/jobs/", s.auth(internal, s.getJob))
+	mux.HandleFunc("/style.css", func(w http.ResponseWriter, r *http.Request) {
+		s.asset(w, r, "web/style.css", "text/css; charset=utf-8")
+	})
+	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
+		s.asset(w, r, "web/app.js", "text/javascript; charset=utf-8")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.asset(w, r, "web/index.html", "text/html; charset=utf-8")
+	})
+}
+
+func (s *service) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	data, err := webFiles.ReadFile(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+func (s *service) auth(internal bool, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if internal {
+			expires, err := time.Parse(time.RFC3339, r.Header.Get("X-Terminal-Expires"))
+			if err != nil || time.Now().After(expires) || time.Until(expires) > 2*time.Minute || r.Header.Get("X-Terminal-User") == "" || r.Header.Get("X-Terminal-Gateway") == "" || r.Header.Get("X-Terminal-Request-ID") == "" || !internalPermissionAllowed(r.Header.Get("X-Terminal-Action"), r.URL.Path, r.Method) {
+				http.Error(w, "internal authorization context invalid", 403)
+				return
+			}
+		} else {
+			if r.Method != http.MethodGet {
+				origin := r.Header.Get("Origin")
+				u, err := url.Parse(origin)
+				requestScheme := "http"
+				if r.TLS != nil {
+					requestScheme = "https"
+				}
+				fetchSite := r.Header.Get("Sec-Fetch-Site")
+				if origin == "" || err != nil || u.User != nil || u.Host != r.Host || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Scheme != requestScheme || (fetchSite != "" && fetchSite != "same-origin") {
+					http.Error(w, "forbidden", 403)
+					return
+				}
+			}
+		}
+		next(w, r)
+	}
+}
+func internalPermissionAllowed(action, path, method string) bool {
+	required := ""
+	switch {
+	case path == "/" || path == "/style.css" || path == "/app.js" || path == "/api/v1/terminal/info" || strings.HasPrefix(path, "/api/v1/terminal/jobs/"):
+		if method == http.MethodGet || method == http.MethodHead {
+			required = "terminal.read"
+		}
+	case path == "/api/v1/terminal/kiosk" || path == "/api/v1/terminal/agent":
+		if method == http.MethodGet {
+			required = "terminal.read"
+		} else if method == http.MethodPut {
+			required = "terminal.manage"
+		}
+	case path == "/api/v1/terminal/browser/cache-clear":
+		if method == http.MethodPost {
+			required = "terminal.manage"
+		}
+	case path == "/api/v1/terminal/input":
+		if method == http.MethodPost {
+			required = "terminal.input"
+		}
+	}
+	return required != "" && (action == required || (required == "terminal.read" && action == "terminal.manage"))
+}
+func (s *service) info(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	host, _ := os.Hostname()
+	versionData, versionErr := os.ReadFile(filepath.Join(stateDir, "version"))
+	terminalVersion := "终端版本未提供"
+	agentVersion := "未提供"
+	commit := "未提供"
+	installMode := "未提供"
+	if versionErr == nil {
+		lines := strings.Split(strings.TrimSpace(string(versionData)), "\n")
+		if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
+			terminalVersion = strings.TrimSpace(lines[0])
+		}
+		for _, line := range lines[1:] {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				continue
+			}
+			switch key {
+			case "agent":
+				agentVersion = value
+			case "commit":
+				commit = value
+			case "install-mode":
+				installMode = value
+			}
+		}
+	}
+	current, _ := os.ReadFile(filepath.Join(stateDir, "kiosk-url"))
+	addrs := []string{}
+	ifaces, _ := net.Interfaces()
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		as, _ := iface.Addrs()
+		for _, a := range as {
+			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() != nil {
+				addrs = append(addrs, iface.Name+": "+ipnet.IP.String())
+			}
+		}
+	}
+	jsonReply(w, map[string]any{"hostname": host, "version": terminalVersion, "terminalVersion": terminalVersion, "agentVersion": agentVersion, "commit": commit, "installMode": installMode, "versionMetadataAvailable": versionErr == nil, "kioskUrl": strings.TrimSpace(string(current)), "addresses": addrs})
+}
+func agentConnectionStatus(configPath, statusDir string, now time.Time) (string, string) {
+	connectedInfo, err := os.Stat(filepath.Join(statusDir, "connected"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "disconnected", "unknown"
+		}
+		return "unknown", "unknown"
+	}
+	age := now.Sub(connectedInfo.ModTime())
+	if age < 0 || age >= 65*time.Second {
+		return "disconnected", "unknown"
+	}
+	if configured, statErr := os.Stat(configPath); statErr == nil {
+		if connectedInfo.ModTime().Before(configured.ModTime()) {
+			return "disconnected", "unknown"
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "unknown", "unknown"
+	}
+	if _, err := os.Stat(filepath.Join(statusDir, "bound")); err == nil {
+		return "connected", "bound"
+	} else if os.IsNotExist(err) {
+		return "connected", "unbound"
+	}
+	return "connected", "unknown"
+}
+func (s *service) kiosk(w http.ResponseWriter, r *http.Request) {
+	path := filepath.Join(stateDir, "kiosk-url")
+	if r.Method == http.MethodGet {
+		b, _ := os.ReadFile(path)
+		jsonReply(w, map[string]string{"url": strings.TrimSpace(string(b))})
+		return
+	}
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if decodeJSON(w, r, &req) != nil {
+		return
+	}
+	req.URL = strings.TrimSpace(req.URL)
+	if req.URL != "" && !urlPattern.MatchString(req.URL) {
+		http.Error(w, "请输入有效的 http(s) 大屏网址", 400)
+		return
+	}
+	if err := writeText(path, req.URL+"\n", 0600); err != nil {
+		http.Error(w, "保存失败", 500)
+		return
+	}
+	cmd := exec.Command("/usr/local/bin/screen-kiosk-clear-cache", "--stop-browser")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		http.Error(w, "网址已保存，但大屏重启失败："+strings.TrimSpace(string(out)), 503)
+		return
+	}
+	jsonReply(w, map[string]bool{"saved": true, "restarting": true})
+}
+func (s *service) agent(w http.ResponseWriter, r *http.Request) {
+	path := "/home/screen/.config/canteen-agent/server-url"
+	if r.Method == http.MethodGet {
+		b, _ := os.ReadFile(path)
+		connectionStatus, bindingStatus := agentConnectionStatus(path, "/var/lib/canteen-agent", time.Now())
+		jsonReply(w, map[string]string{
+			"url":              strings.TrimSpace(string(b)),
+			"connectionStatus": connectionStatus,
+			"bindingStatus":    bindingStatus,
+		})
+		return
+	}
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if decodeJSON(w, r, &req) != nil {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(req.URL))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(req.URL, "\r\n ") {
+		http.Error(w, "请输入有效的服务端地址", 400)
+		return
+	}
+	if err = writeText(path, strings.TrimRight(u.String(), "/")+"\n", 0600); err != nil {
+		http.Error(w, "保存失败", 500)
+		return
+	}
+	idHex, err := randomHex(16)
+	if err != nil {
+		http.Error(w, "内部错误", 500)
+		return
+	}
+	id := fmt.Sprintf("%s-%s-%s-%s-%s", idHex[:8], idHex[8:12], idHex[12:16], idHex[16:20], idHex[20:])
+	j := job{ID: id, Type: "agent-restart", Status: "accepted", Message: "Agent 正在重新连接", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if err = os.MkdirAll(filepath.Join(stateDir, "terminal-jobs"), 0700); err != nil {
+		http.Error(w, "无法保存重启任务", 500)
+		return
+	}
+	if err = saveJob(j); err != nil {
+		http.Error(w, "无法保存重启任务", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(j)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		cmd := exec.Command("systemctl", "--no-block", "restart", "canteen-agent.service")
+		out, restartErr := cmd.CombinedOutput()
+		current, readErr := readJob(id)
+		if readErr != nil {
+			return
+		}
+		current.UpdatedAt = time.Now()
+		if restartErr != nil {
+			current.Status = "failed"
+			current.Message = "地址已保存，但Agent重启失败：" + strings.TrimSpace(string(out))
+		} else {
+			current.Status = "completed"
+			current.Message = "Agent 重启请求已发送"
+		}
+		_ = saveJob(current)
+	}()
+}
+func (s *service) input(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		Text   string `json:"text"`
+		Action string `json:"action"`
+	}
+	if decodeJSON(w, r, &req) != nil {
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(key) {
+		http.Error(w, "Idempotency-Key must be a UUID", 400)
+		return
+	}
+	if req.Action == "enter" || req.Action == "clear" {
+		keys := []string{"Return"}
+		if req.Action == "clear" {
+			keys = []string{"ctrl+a", "BackSpace"}
+		}
+		inputLock.Lock()
+		defer inputLock.Unlock()
+		if _, loaded := inputRequests.Load(key); loaded {
+			jsonReply(w, map[string]bool{"sent": true})
+			return
+		}
+		cmd := exec.Command("xdotool", append([]string{"key", "--clearmodifiers"}, keys...)...)
+		cmd.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			http.Error(w, "按键操作失败："+strings.TrimSpace(string(out)), 503)
+			return
+		}
+		inputRequests.Store(key, time.Now())
+		jsonReply(w, map[string]bool{"sent": true})
+		return
+	}
+	if len(req.Text) == 0 || len(req.Text) > 4096 {
+		http.Error(w, "输入内容为空或过长", 400)
+		return
+	}
+	inputLock.Lock()
+	defer inputLock.Unlock()
+	if _, loaded := inputRequests.Load(key); loaded {
+		jsonReply(w, map[string]bool{"sent": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	clip := exec.CommandContext(ctx, "xclip", "-quiet", "-selection", "clipboard", "-in")
+	clip.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
+	clip.Stdin = strings.NewReader(req.Text)
+	if err := clip.Start(); err != nil {
+		http.Error(w, "剪贴板启动失败", 503)
+		return
+	}
+	time.Sleep(500 * time.Millisecond)
+	press := exec.CommandContext(ctx, "xdotool", "key", "--clearmodifiers", "ctrl+v")
+	press.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
+	if out, err := press.CombinedOutput(); err != nil {
+		_ = clip.Process.Kill()
+		_ = clip.Wait()
+		http.Error(w, "文字输入失败："+strings.TrimSpace(string(out)), 503)
+		return
+	}
+	_ = clip.Wait()
+	inputRequests.Store(key, time.Now())
+	jsonReply(w, map[string]bool{"sent": true})
+}
+func (s *service) cacheClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(idempotencyKey) {
+		http.Error(w, "Idempotency-Key must be a UUID", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobsDir := filepath.Join(stateDir, "terminal-jobs")
+	idemDir := filepath.Join(stateDir, "terminal-idempotency")
+	if err := os.MkdirAll(jobsDir, 0700); err != nil {
+		http.Error(w, "无法创建任务目录", 500)
+		return
+	}
+	if err := os.MkdirAll(idemDir, 0700); err != nil {
+		http.Error(w, "无法创建任务目录", 500)
+		return
+	}
+	idemPath := filepath.Join(idemDir, idempotencyKey+".json")
+	if prior, err := os.ReadFile(idemPath); err == nil {
+		var ref struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(prior, &ref) == nil {
+			if existing, e := readJob(ref.ID); e == nil {
+				jsonReply(w, existing)
+				return
+			}
+		}
+	}
+	idHex, err := randomHex(16)
+	if err != nil {
+		http.Error(w, "内部错误", 500)
+		return
+	}
+	id := fmt.Sprintf("%s-%s-%s-%s-%s", idHex[:8], idHex[8:12], idHex[12:16], idHex[16:20], idHex[20:])
+	j := job{ID: id, Type: "cache-clear", Status: "accepted", Message: "清理任务已提交", IdempotencyKey: idempotencyKey, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	requestPath := filepath.Join(stateDir, "cache-clear.request")
+	if _, err := os.Stat(filepath.Join(stateDir, "cache-clear.processing")); err == nil {
+		http.Error(w, "已有缓存清理请求正在处理", 409)
+		return
+	} else if !os.IsNotExist(err) {
+		http.Error(w, "无法检查清理状态", 500)
+		return
+	}
+	if _, err := os.Stat(requestPath); err == nil {
+		http.Error(w, "已有缓存清理请求正在处理", 409)
+		return
+	} else if !os.IsNotExist(err) {
+		http.Error(w, "无法检查清理状态", 500)
+		return
+	}
+	resultPath := filepath.Join(stateDir, "cache-clear.result")
+	if old, err := os.ReadFile(resultPath); err == nil {
+		var previous struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(old, &previous) == nil && jobIDPattern.MatchString(previous.ID) {
+			if err = writeBytesAtomic(filepath.Join(jobsDir, previous.ID+".result.json"), old, 0600); err != nil {
+				http.Error(w, "无法归档旧任务结果", 500)
+				return
+			}
+		}
+	}
+	tmp := requestPath + "." + id + ".tmp"
+	data, _ := json.Marshal(map[string]string{"id": id})
+	data = append(data, '\n')
+	if err = os.WriteFile(tmp, data, 0600); err != nil {
+		http.Error(w, "无法提交清理请求", 500)
+		return
+	}
+	if err = os.Link(tmp, requestPath); err != nil {
+		_ = os.Remove(tmp)
+		j.Status = "failed"
+		j.Message = "已有缓存清理请求正在处理"
+		j.UpdatedAt = time.Now()
+		_ = saveJob(j)
+		http.Error(w, "已有缓存清理请求正在处理", 409)
+		return
+	}
+	_ = os.Remove(tmp)
+	if err = saveJob(j); err != nil {
+		_ = removeRequestForID(requestPath, id)
+		http.Error(w, "无法保存任务", 500)
+		return
+	}
+	ref, _ := json.Marshal(map[string]string{"id": id})
+	if err = writeBytesAtomic(idemPath, append(ref, '\n'), 0600); err != nil {
+		_ = removeRequestForID(requestPath, id)
+		j.Status = "failed"
+		j.Message = "无法记录幂等请求"
+		j.UpdatedAt = time.Now()
+		_ = saveJob(j)
+		http.Error(w, j.Message, 500)
+		return
+	}
+	s.jobs[id] = j
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(j)
+	go s.stopBrowserForCache(id)
+}
+func (s *service) getJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/terminal/jobs/")
+	if !jobIDPattern.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	j, err := readJob(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if j.Type == "cache-clear" {
+		j = refreshCacheJob(j)
+	}
+	jsonReply(w, j)
+}
+func (s *service) stopBrowserForCache(id string) {
+	cmd := exec.Command("/usr/local/bin/screen-kiosk-clear-cache", "--stop-browser")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		requestPath := filepath.Join(stateDir, "cache-clear.request")
+		if b, e := os.ReadFile(requestPath); e == nil && strings.Contains(string(b), id) {
+			_ = os.Remove(requestPath)
+		}
+		if j, e := readJob(id); e == nil && j.Status == "accepted" {
+			j.Status = "failed"
+			j.Message = "浏览器停止失败：" + strings.TrimSpace(string(out))
+			j.UpdatedAt = time.Now()
+			_ = saveJob(j)
+		}
+		return
+	}
+	s.watchCacheResult(id)
+}
+
+func (s *service) watchCacheResult(id string) {
+	deadline := time.Now().Add(15 * time.Minute)
+	for time.Now().Before(deadline) {
+		if j, e := readJob(id); e == nil {
+			j = refreshCacheJob(j)
+			if j.Status != "accepted" {
+				return
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if j, e := readJob(id); e == nil && j.Status == "accepted" {
+		j.Status = "failed"
+		j.Message = "清理结果未知，请查看大屏状态后再重试"
+		j.UpdatedAt = time.Now()
+		_ = saveJob(j)
+	}
+}
+
+func (s *service) recoverCacheJobs() {
+	entries, err := os.ReadDir(filepath.Join(stateDir, "terminal-jobs"))
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		if !jobIDPattern.MatchString(id) {
+			continue
+		}
+		j, e := readJob(id)
+		if e != nil || j.Type != "cache-clear" || j.Status != "accepted" {
+			continue
+		}
+		if refreshCacheJob(j).Status != "accepted" {
+			continue
+		}
+		if req, readErr := readRequestID(filepath.Join(stateDir, "cache-clear.processing")); readErr == nil && req == id {
+			go s.watchCacheResult(id)
+			continue
+		}
+		if req, readErr := readRequestID(filepath.Join(stateDir, "cache-clear.request")); readErr == nil && req == id {
+			go s.stopBrowserForCache(id)
+			continue
+		}
+		j.Status = "failed"
+		j.Message = "服务重启时清理任务已中断，没有自动重试"
+		j.UpdatedAt = time.Now()
+		_ = saveJob(j)
+	}
+}
+
+func refreshCacheJob(j job) job {
+	paths := []string{filepath.Join(stateDir, "terminal-jobs", j.ID+".result.json"), filepath.Join(stateDir, "cache-clear.result")}
+	for _, path := range paths {
+		if b, err := os.ReadFile(path); err == nil {
+			var res struct {
+				ID    string `json:"id"`
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(b, &res) == nil && res.ID == j.ID {
+				j.Status = "completed"
+				j.Message = "网页缓存已清理，大屏正在恢复"
+				if !res.OK {
+					j.Status = "failed"
+					j.Message = res.Error
+				}
+				j.UpdatedAt = time.Now()
+				_ = saveJob(j)
+				if path == paths[1] {
+					_ = writeBytesAtomic(paths[0], b, 0600)
+				}
+				return j
+			}
+		}
+	}
+	return j
+}
+
+func readRequestID(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	err = json.Unmarshal(b, &req)
+	if err != nil || !jobIDPattern.MatchString(req.ID) {
+		return "", fmt.Errorf("invalid cache request")
+	}
+	return req.ID, nil
+}
+func removeRequestForID(path, id string) error {
+	found, err := readRequestID(path)
+	if err != nil {
+		return err
+	}
+	if found == id {
+		return os.Remove(path)
+	}
+	return nil
+}
+func readJob(id string) (job, error) {
+	var j job
+	b, err := os.ReadFile(filepath.Join(stateDir, "terminal-jobs", id+".json"))
+	if err != nil {
+		return j, err
+	}
+	err = json.Unmarshal(b, &j)
+	return j, err
+}
+func saveJob(j job) error {
+	return writeAtomic(filepath.Join(stateDir, "terminal-jobs", j.ID+".json"), j, 0600)
+}
+func decodeJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(out); err != nil {
+		http.Error(w, "请求内容无效", 400)
+		return err
+	}
+	return nil
+}
+func writeText(path, text string, mode os.FileMode) error {
+	return writeBytesAtomic(path, []byte(text), mode)
+}
+func writeBytesAtomic(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	suffix, err := randomHex(8)
+	if err != nil {
+		return err
+	}
+	tmp := path + "." + suffix + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = os.Chmod(tmp, mode); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+func jsonReply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}

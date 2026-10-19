@@ -4,20 +4,18 @@ export DISPLAY=${DISPLAY:-:0}
 export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
 export GTK_THEME=${GTK_THEME:-Adwaita:light}
 
-# A successful URL change returns 75 only after the GTK application has
-# destroyed its whole window tree and left its event loop.  Keep this small
-# supervisor outside GTK so Chromium is never restarted under a live menu.
+# Browser restarts happen only after GTK has destroyed its full window tree.
 set +e
-python3 /usr/local/bin/screen-settings-gtk.py "$@"
+python3 /usr/local/bin/screen-settings-gtk.py "$@" >/dev/null
 status=$?
 set -e
 if [ "$status" -eq 75 ]; then
-  user=$(id -un)
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 5 pkill -u "$user" -x chromium || true
-  else
-    pkill -u "$user" -x chromium || true
-  fi
+  /usr/local/bin/screen-kiosk-clear-cache --stop-browser || echo "Unable to stop the kiosk Chromium profile" >&2
+  exit 0
+fi
+if [ "$status" -eq 76 ]; then
+  /usr/local/bin/screen-kiosk-clear-cache --stop-browser || echo "Unable to stop the kiosk Chromium profile" >&2
+  # The session owns cleanup and starts the screen again after Chromium exits.
   exit 0
 fi
 exit "$status"

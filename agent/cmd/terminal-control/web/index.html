@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" media="(max-width: 700px)" content="#f6f8fb">
+  <meta name="theme-color" media="(min-width: 701px)" content="#ffffff">
+  <base href="./">
+  <title>终端设置</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="大屏终端设置首页">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"></rect><path d="M9 20h6M12 16v4"></path></svg></span>
+        <span><strong>大屏控制</strong><small>终端设置</small></span>
+        <span class="mobile-device-ip">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg>
+          <span>设备 IP</span><strong id="mobileIp">读取中…</strong>
+        </span>
+      </a>
+      <nav class="primary-nav" aria-label="设置分区">
+        <button class="nav-item" type="button" data-page="screen" aria-controls="page-screen" aria-current="page">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg><span>大屏设置</span>
+        </button>
+        <button class="nav-item" type="button" data-page="input" aria-controls="page-input">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 9h.01M11 9h.01M15 9h.01M7 12h.01M11 12h.01M15 12h.01M8 16h8"></path></svg><span>文字输入</span>
+        </button>
+        <button class="nav-item" type="button" data-page="maintenance" aria-controls="page-maintenance">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"></path><path d="m19 13.5 1.2.9-1.5 2.6-1.4-.6a7.8 7.8 0 0 1-1.4.8l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.8l-1.3.6-1.5-2.6 1.2-.9a7 7 0 0 1 0-1.7l-1.2-.9 1.5-2.6 1.3.6a7.8 7.8 0 0 1 1.5-.8l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.4.8l1.4-.6 1.5 2.6-1.2.9a7 7 0 0 1 0 1.7Z" transform="translate(-1 -1)"></path></svg><span>设备维护</span>
+        </button>
+      </nav>
+      <section class="sidebar-device" aria-label="设备身份">
+        <div class="device-label">当前终端</div>
+        <strong id="sideIp">正在读取 IP…</strong>
+        <span id="sideHostname">设备名称读取中</span>
+        <div class="side-version"><span>终端版本</span><b id="sideVersion">读取中</b></div>
+      </section>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="page-heading">
+          <div class="eyebrow">SCREEN KIOSK / CONTROL</div>
+          <h1 id="pageTitle">大屏设置</h1>
+          <p id="pageDescription">管理当前大屏网址与设备信息。</p>
+        </div>
+        <div class="top-device" aria-label="终端摘要">
+          <span class="top-device-label">设备 IP</span>
+          <strong id="topIp">读取中…</strong>
+          <span id="topHostname">终端信息加载中</span>
+        </div>
+      </header>
+
+      <div id="pageStatus" class="page-status" role="status" aria-live="polite" hidden></div>
+
+      <main class="workspace">
+        <section id="page-screen" class="page-section" aria-labelledby="pageTitle">
+          <div class="content-grid">
+            <div class="primary-column">
+              <section class="card current-card">
+                <div class="section-kicker">当前配置</div>
+                <div class="current-heading">
+                  <div>
+                    <h2>启动页面</h2>
+                    <p>设备启动和重新加载时打开的网址。</p>
+                  </div>
+                  <span id="urlState" class="state-badge">读取中</span>
+                </div>
+                <div id="currentUrl" class="current-url">正在读取网址…</div>
+              </section>
+
+              <section id="kioskSection" class="card editor-card">
+                <div class="card-heading">
+                  <div><div class="section-kicker">编辑设置</div><h2>启动地址</h2></div>
+                </div>
+                <label for="kioskUrl">完整网址</label>
+                <input id="kioskUrl" type="url" inputmode="url" placeholder="https://example.org" autocomplete="url">
+                <div class="form-hint">留空保存会显示本地配置提示页。</div>
+                <div class="form-actions">
+                  <button class="primary" id="saveKiosk" type="button">保存并重新加载</button>
+                  <span id="kioskStatus" class="inline-status" role="status" aria-live="polite"></span>
+                </div>
+              </section>
+              <section id="readonlyNotice" class="notice-card" hidden>
+                <strong>只读访问</strong><span>当前账号可以查看终端与网址信息，没有修改大屏设置的权限。</span>
+              </section>
+            </div>
+
+            <aside class="secondary-column">
+              <section class="card detail-card">
+                <div class="section-kicker">设备身份</div>
+                <h2>终端摘要</h2>
+                <dl id="deviceDetails" class="detail-list">
+                  <div><dt>设备 IP</dt><dd>读取中…</dd></div>
+                  <div><dt>主机名</dt><dd>读取中…</dd></div>
+                  <div><dt>终端版本</dt><dd>读取中…</dd></div>
+                  <div><dt>Agent 版本</dt><dd>读取中…</dd></div>
+                </dl>
+              </section>
+              <section class="card help-card">
+                <div class="help-mark" aria-hidden="true">i</div>
+                <div><h2>应用方式</h2><p>保存后会立即应用新网址并重新打开大屏。</p></div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section id="page-input" class="page-section" aria-labelledby="pageTitle" hidden>
+          <div class="content-grid input-grid">
+            <section id="inputSection" class="card input-card">
+              <div class="section-kicker">键盘辅助</div>
+              <h2>向大屏输入文字</h2>
+              <p>先让大屏页面中的输入框获得焦点，再在这里输入内容并发送。</p>
+              <label for="inputText">输入内容</label>
+              <textarea id="inputText" maxlength="4096" placeholder="输入要发送到大屏的文字"></textarea>
+              <div class="form-actions input-actions">
+                <button class="primary" id="sendText" type="button">发送文字</button>
+                <button class="secondary" id="sendEnter" type="button">发送回车</button>
+                <button class="secondary" id="clearInput" type="button">清空输入框</button>
+                <span id="inputStatus" class="inline-status" role="status" aria-live="polite"></span>
+              </div>
+            </section>
+            <aside class="secondary-column">
+              <section class="card help-card">
+                <div class="help-mark" aria-hidden="true">i</div>
+                <div><h2>使用提示</h2><p>文字会粘贴到大屏当前有焦点的页面控件。发送前请确认目标输入框已在大屏上选中。</p></div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section id="page-maintenance" class="page-section" aria-labelledby="pageTitle" hidden>
+          <div class="content-grid maintenance-grid">
+            <div class="primary-column">
+              <section id="cacheSection" class="card maintenance-card">
+                <div class="section-kicker">浏览器维护</div>
+                <h2>清理网页缓存</h2>
+                <p>清理缓存的网页资源，保留登录状态和网站本地配置。大屏画面会短暂中断后恢复。</p>
+                <div class="form-actions">
+                  <button class="secondary" id="clearCache" type="button">清理缓存并重新打开大屏</button>
+                  <span id="cacheStatus" class="inline-status" role="status" aria-live="polite"></span>
+                </div>
+              </section>
+              <section id="agentSection" class="card agent-card">
+                <div class="section-kicker">连接配置</div>
+                <h2>运维平台地址</h2>
+                <p>更新终端连接的运维服务端。保存后 Agent 会重新连接。</p>
+                <div class="agent-state" aria-live="polite">
+                  <div><span>连接状态</span><strong id="agentConnectionState" data-state="unknown">状态未知</strong></div>
+                  <div><span>绑定状态</span><strong id="agentBindingState" data-state="unknown">暂无法确认</strong></div>
+                </div>
+                <label for="agentUrl">服务端网址</label>
+                <input id="agentUrl" type="url" inputmode="url" placeholder="https://ops.example.org" autocomplete="url">
+                <div class="form-actions">
+                  <button class="primary" id="saveAgent" type="button">保存并重新连接</button>
+                  <span id="agentStatus" class="inline-status" role="status" aria-live="polite"></span>
+                </div>
+              </section>
+            </div>
+            <aside class="secondary-column">
+              <section class="card detail-card">
+                <div class="section-kicker">版本信息</div>
+                <h2>运行组件</h2>
+                <dl id="versionDetails" class="detail-list">
+                  <div><dt>终端系统</dt><dd>读取中…</dd></div>
+                  <div><dt>Agent</dt><dd>读取中…</dd></div>
+                  <div><dt>安装来源</dt><dd>读取中…</dd></div>
+                </dl>
+              </section>
+            </aside>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -62,6 +62,30 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertFalse(any(window.get_visible() for window in Gtk.Window.list_toplevels()))
         browser.assert_not_called()
 
+    def test_empty_url_save_clears_config_and_requests_restart(self):
+        app = settings.SettingsApplication(); app.open("url")
+        root, child = app.window, app.window.url_window
+        original_open = builtins.open
+        with tempfile.NamedTemporaryFile() as target, patch("builtins.open", lambda *args, **kwargs: original_open(target.name, *args[1:], **kwargs)), patch.object(root, "get_application", return_value=app):
+            child.entry.set_text("   ")
+            child.save(None)
+            self.assertEqual(Path(target.name).read_text(), "\n")
+        self.assertTrue(app.restart_browser)
+        self.assertIsNone(app.window)
+        self.assertFalse(child.get_visible())
+
+    def test_url_editor_has_browser_maintenance_area_without_changing_home_menu(self):
+        parent = settings.Settings(); parent.show_all(); parent.activate(None, "url")
+        child = parent.url_window
+        self.assertEqual(child.get_title(), "大屏设置")
+        self.assertEqual(child.clear_cache_button.get_label(), "清理网页缓存并重新加载")
+        def labels(widget):
+            values = [widget.get_text()] if isinstance(widget, Gtk.Label) else []
+            if isinstance(widget, Gtk.Container):
+                for nested in widget.get_children(): values.extend(labels(nested))
+            return values
+        self.assertTrue(any("保留登录状态和网站本地配置" in text for text in labels(child)))
+
     def test_successful_owner_run_requests_launcher_restart_after_return(self):
 
         class FakeApplication:
@@ -104,16 +128,19 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                 path.write_text(contents, encoding="utf-8")
                 path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
-            command("python3", "#!/bin/sh\nprintf 'gtk-exited\\n' >> \"$EVENT_LOG\"\nexit 75\n")
-            command("id", "#!/bin/sh\nprintf 'screen\\n'\n")
-            command("timeout", "#!/bin/sh\nshift\nexec \"$@\"\n")
-            command("pkill", "#!/bin/sh\nprintf 'browser-restarted\\n' >> \"$EVENT_LOG\"\n")
+            command("python3", "#!/bin/sh\nif [ \"$1\" = /usr/local/bin/screen-settings-gtk.py ]; then printf 'gtk-exited\\n' >> \"$EVENT_LOG\"; exit 75; fi\nprintf 'pid-not-found\\n'\n")
+            command("id", "#!/bin/sh\nprintf '1000\\n'\n")
+            command("cache-helper", "#!/bin/sh\nprintf 'stop-browser\\n' >> \"$EVENT_LOG\"\n")
+            launcher_copy = temporary_path / "screen-settings"
+            launcher_copy.write_text(launcher.read_text(encoding="utf-8").replace(
+                "/usr/local/bin/screen-kiosk-clear-cache", str(temporary_path / "cache-helper")), encoding="utf-8")
+            launcher_copy.chmod(launcher_copy.stat().st_mode | stat.S_IXUSR)
             environment = os.environ.copy()
             environment.update({"PATH": str(temporary_path), "EVENT_LOG": str(log)})
-            result = subprocess.run(["/bin/sh", str(launcher)], env=environment, capture_output=True, text=True)
+            result = subprocess.run(["/bin/sh", str(launcher_copy)], env=environment, capture_output=True, text=True)
             events = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(events, ["gtk-exited", "browser-restarted"])
+        self.assertEqual(events, ["gtk-exited", "stop-browser"])
 
     def test_launcher_does_not_restart_for_normal_remote_exit(self):
         launcher = Path(__file__).resolve().parents[1] / "assets" / "screen-settings"
@@ -195,16 +222,17 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             ])
             run = subprocess.run(["dbus-run-session", "--", "bash", "-c", remote_script], env=environment, capture_output=True, text=True, timeout=12)
             self.assertEqual(run.returncode, 0, run.stderr)
-            fake_pkill = temporary_path / "pkill"
-            fake_pkill.write_text("#!/bin/sh\nprintf 'pkill\\n' >> \"$EVENT_LOG\"\n", encoding="utf-8")
-            fake_pkill.chmod(fake_pkill.stat().st_mode | stat.S_IXUSR)
             launcher = temporary_path / "screen-settings"
-            launcher.write_text(launcher_source.replace("/usr/local/bin/screen-settings-gtk.py", str(runner)), encoding="utf-8")
+            fake_helper = temporary_path / "cache-helper"
+            fake_helper.write_text("#!/bin/sh\nprintf 'stop-browser\\n' >> \"$EVENT_LOG\"\n", encoding="utf-8")
+            fake_helper.chmod(fake_helper.stat().st_mode | stat.S_IXUSR)
+            launcher.write_text(launcher_source.replace("/usr/local/bin/screen-settings-gtk.py", str(runner)).replace(
+                "/usr/local/bin/screen-kiosk-clear-cache", str(fake_helper)), encoding="utf-8")
             launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
             environment["PATH"] = str(temporary_path) + os.pathsep + environment["PATH"]
             run = subprocess.run(["xvfb-run", "-a", "dbus-run-session", "--", "/bin/sh", str(launcher), str(source), str(target), str(result), "success"], env=environment, capture_output=True, text=True, timeout=12)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(events.read_text(encoding="utf-8").splitlines(), ["pkill"])
+            self.assertEqual(events.read_text(encoding="utf-8").splitlines(), ["stop-browser"])
 
 
 if __name__ == "__main__":

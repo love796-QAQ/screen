@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>大屏尚未配置</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 36px; background: #f6f8fb; color: #182334; font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    main { width: min(760px, 100%); padding: 52px 56px 32px; border: 1px solid #e0e7f0; border-radius: 26px; background: #fff; }
+    .icon { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 22px; background: #e9f2ff; color: #2e6fce; margin-bottom: 28px; }
+    .eyebrow { color: #66809e; font-size: 14px; font-weight: 700; letter-spacing: 2px; }
+    h1 { margin: 12px 0 16px; font-size: clamp(28px, 3vw, 38px); line-height: 1.4; }
+    .description { color: #6b7788; font-size: 18px; line-height: 1.9; margin: 0; }
+    .guide { margin: 32px 0; padding: 24px; border: 1px solid #e0e7f0; border-radius: 18px; background: #f6f8fb; }
+    .shortcut { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: #536174; font-size: 17px; }
+    kbd { font-size: 17px; font-weight: 600; font-family: inherit; background: #fff; color: #2e6fce; border: 1px solid #d5dde8; border-bottom-width: 3px; padding: 8px 13px; border-radius: 9px; }
+    .steps { margin: 18px 0 0; color: #637186; font-size: 16px; line-height: 1.9; }
+    footer { border-top: 1px solid #e4e9f0; padding-top: 22px; color: #8a96a6; font-size: 14px; line-height: 1.7; }
+    @media (max-width: 600px) { body { padding: 20px; } main { padding: 30px 24px 24px; } .guide { padding: 18px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="icon" aria-hidden="true"><svg width="38" height="38" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="32" height="23" rx="4"/><path d="M14 35h12M20 29v6M14 17h12M20 11v12"/></svg></div>
+    <div class="eyebrow">大屏终端 · 初始设置</div>
+    <h1>大屏尚未配置</h1>
+    <p class="description">请先设置大屏网址，完成配置后即可展示内容。</p>
+    <section class="guide" aria-label="配置方法">
+      <div class="shortcut">按下 <kbd>Ctrl</kbd><span>+</span><kbd>Alt</kbd><span>+</span><kbd>S</kbd> 打开设置</div>
+      <p class="steps">选择「大屏设置」，输入大屏地址并保存。<br>如需联网，请先在设置中完成网络配置。</p>
+    </section>
+    <footer>保存后将自动打开大屏，下次启动无需重复配置。</footer>
+  </main>
+</body>
+</html>

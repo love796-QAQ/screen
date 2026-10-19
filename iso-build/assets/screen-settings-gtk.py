@@ -8,9 +8,11 @@ import subprocess
 import sys
 import ctypes
 import hashlib
+import json
 import threading
 import time
 import weakref
+import uuid
 from urllib.parse import urlsplit, urlunsplit
 
 import gi
@@ -1014,6 +1016,75 @@ class NetworkStatusWindow(Gtk.Window):
         return False
 
 
+class WebAccessWindow(Gtk.Window):
+    def __init__(self, parent=None):
+        super().__init__()
+        self.parent_window = parent
+        self.set_title("Web 设置")
+        self.set_default_size(620, 300)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_resizable(False)
+        self.set_decorated(False)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        if parent is not None:
+            self.set_transient_for(parent)
+        self.connect("key-press-event", self.on_key_press)
+        self.get_style_context().add_class("dialog-window")
+        make_rounded_window(self, radius=20, inset=0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.get_style_context().add_class("dialog-panel")
+        self.add(panel)
+        title = Gtk.Label(label="Web 设置")
+        title.set_xalign(0)
+        title.get_style_context().add_class("dialog-title")
+        panel.pack_start(title, False, False, 0)
+        self.address = Gtk.Label()
+        self.address.set_xalign(0)
+        self.address.set_selectable(True)
+        self.address.set_margin_top(16)
+        self.address.get_style_context().add_class("dialog-text")
+        panel.pack_start(self.address, False, False, 0)
+        hint = Gtk.Label(label="在与大屏相同的私有局域网中打开上方地址即可使用，无需配对。")
+        hint.set_xalign(0)
+        hint.set_line_wrap(True)
+        hint.set_margin_top(12)
+        hint.get_style_context().add_class("dialog-text")
+        panel.pack_start(hint, False, False, 0)
+        self.status = Gtk.Label()
+        self.status.set_xalign(0)
+        self.status.set_margin_top(8)
+        self.status.get_style_context().add_class("dialog-text")
+        panel.pack_start(self.status, False, False, 0)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.set_halign(Gtk.Align.END)
+        footer.set_margin_top(24)
+        refresh = Gtk.Button(label="刷新地址")
+        refresh.get_style_context().add_class("secondary-button")
+        refresh.connect("clicked", self.refresh_addresses)
+        close = Gtk.Button(label="关闭")
+        close.get_style_context().add_class("primary-button")
+        close.connect("clicked", lambda *_: self.destroy())
+        footer.pack_start(refresh, False, False, 0)
+        footer.pack_start(close, False, False, 0)
+        panel.pack_end(footer, False, False, 0)
+        self.refresh_addresses()
+
+    def on_key_press(self, _widget, event):
+        if event.keyval == Gdk.KEY_Escape:
+            return close_window(self)
+        return False
+
+    def refresh_addresses(self, *_args):
+        try:
+            found = re.findall(r"inet (\d+(?:\.\d+){3})/", subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True, timeout=3, check=True).stdout)
+            addresses = list(dict.fromkeys(found))
+            self.address.set_text("访问地址：" + (" / ".join("http://%s/" % ip for ip in addresses) if addresses else "请先连接网络，再查看当前网络状态中的 IPv4 地址。"))
+            self.status.set_text("在同一私有局域网内打开地址即可，无需配对。")
+        except Exception as exc:
+            self.address.set_text("暂时无法读取本机地址，请查看当前网络状态。")
+            self.status.set_text(str(exc))
+
+
 class Settings(Gtk.Window):
     def __init__(self):
         super().__init__()
@@ -1023,6 +1094,7 @@ class Settings(Gtk.Window):
         self.info_window = None
         self.url_window = None
         self.network_window = None
+        self.web_window = None
         self.set_title("设置中心")
         self.set_default_size(820, 590)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1060,7 +1132,7 @@ class Settings(Gtk.Window):
         panel.pack_start(grid, True, True, 0)
         cards = [
             ("⚙", "网络设置", "配置 Wi‑Fi、有线网络、固定 IP 和 DNS", "network", ""),
-            ("↗", "大屏网址设置", "修改启动后打开的大屏地址", "url", "green"),
+            ("↗", "大屏设置", "修改启动后打开的大屏地址", "url", "green"),
             ("↕", "当前网络状态", "查看当前活动网卡和 IPv4 地址", "status", "amber"),
             ("i", "系统版本", "查看当前安装器和系统版本", "version", "violet"),
         ]
@@ -1121,7 +1193,7 @@ class Settings(Gtk.Window):
         self.connect("destroy", self.destroy_children)
 
     def destroy_children(self, *_args):
-        for child in (self.info_window, self.url_window, self.network_window):
+        for child in (self.info_window, self.url_window, self.network_window, self.web_window):
             if child is not None:
                 child.destroy()
 
@@ -1164,6 +1236,9 @@ class Settings(Gtk.Window):
         if action == "network":
             self.show_child("network_window", lambda: NetworkMenu(self))
             return
+        if action == "webcontrol":
+            self.show_child("web_window", lambda: WebAccessWindow(self))
+            return
 
     def show_info(self, action):
         if action == "status":
@@ -1183,8 +1258,8 @@ class UrlEditor(Gtk.Window):
     def __init__(self, parent=None):
         super().__init__()
         self.parent_window = parent
-        self.set_title("大屏地址设置")
-        self.set_default_size(650, 320)
+        self.set_title("大屏设置")
+        self.set_default_size(650, 450)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(False)
         self.set_decorated(False)
@@ -1199,16 +1274,16 @@ class UrlEditor(Gtk.Window):
             with open("/var/lib/screen-kiosk/kiosk-url", encoding="utf-8") as url_file:
                 current = url_file.read().strip()
         except OSError:
-            current = "http://bucea.base.bjzyix.com/bucea"
+            current = ""
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("dialog-panel")
         self.add(panel)
-        title = Gtk.Label(label="大屏地址设置")
+        title = Gtk.Label(label="大屏设置")
         title.set_xalign(0)
         title.get_style_context().add_class("dialog-title")
         panel.pack_start(title, False, False, 0)
-        description = Gtk.Label(label="设置设备启动后打开的大屏网址")
+        description = Gtk.Label(label="设置启动后打开的网址；留空保存将显示本地配置提示页")
         description.set_xalign(0)
         description.set_margin_top(7)
         description.get_style_context().add_class("dialog-text")
@@ -1220,6 +1295,7 @@ class UrlEditor(Gtk.Window):
         panel.pack_start(label, False, False, 0)
         self.entry = Gtk.Entry()
         self.entry.set_text(current)
+        self.entry.set_placeholder_text("请输入 http:// 或 https:// 开头的大屏网址")
         self.entry.set_activates_default(True)
         self.entry.get_style_context().add_class("form-entry")
         self.entry.set_margin_top(8)
@@ -1229,6 +1305,35 @@ class UrlEditor(Gtk.Window):
         self.error.set_margin_top(7)
         self.error.get_style_context().add_class("error-text")
         panel.pack_start(self.error, False, False, 0)
+
+        maintenance = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        maintenance.set_margin_top(18)
+        maintenance.get_style_context().add_class("browser-maintenance")
+        maintenance_title = Gtk.Label(label="浏览器维护")
+        maintenance_title.set_xalign(0)
+        maintenance_title.get_style_context().add_class("form-label")
+        maintenance.pack_start(maintenance_title, False, False, 0)
+        maintenance_text = Gtk.Label(label="清理缓存的网页资源，保留登录状态和网站本地配置。画面会短暂中断。")
+        maintenance_text.set_xalign(0)
+        maintenance_text.set_line_wrap(True)
+        maintenance_text.get_style_context().add_class("dialog-text")
+        maintenance.pack_start(maintenance_text, False, False, 0)
+        self.cache_status = Gtk.Label()
+        self.cache_status.set_xalign(0)
+        self.cache_status.set_line_wrap(True)
+        self.cache_status.get_style_context().add_class("dialog-text")
+        maintenance.pack_start(self.cache_status, False, False, 0)
+        self.clear_cache_button = Gtk.Button(label="清理网页缓存并重新加载")
+        self.clear_cache_button.get_style_context().add_class("secondary-button")
+        self.clear_cache_button.set_halign(Gtk.Align.START)
+        self.clear_cache_button.connect("clicked", self.clear_cache)
+        maintenance.pack_start(self.clear_cache_button, False, False, 0)
+        panel.pack_start(maintenance, False, False, 0)
+        if parent is not None:
+            application = parent.get_application()
+            result_id = getattr(application, "cache_result_id", "")
+            if result_id:
+                self.show_cache_result(result_id)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
@@ -1260,9 +1365,82 @@ class UrlEditor(Gtk.Window):
             return close_window(self)
         return False
 
+    def show_cache_result(self, request_id):
+        result_path = "/var/lib/screen-kiosk/cache-clear.result"
+        try:
+            with open(result_path, encoding="utf-8") as result_file:
+                result = json.load(result_file)
+            if result.get("id") != request_id:
+                return
+            if result.get("ok"):
+                self.cache_status.set_text("网页缓存已清理，正在重新打开大屏。")
+            else:
+                self.cache_status.set_text("清理未完成：" + str(result.get("error", "未知错误")) + "。浏览器将恢复运行。")
+            os.unlink(result_path)
+        except (OSError, ValueError):
+            self.cache_status.set_text("清理请求已提交，但暂未收到完成结果；请稍后检查大屏。")
+
+    def clear_cache(self, _button):
+        for pending_path in (
+            "/var/lib/screen-kiosk/cache-clear.processing",
+            "/var/lib/screen-kiosk/cache-clear.request",
+        ):
+            try:
+                with open(pending_path, encoding="utf-8") as pending_file:
+                    pending = json.load(pending_file)
+                pending_id = pending.get("id", "")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                self.cache_status.set_text("发现无法识别的清理请求，请联系维护人员。")
+                return
+            if not isinstance(pending_id, str) or not re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", pending_id
+            ):
+                self.cache_status.set_text("发现无法识别的清理请求，请联系维护人员。")
+                return
+            self._restart_for_cache_request(pending_id)
+            return
+
+        request_id = str(uuid.uuid4())
+        request_path = "/var/lib/screen-kiosk/cache-clear.request"
+        temporary_path = request_path + "." + request_id + ".tmp"
+        payload = json.dumps({"id": request_id}, ensure_ascii=True).encode("ascii") + b"\n"
+        try:
+            descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as request_file:
+                request_file.write(payload)
+                request_file.flush()
+                os.fsync(request_file.fileno())
+            os.link(temporary_path, request_path)
+            os.unlink(temporary_path)
+        except FileExistsError:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+            self.cache_status.set_text("已有缓存清理请求正在处理，请稍候。")
+            self.clear_cache_button.set_sensitive(False)
+            return
+        except OSError as exc:
+            self.cache_status.set_text("无法提交清理请求：" + str(exc))
+            return
+        self._restart_for_cache_request(request_id)
+
+    def _restart_for_cache_request(self, request_id):
+        parent = self.parent_window
+        if parent is not None:
+            application = parent.get_application()
+            if isinstance(application, SettingsApplication):
+                application.request_cache_clear(request_id)
+            # Destroy every GTK window before the supervisor stops Chromium.
+            parent.destroy()
+        else:
+            self.destroy()
+
     def save(self, _button):
         value = self.entry.get_text().strip()
-        if not value.startswith(("http://", "https://")):
+        if value and not value.startswith(("http://", "https://")):
             self.error.set_text("地址必须以 http:// 或 https:// 开头")
             return
         try:
@@ -1930,6 +2108,8 @@ class SettingsApplication(Gtk.Application):
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.window = None
         self.restart_browser = False
+        self.cache_request_id = ""
+        self.cache_result_id = ""
 
     def do_startup(self):
         """Install the kiosk stylesheet before any application window exists."""
@@ -1939,9 +2119,15 @@ class SettingsApplication(Gtk.Application):
     def request_browser_restart(self):
         self.restart_browser = True
 
+    def request_cache_clear(self, request_id):
+        self.cache_request_id = request_id
+
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
         mode = args[0] if args and args[0] in ("network", "url") else "settings"
+        for index, argument in enumerate(args):
+            if argument == "--cache-result" and index + 1 < len(args):
+                self.cache_result_id = args[index + 1]
         self.open(mode)
         self.activate()
         return 0
@@ -1979,6 +2165,9 @@ def run():
         # Chromium.  A remote Gtk.Application activation has its own app
         # object and therefore cannot produce this status by itself.
         return 75
+    if getattr(app, "cache_request_id", ""):
+        print(app.cache_request_id, flush=True)
+        return 76
     return status
 
 

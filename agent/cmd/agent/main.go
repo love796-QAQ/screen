@@ -733,28 +733,39 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				}
 				// gateway_self is a server-created, narrowly scoped operation.
 				// It must never make loopback available to ordinary tunnel opens.
+				terminalConfig := m.TargetType == "terminal_config"
+				if terminalConfig && (m.Host != "" || m.Target != "" || m.Port != 0) {
+					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "terminal config target must not specify host or port"})
+					continue
+				}
 				gatewaySelf := m.TargetType == "gateway_self"
 				if gatewaySelf && (host != "127.0.0.1" || m.Port != 22) {
 					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "invalid gateway self target"})
 					continue
 				}
-				ip := net.ParseIP(host)
-				if ip == nil {
-					ips, _ := net.LookupIP(host)
-					if len(ips) > 0 {
-						ip = ips[0]
-						host = ip.String()
+				var cc net.Conn
+				var e error
+				if terminalConfig {
+					cc, e = net.DialTimeout("unix", "/run/screen-terminal-control/agent.sock", 10*time.Second)
+				} else {
+					ip := net.ParseIP(host)
+					if ip == nil {
+						ips, _ := net.LookupIP(host)
+						if len(ips) > 0 {
+							ip = ips[0]
+							host = ip.String()
+						}
 					}
+					if ip == nil || (!gatewaySelf && (ip.IsLoopback() || !allowedIP(host, networks))) {
+						_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "target outside allowed networks"})
+						continue
+					}
+					if m.Port < 1 || m.Port > 65535 {
+						_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "invalid port"})
+						continue
+					}
+					cc, e = net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(m.Port)), 10*time.Second)
 				}
-				if ip == nil || (!gatewaySelf && (ip.IsLoopback() || !allowedIP(host, networks))) {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "target outside allowed networks"})
-					continue
-				}
-				if m.Port < 1 || m.Port > 65535 {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "invalid port"})
-					continue
-				}
-				cc, e := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(m.Port)), 10*time.Second)
 				if e != nil {
 					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: e.Error()})
 					continue

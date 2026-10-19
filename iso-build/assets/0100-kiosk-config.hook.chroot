@@ -5,6 +5,7 @@ if ! id screen >/dev/null 2>&1; then
   adduser --disabled-password --gecos 'Public Screen Kiosk' screen
 fi
 install -d -m 0755 /home/screen/.config/openbox /home/screen/.config/gtk-3.0 /var/lib/screen-kiosk
+install -d -o screen -g screen -m 0750 /home/screen/.config/canteen-agent
 cp /etc/skel/.config/openbox/rc.xml /home/screen/.config/openbox/rc.xml
 cp /etc/skel/.config/gtk-3.0/gtk.css /home/screen/.config/gtk-3.0/gtk.css
 usermod -aG video,audio,render screen

@@ -54,6 +54,10 @@ mkdir -p config/package-lists config/includes.chroot/usr/local/bin \
   config/includes.chroot/etc/skel/.config/gtk-3.0
 
 cp assets/kiosk.list.chroot config/package-lists/kiosk.list.chroot
+mkdir -p config/includes.chroot/usr/local/share/screen-kiosk
+cp assets/unconfigured.html config/includes.chroot/usr/local/share/screen-kiosk/
+install -D -m 0644 assets/chromium-kiosk-policy.json \
+  config/includes.chroot/etc/chromium/policies/managed/screen-kiosk.json
 cp assets/screen-kiosk-session config/includes.chroot/usr/local/bin/
 cp assets/screen-type config/includes.chroot/usr/local/bin/
 cp assets/close-config-on-browser-focus config/includes.chroot/usr/local/bin/
@@ -63,6 +67,8 @@ cp assets/configure-display-url config/includes.chroot/usr/local/bin/
 cp assets/open-network-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-settings-gtk.py config/includes.chroot/usr/local/bin/
+cp assets/screen-kiosk-clear-cache config/includes.chroot/usr/local/bin/
+chmod 0755 config/includes.chroot/usr/local/bin/screen-kiosk-clear-cache
 cp assets/screen-installer-live.service config/includes.chroot/etc/systemd/system/
 cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
 printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > config/includes.chroot/etc/screen-kiosk-version

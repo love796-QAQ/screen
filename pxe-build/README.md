@@ -7,8 +7,10 @@ PXE 必须使用 `manual-package.sh` 生成的同版本最终 ISO，禁止使用
 ## 在 Debian 构建机上准备文件
 
 ```sh
-sudo ./build-pxe.sh /path/to/screen-kiosk-offline-installer-amd64-v5.iso https://example.com/public-screen ./pxe-root
+sudo ./build-pxe.sh /path/to/screen-kiosk-offline-installer-amd64-v5.iso '' ./pxe-root
 ```
+
+第二个参数留空时，首次启动显示本地配置提示页；也可传入 http(s) 地址预配置大屏。
 
 生成目录中的 `boot.ipxe`、`vmlinuz`、`initrd` 和 `filesystem.squashfs` 需放到 Windows PXE 软件的 TFTP/HTTP 根目录。`boot.ipxe` 会自动使用 DHCP 返回的 PXE 服务器地址，不需要手工填写 IP；网址参数已写入启动脚本。
 

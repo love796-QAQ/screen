@@ -23,11 +23,11 @@
 编辑 `install-screen.sh` 顶部的两个变量：
 
 ```sh
-SCREEN_URL='https://example.com/public-screen'
+SCREEN_URL=''
 ADMIN_USER='screenadmin'
 ```
 
-将网址替换成实际大屏地址。`ADMIN_USER` 是安装完成后用于维护的系统管理员账户；请先在 Debian 安装期间创建同名用户，或改为实际用户名。
+默认留空，首次启动显示本地「大屏尚未配置」页面，按 `Ctrl+Alt+S` 打开设置并配置大屏网址；也可在安装前填写实际大屏地址。`ADMIN_USER` 是安装完成后用于维护的系统管理员账户；请先在 Debian 安装期间创建同名用户，或改为实际用户名。
 
 ## 安装
 
@@ -46,7 +46,7 @@ sudo bash install-screen.sh
 ## 管理与恢复
 
 - 有线/Wi-Fi 配网：按 `Ctrl+Alt+F2`，用管理员登录，执行 `sudo nmtui`；配置完成后按 `Ctrl+Alt+F1` 返回大屏。
-- 修改网址：编辑 `/etc/screen-kiosk.conf` 中的 `SCREEN_URL`，然后 `sudo systemctl restart screen-kiosk`。
+- 修改大屏设置：按 `Ctrl+Alt+S`，选择「大屏设置」，保存后自动打开新地址。
 - 临时退出全屏浏览器：`Alt+F4`。服务会在约 3 秒后自动启动它；维护期间可先 `sudo systemctl stop screen-kiosk`。
 - 恢复大屏：`sudo systemctl start screen-kiosk`。
 
@@ -55,4 +55,3 @@ sudo bash install-screen.sh
 浏览器以无管理员权限的 `screen` 用户运行，禁用首次运行提示、密码保存和下载提示；不保存浏览器会话。系统没有常规桌面菜单。仍应在路由器或防火墙侧限制该设备访问范围，并定期安装安全更新。
 
 脚本不会改动磁盘分区、不会删除用户数据；它会安装必需软件并写入列出的 `/etc` 配置文件。
-

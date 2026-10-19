@@ -8,7 +8,7 @@ ROOTFS=${ROOTFS:-$BUILD/chroot}
 OUT=${OUT:-$BUILD/screen-kiosk-offline-installer-amd64.iso}
 for tool in unsquashfs mksquashfs xorriso mformat mmd mcopy; do command -v "$tool" >/dev/null; done
 test -s "$BUILD/binary/live/filesystem.squashfs"
-test -s "$BUILD/screen-kiosk-url.txt"
+test -f "$BUILD/screen-kiosk-url.txt"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/live" "$STAGE/boot/grub" "$STAGE/EFI/BOOT"
 if [ ! -d "$ROOTFS/etc" ]; then

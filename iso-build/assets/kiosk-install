@@ -36,8 +36,8 @@ if [ -z "$url" ]; then
   url=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^kiosk\.url=//p' | head -n 1)
 fi
 case "$url" in
-  http://*|https://*) ;;
-  *) echo ''; echo 'ERROR: missing valid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1;;
+  ""|http://*|https://*) ;;
+  *) echo ''; echo 'ERROR: invalid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1;;
 esac
 
 boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)

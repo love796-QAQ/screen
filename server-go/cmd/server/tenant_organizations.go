@@ -131,7 +131,7 @@ func (a *app) tenantOrganizations(w http.ResponseWriter, r *http.Request) {
 			actions   []string
 		}{
 			{"Organization administrator", "org_admin", nil},
-			{"Operator", "operator", []string{"organization.read", "department.read", "gateway.read", "gateway.scan", "gateway.diagnose", "gateway.ssh", "device.read", "web_request", "ssh_terminal", "sftp_list", "sftp_download", "sftp_download_zip", "sftp_upload", "audit.read"}},
+			{"Operator", "operator", []string{"organization.read", "department.read", "gateway.read", "gateway.scan", "gateway.diagnose", "gateway.ssh", "device.read", "terminal.read", "web_request", "ssh_terminal", "sftp_list", "sftp_download", "sftp_download_zip", "sftp_upload", "audit.read"}},
 			{"Read only", "readonly", []string{"organization.read", "department.read", "gateway.read", "device.read", "audit.read"}},
 		} {
 			var roleID string

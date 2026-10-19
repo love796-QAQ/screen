@@ -22,12 +22,67 @@ xset s noblank
 openbox &
 unclutter --timeout 1 --hide-on-touch &
 url_file=/var/lib/screen-kiosk/kiosk-url
-default_url=http://bucea.base.bjzyix.com/bucea
+default_url=file:///usr/local/share/screen-kiosk/unconfigured.html
+state_dir=/var/lib/screen-kiosk
+cache_request="$state_dir/cache-clear.request"
+cache_processing="$state_dir/cache-clear.processing"
+cache_result="$state_dir/cache-clear.result"
+consume_cache_request() {
+  [ -f "$cache_request" ] || [ -f "$cache_processing" ] || return 0
+  if [ -f "$cache_request" ]; then
+    mv -f "$cache_request" "$cache_processing" || return 0
+  fi
+  request_id=$(python3 - "$cache_processing" <<'PY'
+import json, re, sys
+try:
+    value = json.load(open(sys.argv[1], encoding="utf-8"))["id"]
+except Exception:
+    raise SystemExit(1)
+if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value):
+    raise SystemExit(1)
+print(value)
+PY
+  ) || {
+    echo "Invalid kiosk cache-clear request; refusing cleanup" >&2
+    rm -f "$cache_processing"
+    return 0
+  }
+  result_tmp="$cache_result.$request_id.tmp"
+  if /usr/local/bin/screen-kiosk-clear-cache --wait-for-exit; then
+    result_ok=true
+    result_error=''
+  else
+    result_ok=false
+    result_error='缓存目录不可安全清理，请联系维护人员'
+  fi
+  if ! python3 - "$request_id" "$result_ok" "$result_error" "$result_tmp" <<'PY'
+import json, os, sys
+request_id, ok, error, path = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as output:
+    json.dump({"id": request_id, "ok": ok == "true", "error": error}, output, ensure_ascii=False)
+    output.write("\n")
+    output.flush()
+    os.fsync(output.fileno())
+os.chmod(path, 0o600)
+PY
+  then
+    echo "Unable to write kiosk cache-clear result" >&2
+    rm -f "$result_tmp"
+    rm -f "$cache_processing"
+    return 0
+  fi
+  if ! mv -f "$result_tmp" "$cache_result"; then
+    echo "Unable to publish kiosk cache-clear result" >&2
+    rm -f "$result_tmp"
+  fi
+  rm -f "$cache_processing" || true
+}
 while :; do
+  consume_cache_request || echo "Unable to consume kiosk cache-clear request" >&2
   # 每次重启都重新读取网址，保证 configure-display-url 的修改能生效
   url=$(cat "$url_file" 2>/dev/null || printf '%s' "$default_url")
   case "$url" in http://*|https://*) ;; *) url="$default_url";; esac
   # 不用 --incognito：大屏网页的配置（localStorage/cookie）需要持久保存在本地
-  chromium --kiosk --disk-cache-size=268435456 --media-cache-size=67108864 --disable-background-networking --disable-sync --disable-translate --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication --no-pings --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir=/var/lib/screen-kiosk/chromium-profile "$url"
+  chromium --kiosk --disk-cache-size=268435456 --media-cache-size=67108864 --disable-background-networking --disable-sync --disable-translate --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication --no-pings --no-first-run --no-default-browser-check --disable-session-crashed-bubble --user-data-dir=/var/lib/screen-kiosk/chromium-profile "$url" || true
   sleep 3
 done

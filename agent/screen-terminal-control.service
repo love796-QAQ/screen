@@ -1,0 +1,28 @@
+[Unit]
+Description=Screen terminal Web settings
+After=network.target screen-kiosk.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=screen
+Group=screen
+RuntimeDirectory=screen-terminal-control
+RuntimeDirectoryMode=0750
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/screen/.Xauthority
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStart=/usr/local/bin/screen-terminal-control
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/screen-kiosk /home/screen/.config/canteen-agent /run/screen-terminal-control
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

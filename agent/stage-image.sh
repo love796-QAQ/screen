@@ -7,6 +7,8 @@ target=$(CDPATH= cd -- "$target" && pwd -P)
 [ "$target" != / ] || { echo 'image root must not be /' >&2; exit 1; }
 binary=${CANTEEN_AGENT_BINARY:-$source_dir/dist/canteen-agent-linux-amd64}
 [ -s "$binary" ] || { echo "build the Agent first: $binary" >&2; exit 1; }
+terminal_binary=${SCREEN_TERMINAL_CONTROL_BINARY:-$source_dir/dist/screen-terminal-control-linux-amd64}
+[ -s "$terminal_binary" ] || { echo "build terminal control first: $terminal_binary" >&2; exit 1; }
 magic=$(od -An -tx1 -N6 "$binary" | tr -d ' \n')
 arch=$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')
 [ "$magic" = 7f454c460201 ] && [ "$arch" = 3e00 ] || {
@@ -26,11 +28,19 @@ if [ -e "$target/etc/canteen-agent/config.json" ] &&
 fi
 install -d -m 0755 "$target/usr/local/bin" "$target/etc/canteen-agent" \
   "$target/etc/systemd/system/multi-user.target.wants" "$target/etc/polkit-1/rules.d"
+screen_ids=$(awk -F: '$1 == "screen" { print $3 ":" $4 }' "$target/etc/passwd")
+[ -n "$screen_ids" ] || { echo 'screen user is missing from image root' >&2; exit 1; }
+install -d -m 0750 "$target/home/screen/.config/canteen-agent"
+chown "$screen_ids" "$target/home/screen/.config/canteen-agent"
 install -m 0755 "$binary" "$target/usr/local/bin/canteen-agent"
+install -m 0755 "$terminal_binary" "$target/usr/local/bin/screen-terminal-control"
 install -m 0644 "$source_dir/config.default.json" "$target/etc/canteen-agent/config.json"
 install -m 0644 "$source_dir/canteen-agent.service" "$target/etc/systemd/system/canteen-agent.service"
+install -m 0644 "$source_dir/screen-terminal-control.service" "$target/etc/systemd/system/screen-terminal-control.service"
 install -m 0644 "$source_dir/49-screen-agent.rules" "$target/etc/polkit-1/rules.d/49-screen-agent.rules"
-sed -i 's/\r$//' "$target/etc/systemd/system/canteen-agent.service" "$target/etc/polkit-1/rules.d/49-screen-agent.rules"
+sed -i 's/\r$//' "$target/etc/systemd/system/canteen-agent.service" "$target/etc/systemd/system/screen-terminal-control.service" "$target/etc/polkit-1/rules.d/49-screen-agent.rules"
 ln -sfn /etc/systemd/system/canteen-agent.service "$target/etc/systemd/system/multi-user.target.wants/canteen-agent.service"
+ln -sfn /etc/systemd/system/screen-terminal-control.service "$target/etc/systemd/system/multi-user.target.wants/screen-terminal-control.service"
 cmp "$binary" "$target/usr/local/bin/canteen-agent"
+cmp "$terminal_binary" "$target/usr/local/bin/screen-terminal-control"
 printf 'AGENT_IMAGE_STAGE=PASS\n'
