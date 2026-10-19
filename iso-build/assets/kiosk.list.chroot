@@ -28,6 +28,11 @@ unclutter-xfixes
 wmctrl
 xdotool
 xclip
+imagemagick
+dnsmasq-base
+nftables
+qrencode
+iproute2
 openssh-server
 ca-certificates
 locales

@@ -22,6 +22,13 @@ fi
 if [ -s "$target/home/screen/.config/canteen-agent/server-url" ]; then
   echo 'refusing to package a configured server address' >&2; exit 1
 fi
+if { [ -d "$target/var/lib/screen-maintenance" ] &&
+     [ -n "$(find "$target/var/lib/screen-maintenance" -mindepth 1 -print -quit)" ]; } ||
+   [ -e "$target/var/lib/screen-kiosk/maintenance-access.js" ] ||
+   [ -e "$target/var/lib/screen-kiosk/network-pending.json" ]; then
+  echo 'refusing to package maintenance credentials or pending network state' >&2
+  exit 1
+fi
 if [ -e "$target/etc/canteen-agent/config.json" ] &&
    ! cmp -s "$source_dir/config.default.json" "$target/etc/canteen-agent/config.json"; then
   echo 'refusing to replace non-default Agent configuration in an image' >&2; exit 1
@@ -38,6 +45,12 @@ install -m 0644 "$source_dir/config.default.json" "$target/etc/canteen-agent/con
 install -m 0644 "$source_dir/canteen-agent.service" "$target/etc/systemd/system/canteen-agent.service"
 install -m 0644 "$source_dir/screen-terminal-control.service" "$target/etc/systemd/system/screen-terminal-control.service"
 install -m 0644 "$source_dir/49-screen-agent.rules" "$target/etc/polkit-1/rules.d/49-screen-agent.rules"
+install -m 0644 "$source_dir/49-screen-network.rules" "$target/etc/polkit-1/rules.d/49-screen-network.rules"
+install -d -m 0755 "$target/usr/local/lib"
+install -m 0755 "$source_dir/screen-maintenance.py" "$target/usr/local/lib/screen-maintenance.py"
+install -m 0644 "$source_dir/screen-maintenance.service" "$target/etc/systemd/system/screen-maintenance.service"
+sed -i 's/\r$//' "$target/usr/local/lib/screen-maintenance.py" "$target/etc/systemd/system/screen-maintenance.service" "$target/etc/polkit-1/rules.d/49-screen-network.rules"
+ln -sfn /etc/systemd/system/screen-maintenance.service "$target/etc/systemd/system/multi-user.target.wants/screen-maintenance.service"
 sed -i 's/\r$//' "$target/etc/systemd/system/canteen-agent.service" "$target/etc/systemd/system/screen-terminal-control.service" "$target/etc/polkit-1/rules.d/49-screen-agent.rules"
 ln -sfn /etc/systemd/system/canteen-agent.service "$target/etc/systemd/system/multi-user.target.wants/canteen-agent.service"
 ln -sfn /etc/systemd/system/screen-terminal-control.service "$target/etc/systemd/system/multi-user.target.wants/screen-terminal-control.service"

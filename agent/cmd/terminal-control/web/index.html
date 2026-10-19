@@ -18,24 +18,20 @@
         <span><strong>大屏控制</strong><small>终端设置</small></span>
         <span class="mobile-device-ip">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg>
-          <span>设备 IP</span><strong id="mobileIp">读取中…</strong>
+          <span>设备 IP</span><strong id="mobileIp">读取中…</strong><small id="mobileHostname"></small>
         </span>
       </a>
       <nav class="primary-nav" aria-label="设置分区">
         <button class="nav-item" type="button" data-page="screen" aria-controls="page-screen" aria-current="page">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg><span>大屏设置</span>
         </button>
-        <button class="nav-item" type="button" data-page="input" aria-controls="page-input">
-          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 9h.01M11 9h.01M15 9h.01M7 12h.01M11 12h.01M15 12h.01M8 16h8"></path></svg><span>文字输入</span>
-        </button>
         <button class="nav-item" type="button" data-page="maintenance" aria-controls="page-maintenance">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"></path><path d="m19 13.5 1.2.9-1.5 2.6-1.4-.6a7.8 7.8 0 0 1-1.4.8l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.8l-1.3.6-1.5-2.6 1.2-.9a7 7 0 0 1 0-1.7l-1.2-.9 1.5-2.6 1.3.6a7.8 7.8 0 0 1 1.5-.8l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.4.8l1.4-.6 1.5 2.6-1.2.9a7 7 0 0 1 0 1.7Z" transform="translate(-1 -1)"></path></svg><span>设备维护</span>
         </button>
+        <button class="nav-item" type="button" data-page="network" aria-controls="page-network"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="6" rx="1"></rect><path d="M12 9v5M5 14h14M5 14v3M12 14v3M19 14v3"></path><path d="M3 17h4v4H3zM10 17h4v4h-4zM17 17h4v4h-4z"></path></svg><span>网络设置</span></button>
+        <button class="nav-item" type="button" data-page="remote" aria-controls="page-remote"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4M9 8l6 3-6 3z"></path></svg><span>远程大屏</span></button>
       </nav>
       <section class="sidebar-device" aria-label="设备身份">
-        <div class="device-label">当前终端</div>
-        <strong id="sideIp">正在读取 IP…</strong>
-        <span id="sideHostname">设备名称读取中</span>
         <div class="side-version"><span>终端版本</span><b id="sideVersion">读取中</b></div>
       </section>
     </aside>
@@ -58,7 +54,7 @@
 
       <main class="workspace">
         <section id="page-screen" class="page-section" aria-labelledby="pageTitle">
-          <div class="content-grid">
+          <div class="content-grid settings-grid">
             <div class="primary-column">
               <section class="card current-card">
                 <div class="section-kicker">当前配置</div>
@@ -89,51 +85,12 @@
               </section>
             </div>
 
-            <aside class="secondary-column">
-              <section class="card detail-card">
-                <div class="section-kicker">设备身份</div>
-                <h2>终端摘要</h2>
-                <dl id="deviceDetails" class="detail-list">
-                  <div><dt>设备 IP</dt><dd>读取中…</dd></div>
-                  <div><dt>主机名</dt><dd>读取中…</dd></div>
-                  <div><dt>终端版本</dt><dd>读取中…</dd></div>
-                  <div><dt>Agent 版本</dt><dd>读取中…</dd></div>
-                </dl>
-              </section>
-              <section class="card help-card">
-                <div class="help-mark" aria-hidden="true">i</div>
-                <div><h2>应用方式</h2><p>保存后会立即应用新网址并重新打开大屏。</p></div>
-              </section>
-            </aside>
-          </div>
-        </section>
 
-        <section id="page-input" class="page-section" aria-labelledby="pageTitle" hidden>
-          <div class="content-grid input-grid">
-            <section id="inputSection" class="card input-card">
-              <div class="section-kicker">键盘辅助</div>
-              <h2>向大屏输入文字</h2>
-              <p>先让大屏页面中的输入框获得焦点，再在这里输入内容并发送。</p>
-              <label for="inputText">输入内容</label>
-              <textarea id="inputText" maxlength="4096" placeholder="输入要发送到大屏的文字"></textarea>
-              <div class="form-actions input-actions">
-                <button class="primary" id="sendText" type="button">发送文字</button>
-                <button class="secondary" id="sendEnter" type="button">发送回车</button>
-                <button class="secondary" id="clearInput" type="button">清空输入框</button>
-                <span id="inputStatus" class="inline-status" role="status" aria-live="polite"></span>
-              </div>
-            </section>
-            <aside class="secondary-column">
-              <section class="card help-card">
-                <div class="help-mark" aria-hidden="true">i</div>
-                <div><h2>使用提示</h2><p>文字会粘贴到大屏当前有焦点的页面控件。发送前请确认目标输入框已在大屏上选中。</p></div>
-              </section>
-            </aside>
           </div>
         </section>
 
         <section id="page-maintenance" class="page-section" aria-labelledby="pageTitle" hidden>
-          <div class="content-grid maintenance-grid">
+          <div class="content-grid maintenance-grid settings-grid">
             <div class="primary-column">
               <section id="cacheSection" class="card maintenance-card">
                 <div class="section-kicker">浏览器维护</div>
@@ -160,18 +117,34 @@
                 </div>
               </section>
             </div>
-            <aside class="secondary-column">
-              <section class="card detail-card">
-                <div class="section-kicker">版本信息</div>
-                <h2>运行组件</h2>
-                <dl id="versionDetails" class="detail-list">
-                  <div><dt>终端系统</dt><dd>读取中…</dd></div>
-                  <div><dt>Agent</dt><dd>读取中…</dd></div>
-                  <div><dt>安装来源</dt><dd>读取中…</dd></div>
-                </dl>
-              </section>
-            </aside>
+
           </div>
+        </section>
+
+        <section id="page-network" class="page-section" aria-labelledby="pageTitle" hidden>
+          <div class="content-grid">
+            <div class="primary-column">
+              <section class="card"><div class="card-heading"><div><div class="section-kicker">网络连接</div><h2>接口状态</h2></div><button class="secondary" id="refreshNetwork" type="button">刷新</button></div><div id="networkDevices" class="network-devices" aria-live="polite">正在读取网络接口…</div></section>
+              <section id="networkManage" class="card"><div class="section-kicker">连接配置</div><h2>设置以太网或 Wi-Fi</h2><label for="netType">网络接口类型</label><select id="netType"><option value="ethernet">以太网</option><option value="wifi">Wi-Fi</option></select><label for="netDevice">设备接口</label><select id="netDevice"></select><div id="wifiFields" hidden><div class="form-actions"><button class="secondary" id="scanWifi" type="button">扫描 Wi-Fi</button><span id="wifiStatus" class="inline-status" role="status"></span></div><label for="wifiNetwork">无线网络</label><input id="wifiNetwork" list="wifiChoices" placeholder="扫描后选择或手动输入 SSID"><datalist id="wifiChoices"></datalist><label for="wifiPassword">Wi-Fi 密码</label><input id="wifiPassword" type="password" autocomplete="new-password" placeholder="仅在本次连接时使用"></div><label for="netMode">地址分配</label><select id="netMode"><option value="dhcp">自动获取（DHCP）</option><option value="static">手动配置 IPv4</option></select><div id="staticFields" hidden><label for="netAddress">IPv4 地址</label><input id="netAddress" inputmode="decimal" placeholder="192.168.1.20"><label for="netPrefix">前缀长度</label><input id="netPrefix" type="number" min="1" max="32" value="24"><label for="netGateway">网关</label><input id="netGateway" inputmode="decimal" placeholder="192.168.1.1"><label for="netDns">DNS 服务器</label><input id="netDns" inputmode="decimal" placeholder="192.168.1.1, 1.1.1.1"></div><p>应用网络更改可能会暂时断开连接。请在终端重新连通后确认；未确认时可恢复此前设置。</p><div class="form-actions"><button class="primary" id="applyNetwork" type="button">应用并等待确认</button><span id="networkStatus" class="inline-status" role="status" aria-live="polite"></span></div></section>
+              <section class="card" id="networkCheckpoint" hidden><div class="section-kicker">待确认更改</div><h2>请确认终端仍可访问</h2><p id="checkpointMessage">网络配置正在应用。确认前可随时恢复原配置；系统也会在倒计时结束后自动回滚。</p><div class="form-actions"><button class="primary" id="confirmNetwork" type="button">连接正常，确认保存</button><button class="secondary" id="restoreNetwork" type="button">恢复原配置</button><button class="secondary" id="newAddressLink" type="button">生成新地址确认链接</button><a id="checkpointLink" hidden></a><strong id="checkpointClock"></strong></div></section>
+            </div>
+            <aside class="secondary-column"><section id="hotspotCard" class="card"><div class="section-kicker">临时维护网络</div><h2>维护热点</h2><p>热点仅用于临时维护连接。密码不会自动显示。</p><div id="hotspotStatus" class="network-devices">正在读取热点状态…</div><label for="hotspotInterface">热点无线接口</label><select id="hotspotInterface"></select><div class="form-actions"><button class="primary" id="startHotspot" type="button">开启热点</button><button class="secondary" id="stopHotspot" type="button">关闭热点</button><button class="secondary" id="revealHotspot" type="button">显示热点凭据</button></div><p id="hotspotCredentials" class="credential-box" hidden></p><span id="hotspotMessage" class="inline-status" role="status" aria-live="polite"></span></section></aside>
+          </div>
+        </section>
+
+        <section id="page-remote" class="page-section" aria-labelledby="pageTitle" hidden>
+          <div class="content-grid remote-grid"><div class="primary-column"><section class="card"><div class="card-heading"><div><div class="section-kicker">远程操作</div><h2>大屏画面</h2></div><button class="secondary" id="refreshScreen" type="button">刷新画面</button></div><p>画面每 5 秒更新一次，仅在本页可见时刷新。点击画面可发送指针位置。</p><div class="remote-frame" id="remoteFrame"><img id="remoteImage" alt="大屏当前画面" hidden><div id="remotePlaceholder">正在等待画面…</div></div><span id="remoteStatus" class="inline-status" role="status" aria-live="polite"></span></section></div><aside id="remoteTextMount" class="secondary-column"><section class="card"><div class="section-kicker">方向与按键</div><h2>远程操作</h2><div class="remote-pad"><button type="button" data-scroll="up" aria-label="向上滚动">↑</button><button type="button" data-scroll="down" aria-label="向下滚动">↓</button></div><div class="form-actions remote-keys"><button class="secondary" data-key="Return" type="button">回车</button><button class="secondary" data-key="Escape" type="button">Esc</button><button class="secondary" data-key="Tab" type="button">Tab</button><button class="secondary" data-key="BackSpace" type="button">退格</button><button class="secondary settings-shortcut" data-key="ctrl+alt+s" type="button" title="Ctrl + Alt + S">&#25171;&#24320;&#35774;&#32622;&#33756;&#21333;</button></div><p>点击画面定位后，可在此滚动、按键和输入文字。</p></section><section id="inputSection" class="card input-card">
+              <div class="section-kicker">键盘辅助</div>
+              <h2>向大屏输入文字</h2>
+              <p>先点击大屏画面中的输入框，再输入并发送文字。</p>
+              <label for="inputText">输入内容</label>
+              <textarea id="inputText" maxlength="4096" placeholder="输入要发送到大屏的文字"></textarea>
+              <div class="form-actions input-actions">
+                <button class="primary" id="sendText" type="button">发送文字</button>
+                <button class="secondary" id="clearInput" type="button">清空输入框</button>
+                <span id="inputStatus" class="inline-status" role="status" aria-live="polite"></span>
+              </div>
+            </section></aside></div>
         </section>
       </main>
     </div>

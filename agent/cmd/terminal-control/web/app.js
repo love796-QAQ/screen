@@ -2,9 +2,11 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const platform = location.pathname.startsWith('/terminal-config/');
+  const platform = /^\/(?:api\/v1\/)?terminal-config\//.test(location.pathname);
+  const pageKey = 'screen-terminal-page:' + location.pathname;
   const jobKey = 'screen-terminal-cache-job:' + location.pathname;
   const agentJobKey = 'screen-terminal-agent-job:' + location.pathname;
+  const checkpointKey = 'screen-terminal-network-checkpoint:' + location.pathname;
   localStorage.removeItem('screen-terminal-control-token');
 
   let caps = { read: true, manage: true, input: true };
@@ -15,9 +17,25 @@
   let agentStatusAbortController = null;
   const pageInfo = {
     screen: { title: '大屏设置', description: '管理当前大屏启动页面与设备信息。' },
-    input: { title: '文字输入', description: '向大屏当前选中的页面控件发送文字或按键。' },
     maintenance: { title: '设备维护', description: '维护浏览器资源缓存与运维平台连接。' },
+    network: { title: '网络设置', description: '查看网络状态，配置以太网、Wi-Fi 与临时维护热点。' },
+    remote: { title: '远程大屏', description: '查看大屏画面并发送点击、滚动、按键和文字。' },
   };
+  let networkDevices = [];
+  let networkTimer = null;
+  let networkBusy = false;
+  let networkGeneration = 0;
+  let checkpointTimer = null;
+  let hotspotBusy = false;
+  let screenshotController = null;
+  const populatedNetworkDevices = new Set();
+  let screenshotTimer = null;
+  let screenshotInFlight = false;
+  let screenshotUrl = null;
+  let lastScreenshotAt = 0;
+  let remoteBusy = false;
+  let screenshotNotBefore = 0;
+  let screenGeometry = { width: 0, height: 0 };
 
   function message(id, text, error = false) {
     const node = $(id);
@@ -67,11 +85,15 @@
     setVisible($('agentSection'), caps.manage);
     setVisible($('cacheSection'), caps.manage);
     setVisible($('inputSection'), caps.input);
+    setVisible($('networkManage'), caps.manage);
+    setVisible($('hotspotCard'), caps.manage);
+    document.querySelectorAll('[data-key], [data-scroll]').forEach((button) => { button.disabled = !caps.input; });
 
     for (const button of document.querySelectorAll('.nav-item')) {
       const allowed = button.dataset.page === 'screen' ||
-        (button.dataset.page === 'input' && caps.input) ||
-        (button.dataset.page === 'maintenance' && caps.manage);
+        (button.dataset.page === 'maintenance' && caps.manage) ||
+        (button.dataset.page === 'network' && (caps.network || caps.manage || caps.read)) ||
+        (button.dataset.page === 'remote' && caps.input);
       setVisible(button, allowed);
     }
   }
@@ -79,10 +101,14 @@
   function activatePage(name) {
     const section = $(`page-${name}`);
     const allowed = name === 'screen' ||
-      (name === 'input' && caps.input) ||
-      (name === 'maintenance' && caps.manage);
+      (name === 'maintenance' && caps.manage) ||
+      (name === 'network' && (caps.network || caps.manage || caps.read)) ||
+      (name === 'remote' && caps.input);
     if (!section || !pageInfo[name] || !allowed) return;
     activePage = name;
+    try { sessionStorage.setItem(pageKey, name); } catch (_) { /* storage may be disabled */ }
+    window.scrollTo(0, 0);
+    if (name !== 'network') { $('hotspotCredentials').textContent = ''; $('hotspotCredentials').hidden = true; }
     section.hidden = false;
     for (const page of document.querySelectorAll('.page-section')) page.hidden = page !== section;
     for (const button of document.querySelectorAll('.nav-item')) {
@@ -92,6 +118,9 @@
     $('pageTitle').textContent = pageInfo[name].title;
     $('pageDescription').textContent = pageInfo[name].description;
     syncAgentStatusPolling(name === 'maintenance');
+    syncNetworkPolling(name === 'network');
+    syncScreenshotPolling(name === 'remote');
+    return true;
   }
 
   function bindNavigation() {
@@ -130,20 +159,12 @@
     const ip = deviceAddress(info.addresses);
     const hostname = info.hostname || '未提供';
     const terminalVersion = info.terminalVersion || info.version || '终端版本未提供';
-    const agentVersion = info.agentVersion || '未提供';
-    $('sideIp').textContent = ip;
     $('mobileIp').textContent = ip;
     $('topIp').textContent = ip;
-    $('sideHostname').textContent = hostname;
+    $('mobileHostname').textContent = hostname;
     $('topHostname').textContent = hostname;
     $('sideVersion').textContent = terminalVersion;
-    updateDetailList('deviceDetails', [
-      ['设备 IP', ip], ['主机名', hostname], ['终端版本', terminalVersion], ['Agent 版本', agentVersion],
-    ]);
-    updateDetailList('versionDetails', [
-      ['终端系统', terminalVersion], ['Agent', agentVersion],
-      ['安装来源', info.installMode || '未提供'], ['构建提交', info.commit || '未提供'],
-    ]);
+
   }
 
   function renderKioskURL(value) {
@@ -217,11 +238,19 @@
 
   async function load() {
     bindNavigation();
+    const hashToken = new URLSearchParams(location.hash.slice(1)).get('network-token');
+    if (hashToken) {
+      try { localStorage.setItem(checkpointKey, JSON.stringify({ token: hashToken, expiresAt: Date.now() + 90000 })); } catch (_) { /* storage may be disabled */ }
+      history.replaceState(null, '', location.pathname + location.search);
+    }
     try {
       if (platform) caps = await request('capabilities');
       configurePermissions();
-      const firstPage = caps.manage ? 'screen' : (caps.input ? 'input' : 'screen');
-      activatePage(firstPage);
+      const firstPage = caps.manage ? 'screen' : (caps.input ? 'remote' : 'screen');
+      let savedPage;
+      try { savedPage = sessionStorage.getItem(pageKey); } catch (_) { /* storage may be disabled */ }
+      if (!activatePage(savedPage)) activatePage(firstPage);
+      restoreNetworkCheckpoint();
 
       const info = await request('info');
       renderInfo(info);
@@ -279,6 +308,8 @@
 
   $('sendText').addEventListener('click', async () => {
     const button = $('sendText');
+    if (remoteBusy) return;
+    setRemoteBusy(true);
     button.disabled = true;
     try {
       await request('input', {
@@ -288,32 +319,37 @@
       });
       message('inputStatus', '文字已发送到大屏。');
       $('inputText').value = '';
+      refreshAfterRemoteAction();
     } catch (error) {
       message('inputStatus', error.message, true);
     } finally {
+      setRemoteBusy(false);
       button.disabled = false;
     }
   });
 
-  async function sendKey(action) {
-    const button = action === 'enter' ? $('sendEnter') : $('clearInput');
+  async function clearFocusedInput() {
+    const button = $('clearInput');
+    if (remoteBusy) return;
+    setRemoteBusy(true);
     button.disabled = true;
     try {
       await request('input', {
         method: 'POST',
         headers: { 'Idempotency-Key': newIdempotencyKey() },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: 'clear' }),
       });
-      message('inputStatus', action === 'enter' ? '已发送回车。' : '已清空当前输入框。');
+      message('inputStatus', '已清空当前输入框。');
+      refreshAfterRemoteAction();
     } catch (error) {
       message('inputStatus', error.message, true);
     } finally {
+      setRemoteBusy(false);
       button.disabled = false;
     }
   }
 
-  $('sendEnter').addEventListener('click', () => sendKey('enter'));
-  $('clearInput').addEventListener('click', () => sendKey('clear'));
+  $('clearInput').addEventListener('click', clearFocusedInput);
 
   async function pollJob(id, started = Date.now(), target = 'cacheStatus') {
     if (Date.now() - started > 15 * 60 * 1000) {
@@ -360,7 +396,217 @@
     }
   });
 
-  document.addEventListener('visibilitychange', () => syncAgentStatusPolling(true));
+  function setBusy(buttons, busy) { for (const button of buttons) if (button) button.disabled = busy; }
+  function setRemoteBusy(busy) {
+    remoteBusy = busy;
+    document.querySelectorAll('[data-key], [data-scroll], #sendText, #clearInput').forEach((button) => { button.disabled = busy || !caps.input; });
+  }
+  function networkPageVisible() { return activePage === 'network' && document.visibilityState === 'visible' && (caps.network || caps.manage || caps.read); }
+  function syncNetworkPolling(immediate = false) {
+    networkGeneration += 1;
+    const generation = networkGeneration;
+    if (networkTimer) clearTimeout(networkTimer);
+    networkTimer = null;
+    if (networkPageVisible()) networkTimer = setTimeout(() => { networkTimer = null; if (generation === networkGeneration) refreshNetwork(); }, immediate ? 0 : 12000);
+  }
+  async function refreshNetwork() {
+    if (!networkPageVisible() || networkBusy) return;
+    networkBusy = true;
+    try {
+      const result = await request('network', { signal: AbortSignal.timeout(8000) });
+      networkDevices = Array.isArray(result.devices) ? result.devices : [];
+      const host = $('networkDevices'); host.replaceChildren();
+      if (!networkDevices.length) host.textContent = '没有可用网络接口。';
+      for (const dev of networkDevices) {
+        const card = document.createElement('div'); card.className = 'network-device';
+        const name = document.createElement('strong'); name.textContent = `${dev.device || '网络接口'} · ${dev.type || '未知类型'}`;
+        const detail = document.createElement('span'); detail.textContent = `${dev.state || '状态未知'}${dev.connection ? ` · ${dev.connection}` : ''}`;
+        const dnsText = Array.isArray(dev.dns) ? dev.dns.join(', ') : String(dev.dns || '').replace(/\n/g, ', ');
+        const ip = document.createElement('span'); ip.textContent = `IPv4 ${dev.ipv4 || '暂无'} · 网关 ${dev.gateway || '暂无'} · DNS ${dnsText || '暂无'}`;
+        card.append(name, detail, ip); host.append(card);
+      }
+      const select = $('netDevice'); const prior = select.value; select.replaceChildren();
+      for (const dev of networkDevices.filter((d) => networkDeviceType(d) === $('netType').value)) {
+        const opt = document.createElement('option'); opt.value = dev.device || ''; opt.textContent = `${dev.device || '未命名'}${dev.state ? ` · ${dev.state}` : ''}`; select.append(opt);
+      }
+      if ([...select.options].some((o) => o.value === prior)) select.value = prior;
+      if (!select.options.length) { const o = document.createElement('option'); o.value = ''; o.textContent = '没有匹配的接口'; select.append(o); }
+      populateNetworkConfig();
+      message('networkStatus', '网络状态已更新。'); await refreshHotspot();
+    } catch (error) { message('networkStatus', error.message || '读取网络状态失败。', true); }
+    finally { networkBusy = false; if (networkPageVisible()) networkTimer = setTimeout(refreshNetwork, 12000); }
+  }
+  function networkDeviceType(dev) {
+    const kind = String(dev.type || dev.deviceType || '').toLowerCase();
+    if (kind.includes('wifi') || kind.includes('wireless') || kind.includes('802-11')) return 'wifi';
+    if (kind.includes('ethernet') || kind.includes('802-3')) return 'ethernet';
+    return kind;
+  }
+  function populateNetworkConfig() {
+    const dev = networkDevices.find((item) => item.device === $('netDevice').value); if (!dev || populatedNetworkDevices.has(dev.device)) return;
+    populatedNetworkDevices.add(dev.device);
+    const address = dev.configuredIPv4 || dev.ipv4 || '';
+    if (address.includes('/')) { const [ip, prefix] = address.split('/', 2); $('netAddress').value = ip; if (/^\d+$/.test(prefix)) $('netPrefix').value = prefix; }
+    else if (address) $('netAddress').value = address;
+    $('netGateway').value = dev.configuredGateway || dev.gateway || '';
+    const dns = dev.configuredDNS || dev.dns || '';
+    $('netDns').value = Array.isArray(dns) ? dns.join(', ') : String(dns).replace(/\n/g, ', ');
+    if (dev.ipv4Method === 'manual') $('netMode').value = 'static';
+    else if (dev.ipv4Method === 'auto') $('netMode').value = 'dhcp';
+    syncNetworkFields();
+  }
+  function syncNetworkFields() { $('wifiFields').hidden = $('netType').value !== 'wifi'; $('staticFields').hidden = $('netMode').value !== 'static'; }
+  function showCheckpoint(data) {
+    $('networkCheckpoint').hidden = false;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000));
+      $('checkpointClock').textContent = remaining ? `剩余 ${remaining} 秒` : '确认时间已到，请等待系统恢复';
+      if (!remaining) { clearInterval(checkpointTimer); localStorage.removeItem(checkpointKey); $('networkCheckpoint').hidden = true; message('networkStatus', '网络确认期限已到，系统正在自动恢复此前配置。', true); }
+    };
+    clearInterval(checkpointTimer); tick(); checkpointTimer = setInterval(tick, 1000);
+  }
+  async function restoreNetworkCheckpoint() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null'); if (!saved?.token) return;
+      const state = await request(`network/confirm?token=${encodeURIComponent(saved.token)}`, { signal: AbortSignal.timeout(6000) });
+      if (state.pending) { if (state.expiresAt) saved.expiresAt = new Date(state.expiresAt).getTime(); localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); activatePage('network'); }
+      else localStorage.removeItem(checkpointKey);
+    } catch (_) { /* Keep the saved token for an explicit retry after reconnect. */ }
+  }
+  async function checkpointAction(confirmed) {
+    const buttons = [$('confirmNetwork'), $('restoreNetwork')]; if (buttons.some((b) => b.disabled)) return;
+    let saved; try { saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null'); } catch (_) { saved = null; }
+    if (!saved?.token) { message('networkStatus', '没有找到待确认的网络更改。', true); return; }
+    setBusy(buttons, true);
+    try {
+      await request('network/confirm', { method: 'POST', body: JSON.stringify({ token: saved.token, confirmed }), signal: AbortSignal.timeout(10000) });
+      localStorage.removeItem(checkpointKey); clearInterval(checkpointTimer); $('networkCheckpoint').hidden = true;
+      message('networkStatus', confirmed ? '网络配置已确认保存。' : '已请求恢复原网络配置。'); refreshNetwork();
+    } catch (error) { message('networkStatus', error.message || '操作失败，请重试。', true); }
+    finally { setBusy(buttons, false); }
+  }
+  $('newAddressLink').addEventListener('click', () => {
+    let saved; try { saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null'); } catch (_) { saved = null; }
+    const host = saved?.address || $('netAddress').value.trim();
+    if (!saved?.token || !host) { message('networkStatus', '请先在 IPv4 地址中填写新地址并应用网络更改。', true); return; }
+    const url = platform ? new URL(location.href) : new URL(location.pathname + location.search, `${location.protocol}//${host}${location.port ? `:${location.port}` : ''}`);
+    url.hash = new URLSearchParams({ 'network-token': saved.token }).toString();
+    const link = $('checkpointLink'); link.href = url.href; link.textContent = `打开新地址确认页面：${url.href}`; link.hidden = false;
+    message('networkStatus', '在新终端地址打开下面的链接，即可继续确认或恢复。');
+  });
+  $('confirmNetwork').addEventListener('click', () => checkpointAction(true));
+  $('restoreNetwork').addEventListener('click', () => checkpointAction(false));
+  $('refreshNetwork').addEventListener('click', refreshNetwork);
+  $('netType').addEventListener('change', () => { syncNetworkFields(); refreshNetwork(); });
+  $('netDevice').addEventListener('change', populateNetworkConfig);
+  $('netMode').addEventListener('change', syncNetworkFields); syncNetworkFields();
+  $('applyNetwork').addEventListener('click', async () => {
+    const button = $('applyNetwork'); if (button.disabled || !caps.manage) return; button.disabled = true;
+    try {
+      const dns = $('netDns').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+      const body = { type: $('netType').value, device: $('netDevice').value, mode: $('netMode').value, address: $('netAddress').value.trim(), prefix: Number($('netPrefix').value), gateway: $('netGateway').value.trim(), dns, ssid: $('wifiNetwork').value.trim(), password: $('wifiPassword').value };
+      const result = await request('network/apply', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      $('wifiPassword').value = '';
+      if (result.token && result.expiresAt) { const saved = { token: result.token, expiresAt: new Date(result.expiresAt).getTime(), address: body.mode === 'static' ? body.address : '' }; localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); message('networkStatus', '网络更改正在应用，切换期间连接可能短暂中断。'); }
+      else message('networkStatus', '网络配置已提交。');
+    } catch (error) { message('networkStatus', error.message || '应用网络配置失败。', true); }
+    finally { button.disabled = false; }
+  });
+  $('scanWifi').addEventListener('click', async () => {
+    const button = $('scanWifi'); button.disabled = true;
+    try {
+      const result = await request('network/wifi', { signal: AbortSignal.timeout(25000) }); const select = $('wifiChoices'); select.replaceChildren();
+      for (const item of result.networks || []) { if (!item.ssid) continue; const o = document.createElement('option'); o.value = item.ssid; o.label = `${item.ssid} · ${item.signal ?? '—'}%${item.security ? ` · ${item.security}` : ''}${item.inUse ? ' · 当前连接' : ''}`; select.append(o); }
+      message('wifiStatus', result.networks?.length ? `发现 ${result.networks.length} 个网络。` : '没有发现 Wi-Fi 网络。');
+    } catch (error) { message('wifiStatus', error.message || '扫描失败。', true); }
+    finally { button.disabled = false; }
+  });
+  async function hotspotAction(action) {
+    const buttons = [$('startHotspot'), $('stopHotspot'), $('revealHotspot')]; if (hotspotBusy) return;
+    hotspotBusy = true;
+    setBusy(buttons, true);
+    try {
+      const timeout = action === 'start' ? 60000 : 15000;
+      const result = await request('network/hotspot', { method: 'POST', body: JSON.stringify({ action, interface: $('hotspotInterface').value }), signal: AbortSignal.timeout(timeout) });
+      if (action === 'credentials') { $('hotspotCredentials').textContent = `网络：${result.ssid || '未提供'}　密码：${result.password || '未提供'}`; $('hotspotCredentials').hidden = false; }
+      else $('hotspotCredentials').hidden = true;
+      message('hotspotMessage', action === 'start' ? '热点已开启。' : action === 'stop' ? '热点已关闭。' : '凭据仅在本次操作后显示。');
+    } catch (error) { message('hotspotMessage', error.message || '热点操作失败。', true); }
+    finally { hotspotBusy = false; setBusy(buttons, false); await refreshHotspot(); }
+  }
+  async function refreshHotspot() {
+    try { const state = await request('network/hotspot', { signal: AbortSignal.timeout(8000) }); const node = $('hotspotStatus'); node.textContent = state.supported ? `${state.active ? '已开启' : '已关闭'}${state.interface ? ` · ${state.interface}` : ''}${state.ssid ? ` · ${state.ssid}` : ''}${state.address ? ` · ${state.address}` : ''}` : '此设备不支持维护热点。请连接以太网，或使用现有 Wi-Fi 接入设备。'; const select = $('hotspotInterface'); const prior = select.value; select.replaceChildren(); const available = (state.interfaces || []).filter((i) => i.ap); for (const iface of available) { const option = document.createElement('option'); option.value = iface.name; option.textContent = iface.name; select.append(option); } if ([...select.options].some((o) => o.value === prior)) select.value = prior; else if (state.interface) select.value = state.interface; for (const id of ['startHotspot','stopHotspot','revealHotspot']) $(id).disabled = !state.supported || !caps.manage || hotspotBusy; $('startHotspot').disabled ||= !!state.active || !available.length; $('stopHotspot').disabled ||= !state.active; $('revealHotspot').disabled ||= !available.length; }
+    catch (error) { $('hotspotStatus').textContent = error.message || '无法读取热点状态。'; }
+  }
+  $('startHotspot').addEventListener('click', () => hotspotAction('start'));
+  $('stopHotspot').addEventListener('click', () => hotspotAction('stop'));
+  $('revealHotspot').addEventListener('click', () => hotspotAction('credentials'));
+
+  function remotePageVisible() { return caps.input && activePage === 'remote' && document.visibilityState === 'visible'; }
+  function syncScreenshotPolling(immediate = false) {
+    if (screenshotTimer) clearTimeout(screenshotTimer); screenshotTimer = null;
+    if (!remotePageVisible()) {
+      if (screenshotController) screenshotController.abort();
+      if (screenshotUrl) { URL.revokeObjectURL(screenshotUrl); screenshotUrl = null; }
+      $('remoteImage').removeAttribute('src'); $('remoteImage').hidden = true; $('remotePlaceholder').hidden = false;
+      return;
+    }
+    screenshotTimer = setTimeout(refreshScreenshot, immediate ? Math.max(0, 5000 - (Date.now() - lastScreenshotAt)) : 0);
+  }
+  function refreshAfterRemoteAction() {
+    if (!remotePageVisible()) return;
+    screenshotNotBefore = Date.now() + 500;
+    if (screenshotInFlight) return;
+    if (screenshotTimer) clearTimeout(screenshotTimer);
+    screenshotTimer = setTimeout(refreshScreenshot, Math.max(0, screenshotNotBefore - Date.now()));
+  }
+  async function refreshScreenshot() {
+    if (!remotePageVisible() || screenshotInFlight) return;
+    if (Date.now() < screenshotNotBefore) {
+      if (screenshotTimer) clearTimeout(screenshotTimer);
+      screenshotTimer = setTimeout(refreshScreenshot, screenshotNotBefore - Date.now());
+      return;
+    }
+    screenshotNotBefore = 0;
+    screenshotInFlight = true; $('refreshScreen').disabled = true;
+    const controller = new AbortController(); screenshotController = controller; const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch('api/v1/terminal/remote/screen', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error((await response.text()).slice(0, 200) || `HTTP ${response.status}`);
+      screenGeometry = { width: Number(response.headers.get('X-Screen-Width')) || 0, height: Number(response.headers.get('X-Screen-Height')) || 0 };
+      const blob = await response.blob(); if (blob.size > 5 * 1024 * 1024) throw new Error('画面文件过大，已停止加载。');
+      if (!remotePageVisible() || screenshotController !== controller || controller.signal.aborted) return;
+      const next = URL.createObjectURL(blob); const image = $('remoteImage'); image.onload = () => { if (screenshotUrl && screenshotUrl !== next) URL.revokeObjectURL(screenshotUrl); screenshotUrl = next; $('remotePlaceholder').hidden = true; image.hidden = false; }; image.onerror = () => { URL.revokeObjectURL(next); message('remoteStatus', '无法显示大屏画面。', true); };
+      image.src = next; lastScreenshotAt = Date.now(); message('remoteStatus', '正在显示最新画面。');
+    } catch (error) { message('remoteStatus', error.message || '读取画面失败。', true); }
+    finally {
+      clearTimeout(timeout); screenshotInFlight = false; screenshotController = null; $('refreshScreen').disabled = false;
+      if (screenshotTimer) clearTimeout(screenshotTimer);
+      if (remotePageVisible()) screenshotTimer = setTimeout(refreshScreenshot, screenshotNotBefore ? Math.max(0, screenshotNotBefore - Date.now()) : 5000);
+    }
+  }
+  $('refreshScreen').addEventListener('click', () => { if (screenshotTimer) clearTimeout(screenshotTimer); refreshScreenshot(); });
+  $('remoteFrame').addEventListener('click', async (event) => {
+    const image = $('remoteImage'); if (image.hidden || remoteBusy) return; const rect = image.getBoundingClientRect(); if (!rect.width || !rect.height) return;
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    if (!caps.input) { message('remoteStatus', '当前账号没有远程输入权限。', true); return; }
+    const sourceWidth = screenGeometry.width || image.naturalWidth; const sourceHeight = screenGeometry.height || image.naturalHeight;
+    const x = Math.max(0, Math.min(sourceWidth - 1, Math.round((event.clientX - rect.left) / rect.width * sourceWidth)));
+    const y = Math.max(0, Math.min(sourceHeight - 1, Math.round((event.clientY - rect.top) / rect.height * sourceHeight)));
+    setRemoteBusy(true); try { await request('remote/input', { method: 'POST', body: JSON.stringify({ action: 'click', x, y }), signal: AbortSignal.timeout(8000) }); message('remoteStatus', '已发送点击。'); refreshAfterRemoteAction(); }
+    catch (error) { message('remoteStatus', error.message || '点击发送失败。', true); } finally { setRemoteBusy(false); }
+  });
+  document.querySelectorAll('[data-scroll]').forEach((button) => button.addEventListener('click', () => remoteAction({ action: 'scroll', direction: button.dataset.scroll, amount: 3 })));
+  document.querySelectorAll('[data-key]').forEach((button) => button.addEventListener('click', () => remoteAction({ action: 'key', key: button.dataset.key })));
+  async function remoteAction(body) {
+    if (!caps.input) { message('remoteStatus', '当前账号没有远程输入权限。', true); return; }
+    if (remoteBusy) return; setRemoteBusy(true);
+    try { await request('remote/input', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000) }); message('remoteStatus', '操作已发送。');
+      refreshAfterRemoteAction(); }
+    catch (error) { message('remoteStatus', error.message || '操作发送失败。', true); }
+    finally { setRemoteBusy(false); }
+  }
+  document.addEventListener('visibilitychange', () => { syncAgentStatusPolling(true); syncNetworkPolling(true); syncScreenshotPolling(true); });
 
   load();
 })();

@@ -19,7 +19,7 @@ button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 button, a, input, textarea { -webkit-tap-highlight-color: transparent; }
 button:disabled { cursor: wait; opacity: .62; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
   outline: 3px solid #8bb8f2;
   outline-offset: 2px;
 }
@@ -183,7 +183,8 @@ button.secondary:hover:not(:disabled) { border-color: #c6d5e8; background: #edf3
 .help-mark { display: grid; flex: 0 0 23px; width: 23px; height: 23px; place-items: center; border-radius: 50%; background: #eaf2fc; color: var(--blue); font-size: 12px; font-weight: 700; }
 .notice-card { display: flex; gap: 10px; color: #536277; font-size: 13px; line-height: 1.5; }
 .notice-card strong { flex: 0 0 auto; color: var(--blue); }
-.input-card { min-height: 360px; }
+.input-card { min-height: 0; }
+#page-remote textarea { min-height: 140px; }
 .input-actions { margin-top: 18px; }
 .maintenance-card, .agent-card { border-left: 1px solid var(--line); }
 .state-badge.loading { border-color: var(--line); background: #f6f8fb; color: var(--muted); }
@@ -282,4 +283,45 @@ button.secondary:hover:not(:disabled) { border-color: #c6d5e8; background: #edf3
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}
+select { display:block; width:100%; min-height:44px; padding:10px 34px 10px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:var(--ink); font:inherit; font-size:14px; }
+.network-devices { display:grid; gap:8px; margin-top:14px; color:var(--muted); font-size:13px; }
+.network-device { display:grid; gap:4px; padding:11px 12px; border:1px solid #e8edf3; border-radius:9px; background:#f8fafc; }
+.network-device strong { color:var(--ink); font-size:13px; }
+.network-device span { overflow-wrap:anywhere; }
+.credential-box { padding:12px; border:1px solid #dce8f7; border-radius:8px; background:#f3f7fc; color:var(--ink) !important; overflow-wrap:anywhere; user-select:all; }
+.remote-grid { grid-template-columns:minmax(0, 2fr) minmax(280px, .95fr); }
+.remote-frame { display:grid; position:relative; min-height:220px; max-height:70vh; place-items:center; margin-top:12px; overflow:hidden; border:1px solid #d6dee8; border-radius:10px; background:#111827; color:#d8e0eb; cursor:crosshair; }
+.remote-frame img { display:block; max-width:100%; max-height:70vh; object-fit:contain; }
+.remote-frame #remotePlaceholder { padding:32px; text-align:center; }
+.remote-pad { display:flex; justify-content:center; gap:10px; margin:16px 0; }
+.remote-pad button { width:54px; height:48px; border:1px solid var(--line); border-radius:10px; background:#f6f8fb; color:#334155; font-size:22px; }
+.remote-keys { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+.remote-keys button { min-width:0; padding-inline:6px; }
+#checkpointLink { flex-basis:100%; overflow-wrap:anywhere; color:var(--blue); font-size:12px; }
+@media (max-width:700px) {
+  .primary-nav { overflow-x:auto; }
+  .nav-item { flex:1 0 auto; min-width:58px; padding-inline:5px; }
+  .nav-item span { white-space:nowrap; }
+  .remote-grid { grid-template-columns:minmax(0, 1fr); }
+  .remote-frame { min-height:190px; }
+  .remote-frame img { max-height:58vh; }
+  .form-actions button { min-height:42px; }
+}
+
+.remote-keys .settings-shortcut { grid-column:1 / -1; }
+
+.content-grid.settings-grid { grid-template-columns:minmax(0,1fr); }
+.sidebar-device .side-version { margin-top:0; }
+@media (max-width:700px) {
+  .mobile-device-ip { display:grid; grid-template-columns:15px max-content; gap:3px 6px; width:max-content; max-width:160px; flex:0 0 auto; }
+  .mobile-device-ip #mobileHostname { display:block; grid-column:1 / -1; text-align:right; font-size:10px; overflow-wrap:anywhere; margin:0; }
+}
+
+@media (min-width:701px) {
+  .remote-grid { align-items:stretch; }
+  .remote-grid > .primary-column { align-content:stretch; grid-template-rows:minmax(0,1fr); }
+  .remote-grid > .secondary-column { align-content:stretch; grid-template-rows:auto minmax(0,1fr); }
+  .remote-grid .input-card { display:flex; flex-direction:column; }
+  .remote-grid .input-card textarea { flex:1; }
 }

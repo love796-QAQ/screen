@@ -20,6 +20,8 @@ var inputLock sync.Mutex
 var inputRequests sync.Map
 
 func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
+	installNetworkHandlers(mux, internal)
+	s.installRemoteHandlers(mux, internal)
 	mux.HandleFunc("/api/v1/terminal/info", s.auth(internal, s.info))
 	mux.HandleFunc("/api/v1/terminal/capabilities", s.auth(internal, func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, map[string]bool{"read": true, "manage": true, "input": true})
@@ -81,6 +83,12 @@ func (s *service) auth(internal bool, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func internalPermissionAllowed(action, path, method string) bool {
+	if required := networkPermission(path, method); required != "" {
+		return action == required || (required == "terminal.read" && action == "terminal.manage")
+	}
+	if required := remotePermission(path, method); required != "" {
+		return action == required
+	}
 	required := ""
 	switch {
 	case path == "/" || path == "/style.css" || path == "/app.js" || path == "/api/v1/terminal/info" || strings.HasPrefix(path, "/api/v1/terminal/jobs/"):

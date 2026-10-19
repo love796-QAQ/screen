@@ -32,6 +32,41 @@
       <p class="steps">选择「大屏设置」，输入大屏地址并保存。<br>如需联网，请先在设置中完成网络配置。</p>
     </section>
     <footer>保存后将自动打开大屏，下次启动无需重复配置。</footer>
+    <section id="phoneSetup" class="guide" hidden aria-label="手机配置">
+      <strong>使用手机配置</strong>
+      <p id="phoneInstructions" class="steps"></p>
+      <img id="wifiQR" width="160" height="160" alt="扫描连接维护热点" hidden>
+    </section>
   </main>
+  <script>
+    (() => {
+      function refresh() {
+        const script = document.createElement('script');
+        script.src = 'file:///var/lib/screen-kiosk/maintenance-access.js?t=' + Date.now();
+        script.onload = () => {
+          const info = window.screenMaintenanceAccess;
+          if (info && info.active) {
+            document.getElementById('phoneSetup').hidden = false;
+            document.getElementById('phoneInstructions').textContent =
+              '手机连接 Wi-Fi：' + info.ssid + '，密码：' + info.password +
+              '。保持连接（即使手机提示无法上网），在浏览器打开 ' + info.address + ' 完成网络和大屏设置。';
+            const image = document.getElementById('wifiQR');
+            image.hidden = !info.qr;
+            if (info.qr && info.qr.startsWith('data:image/png;base64,')) image.src = info.qr;
+          } else if (info && info.addresses && info.addresses.length) {
+            document.getElementById('phoneSetup').hidden = false;
+            document.getElementById('wifiQR').hidden = true;
+            document.getElementById('phoneInstructions').textContent =
+              '手机连接同一局域网，在浏览器打开 ' + info.addresses.join(' 或 ') + ' 完成设置。';
+          } else document.getElementById('phoneSetup').hidden = true;
+          script.remove();
+        };
+        script.onerror = () => script.remove();
+        document.body.append(script);
+      }
+      refresh();
+      setInterval(refresh, 10000);
+    })();
+  </script>
 </body>
 </html>

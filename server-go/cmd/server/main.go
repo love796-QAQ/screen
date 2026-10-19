@@ -3242,6 +3242,7 @@ func main() {
 	mux.HandleFunc("/select-ui.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/select-ui.js") })
 	mux.HandleFunc("/terminal.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/terminal.html") })
 	mux.HandleFunc("/terminal-config/", a.terminalConfig)
+	mux.HandleFunc("/api/v1/terminal-config/", a.terminalConfig)
 	mux.HandleFunc("/sftp.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/sftp.html") })
 	mux.HandleFunc("/auth.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/auth.js") })
 	mux.HandleFunc("/time.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/time.js") })

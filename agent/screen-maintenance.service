@@ -1,0 +1,27 @@
+[Unit]
+Description=Isolated screen maintenance hotspot
+After=NetworkManager.service
+Wants=NetworkManager.service
+ConditionPathExists=/home/screen
+
+[Service]
+Type=simple
+User=root
+Group=screen
+UMask=0077
+RuntimeDirectory=screen-maintenance
+RuntimeDirectoryMode=0750
+StateDirectory=screen-maintenance
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/lib/screen-maintenance.py
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/screen-kiosk
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

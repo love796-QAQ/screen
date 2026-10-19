@@ -1,5 +1,7 @@
 # 大屏 Web 设置首批实现说明
 
+2026-10-19 手机配置补全：网络配置、维护热点与轻遥控已加入当前源码，安装与镜像清单同步调整，已部署到平台与 90/75。功能边界见 [手机终端配置补全](terminal-mobile-settings.md)，实际结果与回滚信息见 [部署记录](terminal-mobile-deployment-20261019.md)。以下旧部署记录属于各自日期的历史检查点。
+
 状态：阶段 1、2 首批代码已实现并已部署到 90、75 和平台；仅做编译及部署状态核验，没有执行功能测试。agent/cmd/terminal-control/ 当前集中承载服务端实现，尚未拆为独立 internal 包。网络热点/AP 切换和画面遥控尚未实现，沿用原方案文档的后续阶段。
 
 2026-09-29 后续修订：本地访问为 HTTP 80（两机端口空闲），私网直连无需配对；保留本机目的地址、Host、来源和私网客户端限制，平台 Unix socket 的账号/权限校验不变。systemd 服务新增 AF_NETLINK，仅用于 Go 枚举本机接口；之前403原因是沙箱禁用 net.Interfaces 所需的 netlink socket。修改后编译为 Linux amd64 ELF并部署，只重启 terminal-control，未重启 kiosk/Agent。

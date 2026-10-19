@@ -51,6 +51,13 @@ cp "$(dirname "$0")/../iso-build/assets/gtk.css" "$tmp/rootfs/home/screen/.confi
 sed -i '/^url=$(cat \/run\/live\/medium\/screen-kiosk-url.txt/a if [ -z "$url" ]; then url=$(tr " " "\\n" < /proc/cmdline | sed -n "s/^kiosk\\.url=//p" | head -n 1); fi' "$tmp/rootfs/usr/local/bin/kiosk-install"
 chmod 755 "$tmp/rootfs/usr/local/bin/kiosk-install"
 sh "$(dirname "$0")/../agent/stage-image.sh" "$tmp/rootfs"
+# Injecting new source into an old ISO cannot supply missing Debian packages.
+for tool in usr/bin/import usr/sbin/dnsmasq usr/sbin/nft usr/bin/qrencode; do
+  if [ ! -e "$tmp/rootfs/$tool" ] && [ ! -L "$tmp/rootfs/$tool" ]; then
+    echo "ISO 缺少手机配置依赖 $tool；请先使用当前源码重新构建最终 ISO。" >&2
+    exit 1
+  fi
+done
 screen_version=$(head -n 1 "$(dirname "$0")/../screen-version.txt")
 agent_version=$("$tmp/rootfs/usr/local/bin/canteen-agent" --version)
 printf '%s\n' "$screen_version" | grep -Eq '^v?[0-9]+(\.[0-9]+){2}$' || { echo 'screen-version.txt is invalid' >&2; exit 1; }

@@ -12,6 +12,24 @@ import (
 )
 
 func terminalPathAction(path, method string) string {
+	if method == http.MethodGet {
+		switch path {
+		case "/api/v1/terminal/network", "/api/v1/terminal/network/wifi", "/api/v1/terminal/network/hotspot":
+			return "terminal.read"
+		case "/api/v1/terminal/network/confirm":
+			return "terminal.manage"
+		case "/api/v1/terminal/remote/screen":
+			return "terminal.input"
+		}
+	}
+	if method == http.MethodPost {
+		switch path {
+		case "/api/v1/terminal/network/apply", "/api/v1/terminal/network/confirm", "/api/v1/terminal/network/hotspot":
+			return "terminal.manage"
+		case "/api/v1/terminal/remote/input":
+			return "terminal.input"
+		}
+	}
 	if (path == "" || path == "/" || path == "/style.css" || path == "/app.js" || path == "/api/v1/terminal/info" || path == "/api/v1/terminal/capabilities" || strings.HasPrefix(path, "/api/v1/terminal/jobs/")) && (method == http.MethodGet || method == http.MethodHead) {
 		return "terminal.read"
 	}
@@ -33,6 +51,17 @@ func terminalPathAction(path, method string) string {
 }
 
 func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
+	// Keep the settings page inside the existing /api/v1 cookie scope. Do not
+	// broaden the operator cookie to pages served by the device Web proxy.
+	const prefix = "/api/v1/terminal-config/"
+	if strings.HasPrefix(r.URL.Path, "/terminal-config/") {
+		target := prefix + strings.TrimPrefix(r.URL.Path, "/terminal-config/")
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
+		return
+	}
 	if !a.auth(w, r) {
 		return
 	}
@@ -40,7 +69,7 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, "/terminal-config/")
+	rest := strings.TrimPrefix(r.URL.Path, prefix)
 	parts := strings.SplitN(rest, "/", 2)
 	if len(parts) == 0 || parts[0] == "" || strings.ContainsAny(parts[0], ".%\\") {
 		http.NotFound(w, r)
@@ -48,7 +77,7 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	gatewayID := parts[0]
 	if len(parts) == 1 {
-		http.Redirect(w, r, "/terminal-config/"+gatewayID+"/", http.StatusPermanentRedirect)
+		http.Redirect(w, r, prefix+gatewayID+"/", http.StatusPermanentRedirect)
 		return
 	}
 	path := "/"

@@ -27,8 +27,15 @@ ln -sf /dev/null /etc/systemd/system/NetworkManager-wait-online.service
 mkdir -p /etc/polkit-1/rules.d
 cat > /etc/polkit-1/rules.d/49-screen-network.rules <<'EOF'
 polkit.addRule(function(action, subject) {
+    var allowed = [
+        "org.freedesktop.NetworkManager.network-control",
+        "org.freedesktop.NetworkManager.settings.modify.system",
+        "org.freedesktop.NetworkManager.settings.modify.own",
+        "org.freedesktop.NetworkManager.wifi.scan",
+        "org.freedesktop.NetworkManager.checkpoint-rollback"
+    ];
     if (subject.user == "screen" &&
-        action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+        allowed.indexOf(action.id) >= 0) {
         return polkit.Result.YES;
     }
 });
