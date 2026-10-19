@@ -224,6 +224,18 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('#applyNetwork').is_enabled())
             browser.close()
 
+    def test_network_qr_link_opens_network_instead_of_saved_section(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.goto(self.url)
+            page.locator('[data-page="maintenance"]').click()
+            page.goto(self.url + '#page=network')
+            page.reload()
+            page.wait_for_function("document.getElementById('topHostname').textContent === 'test-kiosk'")
+            self.assertTrue(page.locator('#page-network').is_visible())
+            browser.close()
+
     def test_action_screenshot_after_half_second_resets_polling(self):
         import time
         with sync_playwright() as p:

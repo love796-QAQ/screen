@@ -25,8 +25,12 @@ DHCP = None
 DHCP_INTERFACE = ''
 ERROR = ''
 STOPPED = threading.Event()
+NETWORK_EVENT = threading.Event()
+MONITOR_WATCHDOG = 60.0
+QR_CACHE = {}
 OFFLINE_SINCE = time.monotonic() - 30
 WIFI_CONNECTING = False
+WIFI_CONNECTED = False
 WIFI_FAILURE = Path('/var/lib/screen-kiosk/wifi-failed')
 AUTO = True
 DEADLINE = threading.local()
@@ -183,6 +187,13 @@ def ensure_dhcp(interface):
         DHCP = None
         raise RuntimeError('维护热点 DHCP 服务未能启动')
     DHCP_INTERFACE = interface
+    threading.Thread(target=watch_dhcp, args=(DHCP,), daemon=True).start()
+
+
+def watch_dhcp(process):
+    process.wait()
+    if not STOPPED.is_set():
+        NETWORK_EVENT.set()
 
 
 def start_ap(interface=''):
@@ -253,16 +264,31 @@ def stop_ap(automatic=False):
     remove_rules()
 
 
+def qr_image(text):
+    if text in QR_CACHE:
+        return QR_CACHE[text]
+    result = subprocess.run(['/usr/bin/qrencode', '-t', 'PNG', '-o', '-', '-s', '5', text],
+                            capture_output=True, timeout=3)
+    if result.returncode != 0 or not 0 < len(result.stdout) <= 65536:
+        return ''
+    image = 'data:image/png;base64,' + base64.b64encode(result.stdout).decode('ascii')
+    if len(QR_CACHE) >= 8:
+        QR_CACHE.clear()
+    QR_CACHE[text] = image
+    return image
+
+
 def publish_access():
     value = status()
     if value['active']:
         value['password'] = load_state()['password']
         escape = lambda text: re.sub(r'([\\;,:\"])', r'\\\1', text)
         wifi = 'WIFI:T:WPA;S:' + escape(value['ssid']) + ';P:' + escape(value['password']) + ';;'
-        result = subprocess.run(['/usr/bin/qrencode', '-t', 'PNG', '-o', '-', '-s', '5', wifi],
-                                capture_output=True, timeout=3)
-        if result.returncode == 0 and len(result.stdout) <= 65536:
-            value['qr'] = 'data:image/png;base64,' + base64.b64encode(result.stdout).decode('ascii')
+        value['qr'] = qr_image(wifi)
+    address = value['address'] if value['active'] else next(iter(value.get('addresses', [])), '')
+    if address:
+        value['setupUrl'] = address.rstrip('/') + '/#page=network'
+        value['setupQR'] = qr_image(value['setupUrl'])
     # The physical screen is the onboarding channel; never publish credentials in GET API.
     destination = Path('/var/lib/screen-kiosk/maintenance-access.js')
     data = 'window.screenMaintenanceAccess=' + json.dumps(value, ensure_ascii=True).replace('<', '\\u003c') + ';\n'
@@ -274,7 +300,7 @@ def publish_access():
 
 
 def monitor_once():
-    global OFFLINE_SINCE, WIFI_CONNECTING, NETWORK_HOLD_UNTIL
+    global OFFLINE_SINCE, WIFI_CONNECTING, WIFI_CONNECTED, NETWORK_HOLD_UNTIL
     state = load_state()
     active = active_interface(state)
     wifi_connected = False
@@ -285,6 +311,9 @@ def monitor_once():
             continue
         wifi_connected |= fields[2].startswith('connected')
         wifi_connecting |= fields[2].startswith('connecting')
+    if WIFI_CONNECTED and not wifi_connected:
+        OFFLINE_SINCE = time.monotonic()
+    WIFI_CONNECTED = wifi_connected
     failed = WIFI_CONNECTING and not wifi_connected and not wifi_connecting
     WIFI_CONNECTING = wifi_connecting
     try:
@@ -313,24 +342,99 @@ def monitor_once():
         return
     stop_dhcp()
     remove_rules()
-    # Ethernet never changes AP policy. Start on boot; after Wi-Fi loss allow
-    # reconnection first, then restore maintenance access after 30 seconds.
-    if AUTO and not network_change_pending() and time.monotonic() - OFFLINE_SINCE >= 30:
-        if any(device['ap'] and not device['state'].startswith('connected') for device in interfaces()):
-            start_ap()
+    # Ethernet never changes AP policy. Only the Wi-Fi reconnect grace and
+    # pending checkpoint expiry need timers; all other checks follow events.
+    if not AUTO:
+        return None
+    if network_change_pending():
+        return max(1.0, NETWORK_HOLD_UNTIL - time.time())
+    remaining = 30 - (time.monotonic() - OFFLINE_SINCE)
+    if remaining > 0:
+        return remaining
+    if any(device['ap'] and not device['state'].startswith('connected') for device in interfaces()):
+        start_ap()
+    return None
+
+
+def network_signal_relevant(interface, signal_name, parameters):
+    if interface == 'org.freedesktop.DBus.Properties' and signal_name == 'PropertiesChanged':
+        changed_interface, changed, invalidated = parameters
+        watched = {
+            'org.freedesktop.NetworkManager': {'State', 'ActiveConnections', 'PrimaryConnection', 'WirelessEnabled'},
+            'org.freedesktop.NetworkManager.Device': {'State', 'ActiveConnection', 'Ip4Config', 'Interface'},
+            'org.freedesktop.NetworkManager.IP4Config': {'AddressData', 'Gateway', 'NameserverData'},
+            'org.freedesktop.NetworkManager.Connection.Active': {'State'},
+        }
+        return bool((set(changed) | set(invalidated)) & watched.get(changed_interface, set()))
+    return (interface, signal_name) in {
+        ('org.freedesktop.NetworkManager', 'DeviceAdded'),
+        ('org.freedesktop.NetworkManager', 'DeviceRemoved'),
+        ('org.freedesktop.NetworkManager', 'StateChanged'),
+        ('org.freedesktop.NetworkManager.Device', 'StateChanged'),
+        ('org.freedesktop.NetworkManager.Connection.Active', 'StateChanged'),
+        ('org.freedesktop.DBus', 'NameOwnerChanged'),
+    }
+
+
+def network_file_changed(path, other_path=None):
+    watched = {'wifi-failed', 'network-pending.json'}
+    if any(value and Path(value).name in watched for value in (path, other_path)):
+        NETWORK_EVENT.set()
+
+
+def listen_network_events():
+    # python3-gi is already part of the local GTK settings runtime. Gio watches
+    # system-bus signals and directory changes without spawning poll commands.
+    from gi.repository import Gio, GLib
+    while not STOPPED.is_set():
+        connection = watcher = loop = None
+        subscriptions = []
+        try:
+            connection = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            loop = GLib.MainLoop()
+            def signal_received(_connection, _sender, _path, interface, name, parameters, *_args):
+                if network_signal_relevant(interface, name, parameters.unpack()):
+                    NETWORK_EVENT.set()
+            subscriptions.append(connection.signal_subscribe('org.freedesktop.NetworkManager', None, None, None, None, Gio.DBusSignalFlags.NONE, signal_received, None))
+            subscriptions.append(connection.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', 'org.freedesktop.NetworkManager', Gio.DBusSignalFlags.NONE, signal_received, None))
+            connection.connect('closed', lambda *_args: loop.quit())
+            watcher = Gio.File.new_for_path('/var/lib/screen-kiosk').monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            watcher.connect('changed', lambda _watcher, file, other, _event: network_file_changed(file.get_path(), other.get_path() if other else None))
+            NETWORK_EVENT.set()  # Also resync after the system bus reconnects.
+            loop.run()
+        except Exception:
+            NETWORK_EVENT.set()  # The low-frequency watchdog still preserves recovery.
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+            if connection is not None:
+                for subscription in subscriptions:
+                    connection.signal_unsubscribe(subscription)
+        if STOPPED.wait(3):
+            return
+
+
+def monitor_delay(policy_delay):
+    return MONITOR_WATCHDOG if policy_delay is None else min(MONITOR_WATCHDOG, max(0.0, policy_delay))
 
 
 def monitor():
     global ERROR
-    while not STOPPED.wait(5):
+    delay = 0.0
+    while not STOPPED.is_set():
+        NETWORK_EVENT.wait(delay)
+        if STOPPED.wait(0.15):  # Coalesce a burst of related NetworkManager signals.
+            return
+        NETWORK_EVENT.clear()
         with LOCK:
             try:
                 DEADLINE.value = time.monotonic() + 40
-                monitor_once()
+                delay = monitor_delay(monitor_once())
                 ERROR = ''
                 publish_access()
             except Exception as error:
                 ERROR = str(error) if isinstance(error, (RuntimeError, ValueError)) else '维护热点暂不可用'
+                delay = 10.0
                 try:
                     publish_access()
                 except Exception:
@@ -409,9 +513,11 @@ def main():
     with Server(SOCKET, Handler) as server:
         os.chown(SOCKET, 0, grp.getgrnam('screen').gr_gid)
         os.chmod(SOCKET, 0o660)
+        threading.Thread(target=listen_network_events, daemon=True).start()
         threading.Thread(target=monitor, daemon=True).start()
         def shutdown(*_args):
             STOPPED.set()
+            NETWORK_EVENT.set()
             threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, shutdown)
         signal.signal(signal.SIGINT, shutdown)

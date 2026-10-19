@@ -47,12 +47,13 @@ class MaintenanceTests(unittest.TestCase):
             maintenance.stop_ap()
             self.assertFalse(maintenance.AUTO)
 
-    def check_policy(self, status, active='', pending=False, offline_since=0):
+    def check_policy(self, status, active='', pending=False, offline_since=0, was_connected=False):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.object(maintenance, 'AUTO', True))
             stack.enter_context(patch.object(maintenance, 'OFFLINE_SINCE', offline_since))
             stack.enter_context(patch.object(maintenance, 'WIFI_CONNECTING', False))
+            stack.enter_context(patch.object(maintenance, 'WIFI_CONNECTED', was_connected))
             stack.enter_context(patch.object(maintenance.time, 'monotonic', return_value=100))
             stack.enter_context(patch.object(maintenance, 'load_state', return_value={}))
             stack.enter_context(patch.object(maintenance, 'active_interface', return_value=active))
@@ -60,7 +61,7 @@ class MaintenanceTests(unittest.TestCase):
             stack.enter_context(patch.object(maintenance, 'interfaces', return_value=[{'name': 'wlan0', 'ap': True, 'state': 'disconnected'}]))
             stack.enter_context(patch.object(maintenance, 'network_change_pending', return_value=pending))
             mocks = {name: stack.enter_context(patch.object(maintenance, name)) for name in ['start_ap', 'stop_ap', 'ensure_dhcp', 'stop_dhcp', 'remove_rules']}
-            maintenance.monitor_once()
+            mocks['_delay'] = maintenance.monitor_once()
             return mocks
 
     def test_boot_starts_ap_with_or_without_ethernet(self):
@@ -110,6 +111,55 @@ class MaintenanceTests(unittest.TestCase):
             marker.write_text(str(maintenance.time.time()))
             with patch.object(maintenance, 'WIFI_FAILURE', marker):
                 self.check_policy('wlan0:wifi:disconnected', pending=True, offline_since=100)['start_ap'].assert_not_called()
+
+    def test_disconnect_event_starts_full_thirty_seconds_after_long_idle(self):
+        result = self.check_policy('wlan0:wifi:disconnected', offline_since=0, was_connected=True)
+        result['start_ap'].assert_not_called()
+        self.assertEqual(result['_delay'], 30)
+        self.assertEqual(self.check_policy('wlan0:wifi:disconnected', offline_since=80)['_delay'], 10)
+
+    def test_network_signal_filter_ignores_statistics(self):
+        self.assertTrue(maintenance.network_signal_relevant('org.freedesktop.NetworkManager.Device', 'StateChanged', (30, 100, 0)))
+        self.assertTrue(maintenance.network_signal_relevant('org.freedesktop.DBus.Properties', 'PropertiesChanged', ('org.freedesktop.NetworkManager.Device', {'State': 30}, [])))
+        self.assertFalse(maintenance.network_signal_relevant('org.freedesktop.DBus.Properties', 'PropertiesChanged', ('org.freedesktop.NetworkManager.Device.Statistics', {'TxBytes': 1000}, [])))
+        self.assertFalse(maintenance.network_signal_relevant('org.freedesktop.DBus.Properties', 'PropertiesChanged', ('org.freedesktop.NetworkManager.Device.Wireless', {'LastScan': 1000}, [])))
+
+    def test_only_failure_and_checkpoint_files_wake_monitor(self):
+        with patch.object(maintenance, 'NETWORK_EVENT') as event:
+            maintenance.network_file_changed('/var/lib/screen-kiosk/maintenance-access.js')
+            event.set.assert_not_called()
+            maintenance.network_file_changed('/var/lib/screen-kiosk/temp', '/var/lib/screen-kiosk/network-pending.json')
+            maintenance.network_file_changed('/var/lib/screen-kiosk/wifi-failed')
+            self.assertEqual(event.set.call_count, 2)
+
+    def test_recovery_timer_is_not_replaced_by_watchdog_interval(self):
+        self.assertEqual(maintenance.monitor_delay(30), 30)
+        self.assertEqual(maintenance.monitor_delay(0), 0)
+        self.assertEqual(maintenance.monitor_delay(None), 60)
+        self.assertEqual(maintenance.monitor_delay(90), 60)
+
+    def test_idle_monitor_does_not_poll_every_five_seconds(self):
+        from threading import Event
+        waits = []
+        stop = Event()
+        def wait(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                stop.set()
+        with patch.object(maintenance, 'STOPPED', stop), patch.object(maintenance, 'NETWORK_EVENT') as event, patch.object(maintenance, 'monitor_once', return_value=None) as check, patch.object(maintenance, 'publish_access'):
+            event.wait.side_effect = wait
+            maintenance.monitor()
+            self.assertEqual(waits, [0, 60])
+            check.assert_called_once_with()
+
+    def test_setup_qr_encodes_network_url_and_is_cached(self):
+        with patch.dict(maintenance.QR_CACHE, {}, clear=True), patch.object(maintenance.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=b'png')) as run:
+            url = 'http://192.168.1.75/#page=network'
+            first = maintenance.qr_image(url)
+            self.assertTrue(first.startswith('data:image/png;base64,'))
+            self.assertEqual(maintenance.qr_image(url), first)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], url)
 
 
 if __name__ == '__main__':

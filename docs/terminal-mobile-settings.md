@@ -77,3 +77,13 @@ Network settings now expose separate wired and Wi-Fi cards, each with its own in
 
 
 Network configuration follows the native menu: Connect Wi-Fi, Wireless network parameters, Wired network parameters. Interfaces are selected automatically using the native first-device rule; no interface picker is exposed, including maintenance hotspot. Wi-Fi connect submits SSID/password separately from saved Wi-Fi IP parameters. DHCP leaves IP fields visible but disabled. Static subnet accepts dotted mask or prefix length. Remote confirmation/rollback remains in place.
+
+
+## 热点后台开销
+
+热点服务监听 NetworkManager 的 D-Bus 状态事件，以及网络回滚/连接失败标记文件的变化，不再每 5 秒启动命令轮询。启动时检查一次；掉线恢复使用独立的 30 秒计时；连接失败标记会立即唤醒检查。每 60 秒保留一次低频兜底，DHCP 子进程退出也会唤醒恢复。使用本地 GTK 菜单已有的 python3-gi/Gio，不新增常驻服务。
+
+
+## 未配置页面扫码入口
+
+未配置页面显示本机网络设置二维码，内容为当前可访问地址加 `/#page=network`。手机接入同一局域网或维护热点后，扫码直接进入网络设置；该入口优先于之前保存的分区。有维护热点时另保留 Wi-Fi 接入二维码，区分“连接热点”和“打开设置”。二维码按内容缓存，不随每次后台检查重复生成。

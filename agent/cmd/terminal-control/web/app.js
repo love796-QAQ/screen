@@ -238,7 +238,9 @@
 
   async function load() {
     bindNavigation();
-    const hashToken = new URLSearchParams(location.hash.slice(1)).get('network-token');
+    const entryParams = new URLSearchParams(location.hash.slice(1));
+    const requestedPage = entryParams.get('page');
+    const hashToken = entryParams.get('network-token');
     if (hashToken) {
       try { localStorage.setItem(checkpointKey, JSON.stringify({ token: hashToken, expiresAt: Date.now() + 90000 })); } catch (_) { /* storage may be disabled */ }
       history.replaceState(null, '', location.pathname + location.search);
@@ -249,7 +251,7 @@
       const firstPage = caps.manage ? 'screen' : (caps.input ? 'remote' : 'screen');
       let savedPage;
       try { savedPage = sessionStorage.getItem(pageKey); } catch (_) { /* storage may be disabled */ }
-      if (!activatePage(savedPage)) activatePage(firstPage);
+      if (!activatePage(requestedPage) && !activatePage(savedPage)) activatePage(firstPage);
       restoreNetworkCheckpoint();
 
       const info = await request('info');

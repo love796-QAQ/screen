@@ -192,3 +192,42 @@ Terminal SHA256: `0edfc8afe671ca9558b8a94c20ce48fcb41cc1f66f8dd2aebd78998bcde5aa
 192.168.1.75: /var/backups/screen-terminal-mobile-summary-20261019-114132
 
 192.168.1.90: /var/backups/screen-terminal-mobile-summary-20261019-114133
+
+
+### Event-driven maintenance monitoring (2026-10-19)
+
+Replaced five-second command polling with NetworkManager D-Bus signals and Gio/inotify events for failure/checkpoint files, debounced by 150ms. Startup still checks immediately; independent recovery timers preserve the 30-second link-loss delay, starting at the actual disconnect event. DHCP exit wakes monitoring. A 60-second watchdog and listener reconnect loop provide fallback. Reuses existing python3-gi; standalone installer now explicitly includes it. Eighteen Linux tests passed, covering policy, deadline scheduling, signal filtering, file events and no five-second idle polling.
+
+Both live devices have D-Bus subscriptions/inotify registered; stale test failure markers were consumed in 0.20-0.21s without network changes. One-minute maintenance-service CPU samples (single-core percentage): 75 = 0.2293%, 90 = 0.1610%; prior five-second polling samples were about 1.8-2.0%. Memory is now 18.0-18.3 MiB, approximately 4-5 MiB higher than before. No wireless adapters exist on these devices, so physical AP/Wi-Fi transitions remain unverified. Kiosk process/configuration hashes preserved; only maintenance service restarted.
+
+Helper SHA256: `426af87b967a205b341b9b07890bddf4eb8491ae6d9508abdbbd255f6611e864`
+
+192.168.1.75: /var/backups/screen-maintenance-events-20261019-115048
+
+192.168.1.90: /var/backups/screen-maintenance-events-20261019-115050
+
+
+### Onboarding network-settings QR (2026-10-19)
+
+Added a URL QR alongside onboarding instructions, using active AP address or the first private LAN address with /#page=network. Separate Wi-Fi enrollment QR remains available when AP is active. Cache successful QR images by content. Web entry honors explicit permitted page before saved section. Nineteen helper tests and seven browser tests passed; both generated PNGs decoded with OpenCV and both links opened the network section in mobile Chromium. 1280x800 and 1920x1080 onboarding layouts fit without overflow. Deployed helper, terminal-control and onboarding HTML to both devices with backups; preserved kiosk process/configuration hashes. Refreshed only the already-unconfigured Chromium page on 75; a real screenshot QR decoded to its network-settings URL. 90 playback left unchanged.
+
+[
+  {
+    "host": "192.168.1.75",
+    "output": "/usr/local/lib/screen-maintenance.py.setup-qr-new: OK\n/usr/local/bin/screen-terminal-control.setup-qr-new: OK\n/usr/local/share/screen-kiosk/unconfigured.html.setup-qr-new: OK\n/var/lib/screen-kiosk/kiosk-url: OK\n/home/screen/.config/canteen-agent/server-url: OK\n/etc/canteen-agent/config.json: OK\nactive\nactive\nactive\nBACKUP=/var/backups/screen-setup-qr-20261019-115515\n",
+    "hashes": {
+      "/usr/local/lib/screen-maintenance.py": "ad7908cb4c646c4c9fe7d2560e74670c151d02df9bde2b8535fecd2b2b42f35c",
+      "/usr/local/bin/screen-terminal-control": "173c75e6e3b845e9f76fbaf8813b9f5e9639dd386861405d2be450fc0254b8f5",
+      "/usr/local/share/screen-kiosk/unconfigured.html": "1fd8a1e66066f2d3d459e5aa502c2ff3a9a083fa4e47701ebbc3522c99773302"
+    }
+  },
+  {
+    "host": "192.168.1.90",
+    "output": "/usr/local/lib/screen-maintenance.py.setup-qr-new: OK\n/usr/local/bin/screen-terminal-control.setup-qr-new: OK\n/usr/local/share/screen-kiosk/unconfigured.html.setup-qr-new: OK\n/var/lib/screen-kiosk/kiosk-url: OK\n/home/screen/.config/canteen-agent/server-url: OK\n/etc/canteen-agent/config.json: OK\nactive\nactive\nactive\nBACKUP=/var/backups/screen-setup-qr-20261019-115517\n",
+    "hashes": {
+      "/usr/local/lib/screen-maintenance.py": "ad7908cb4c646c4c9fe7d2560e74670c151d02df9bde2b8535fecd2b2b42f35c",
+      "/usr/local/bin/screen-terminal-control": "173c75e6e3b845e9f76fbaf8813b9f5e9639dd386861405d2be450fc0254b8f5",
+      "/usr/local/share/screen-kiosk/unconfigured.html": "1fd8a1e66066f2d3d459e5aa502c2ff3a9a083fa4e47701ebbc3522c99773302"
+    }
+  }
+]
