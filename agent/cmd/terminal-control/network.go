@@ -190,6 +190,13 @@ func (s *service) networkStatus(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if uuid, e := nmCommand("-g", "GENERAL.CON-UUID", "device", "show", f[0]); e == nil && regexp.MustCompile(`^[0-9a-fA-F-]{36}$`).MatchString(strings.TrimSpace(string(uuid))) {
+				if f[1] == "wifi" {
+					for _, field := range []struct{ nm, key string }{{"802-11-wireless.ssid", "ssid"}, {"802-11-wireless.mode", "wifiMode"}} {
+						if cfg, e := nmCommand("-g", field.nm, "connection", "show", strings.TrimSpace(string(uuid))); e == nil {
+							dev[field.key] = strings.TrimSpace(string(cfg))
+						}
+					}
+				}
 				for _, field := range []struct{ nm, key string }{{"ipv4.method", "ipv4Method"}, {"ipv4.addresses", "configuredIPv4"}, {"ipv4.gateway", "configuredGateway"}, {"ipv4.dns", "configuredDNS"}} {
 					cfg, e := nmCommand("-g", field.nm, "connection", "show", strings.TrimSpace(string(uuid)))
 					if e == nil {
@@ -391,6 +398,10 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 			networkState.Lock()
 			clearNetworkPendingLocked(token)
 			networkState.Unlock()
+			if req.Type == "wifi" && rollbackErr == nil {
+				// Tell the AP monitor that this attempt failed, rather than a live Wi-Fi link dropping.
+				_ = os.WriteFile(stateDir+"/wifi-failed", []byte(fmt.Sprintf("%d", time.Now().Unix())), 0600)
+			}
 		}
 	}()
 }

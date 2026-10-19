@@ -25,7 +25,9 @@ DHCP = None
 DHCP_INTERFACE = ''
 ERROR = ''
 STOPPED = threading.Event()
-OFFLINE_SINCE = time.monotonic()
+OFFLINE_SINCE = time.monotonic() - 30
+WIFI_CONNECTING = False
+WIFI_FAILURE = Path('/var/lib/screen-kiosk/wifi-failed')
 AUTO = True
 DEADLINE = threading.local()
 NETWORK_HOLD_UNTIL = 0.0
@@ -240,9 +242,10 @@ def start_ap(interface=''):
         raise
 
 
-def stop_ap():
+def stop_ap(automatic=False):
     global AUTO
-    AUTO = False  # Explicit stop suppresses automatic restart until next service boot.
+    if not automatic:
+        AUTO = False  # Explicit stop suppresses automatic restart until next service boot.
     state = load_state()
     if active_interface(state):
         nm('connection', 'down', 'uuid', state['uuid'])
@@ -270,28 +273,60 @@ def publish_access():
     os.replace(temporary, destination)
 
 
+def monitor_once():
+    global OFFLINE_SINCE, WIFI_CONNECTING, NETWORK_HOLD_UNTIL
+    state = load_state()
+    active = active_interface(state)
+    wifi_connected = False
+    wifi_connecting = False
+    for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
+        fields = line.split(':', 2)
+        if len(fields) != 3 or fields[1] != 'wifi' or fields[0] == active:
+            continue
+        wifi_connected |= fields[2].startswith('connected')
+        wifi_connecting |= fields[2].startswith('connecting')
+    failed = WIFI_CONNECTING and not wifi_connected and not wifi_connecting
+    WIFI_CONNECTING = wifi_connecting
+    try:
+        failed |= 0 <= time.time() - float(WIFI_FAILURE.read_text()) < 120
+        WIFI_FAILURE.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+    if failed and not wifi_connected:
+        OFFLINE_SINCE = time.monotonic() - 30
+        # The terminal API publishes failure only after successful NM rollback.
+        # Do not retain the old checkpoint hold after that marker is removed.
+        if not Path('/var/lib/screen-kiosk/network-pending.json').exists():
+            NETWORK_HOLD_UNTIL = 0
+    if wifi_connected or wifi_connecting:
+        OFFLINE_SINCE = time.monotonic()
+        if wifi_connected and active:
+            stop_ap(automatic=True)
+        elif active:
+            ensure_dhcp(active)
+        else:
+            stop_dhcp()
+            remove_rules()
+        return
+    if active:
+        ensure_dhcp(active)
+        return
+    stop_dhcp()
+    remove_rules()
+    # Ethernet never changes AP policy. Start on boot; after Wi-Fi loss allow
+    # reconnection first, then restore maintenance access after 30 seconds.
+    if AUTO and not network_change_pending() and time.monotonic() - OFFLINE_SINCE >= 30:
+        if any(device['ap'] and not device['state'].startswith('connected') for device in interfaces()):
+            start_ap()
+
+
 def monitor():
-    global OFFLINE_SINCE, ERROR
+    global ERROR
     while not STOPPED.wait(5):
         with LOCK:
             try:
                 DEADLINE.value = time.monotonic() + 40
-                state = load_state()
-                active = active_interface(state)
-                if active:
-                    ensure_dhcp(active)
-                else:
-                    stop_dhcp()
-                    remove_rules()
-                online = False
-                for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
-                    fields = line.split(':', 2)
-                    if len(fields) == 3 and fields[1] in ('ethernet', 'wifi') and fields[2] == 'connected' and fields[0] != active:
-                        online = True
-                if online:
-                    OFFLINE_SINCE = time.monotonic()
-                elif AUTO and not active and not network_change_pending() and time.monotonic() - OFFLINE_SINCE >= 45:
-                    start_ap()
+                monitor_once()
                 ERROR = ''
                 publish_access()
             except Exception as error:

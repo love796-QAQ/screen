@@ -263,7 +263,6 @@ button.secondary:hover:not(:disabled) { border-color: #c6d5e8; background: #edf3
   .main-column { flex: 1; padding: 18px 16px max(24px, env(safe-area-inset-bottom, 0px)); background: var(--canvas); }
   .topbar { display: none; }
   .page-section .section-kicker { display: none; }
-  html[data-can-manage="true"] #page-screen .current-card { display: none; }
   .content-grid, .input-grid, .maintenance-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .secondary-column { gap: 14px; }
   .card { padding: 18px; border-radius: 12px; }
@@ -325,3 +324,7 @@ select { display:block; width:100%; min-height:44px; padding:10px 34px 10px 12px
   .remote-grid .input-card { display:flex; flex-direction:column; }
   .remote-grid .input-card textarea { flex:1; }
 }
+
+.network-forms { display:grid; gap:16px; min-width:0; }
+.network-fields { border:0; margin:0; padding:0; min-width:0; }
+.network-fields:disabled { opacity:.55; }

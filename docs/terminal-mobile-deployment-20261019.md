@@ -124,3 +124,71 @@ Terminal SHA256: `a0ea73c9b006ae8bbe2830b4bd29158a97cab2214c90aa6d76a9087a7aac05
 192.168.1.75: /var/backups/screen-terminal-half-second-20261019-105352
 
 192.168.1.90: /var/backups/screen-terminal-half-second-20261019-105353
+
+
+### Boot hotspot policy (2026-10-19)
+
+Start maintenance AP on the first five-second monitor tick when an AP radio is available and no Wi-Fi connection is active/connecting. Ethernet does not affect AP. A successful Wi-Fi connection shuts down AP without disabling fallback; connecting/pending network checkpoints suppress AP reactivation. Allow 45 seconds to reconnect after Wi-Fi loss before fallback AP. Explicit manual stop still disables automatic AP until service restart. Eleven Linux policy tests passed. Updated maintenance helper only on 75 and 90; configuration hashes and kiosk process preserved. Both devices have Ethernet only, so physical AP/Wi-Fi transition remains unverified.
+
+Helper SHA256: `7635ff182761491f88e0bc6d242f836162b1f0c3a6716228ace1651b15b66b3f`
+
+192.168.1.75: /var/backups/screen-maintenance-boot-ap-20261019-112913
+
+192.168.1.90: /var/backups/screen-maintenance-boot-ap-20261019-112914
+
+
+### Separate Wi-Fi failure and link-loss recovery (2026-10-19)
+
+Confirmed failed Wi-Fi attempts publish a local failure marker after successful NetworkManager rollback. The AP monitor consumes it and bypasses the reconnect grace; connecting-to-disconnected transitions also trigger recovery. Established Wi-Fi loss uses a 30-second reconnect grace instead of 45 seconds. Recovery runs on the next five-second monitor tick, with no extra failure countdown. Pending network checkpoints still block takeover. Thirteen Linux policy tests and terminal-control Go tests passed. Updated helper and terminal-control on 75/90; both services healthy, kiosk/configuration preserved. Wireless hardware transition remains unverified on these Ethernet-only devices.
+
+[
+  {
+    "host": "192.168.1.75",
+    "output": "/usr/local/lib/screen-maintenance.py.wifi-recovery-new: OK\n/usr/local/bin/screen-terminal-control.wifi-recovery-new: OK\n/var/lib/screen-kiosk/kiosk-url: OK\n/home/screen/.config/canteen-agent/server-url: OK\n/etc/canteen-agent/config.json: OK\nactive\nactive\nactive\nBACKUP=/var/backups/screen-wifi-recovery-20261019-113205\n",
+    "hashes": {
+      "/usr/local/lib/screen-maintenance.py": "f8b387890f43b7a4fccd3cbbb89e289a03ef09727c3dbdbf55676108c8846fe6",
+      "/usr/local/bin/screen-terminal-control": "131a20eff8259794e886bff700711b553e4fafb588bd20739c7caee3a615cc33"
+    }
+  },
+  {
+    "host": "192.168.1.90",
+    "output": "/usr/local/lib/screen-maintenance.py.wifi-recovery-new: OK\n/usr/local/bin/screen-terminal-control.wifi-recovery-new: OK\n/var/lib/screen-kiosk/kiosk-url: OK\n/home/screen/.config/canteen-agent/server-url: OK\n/etc/canteen-agent/config.json: OK\nactive\nactive\nactive\nBACKUP=/var/backups/screen-wifi-recovery-20261019-113207\n",
+    "hashes": {
+      "/usr/local/lib/screen-maintenance.py": "f8b387890f43b7a4fccd3cbbb89e289a03ef09727c3dbdbf55676108c8846fe6",
+      "/usr/local/bin/screen-terminal-control": "131a20eff8259794e886bff700711b553e4fafb588bd20739c7caee3a615cc33"
+    }
+  }
+]
+
+
+### Separate wired and Wi-Fi settings cards (2026-10-19)
+
+Removed interface-type switching; independent cards preserve separate drafts and request parameters. Missing hardware disables the respective fieldset with a visible explanation. Six browser tests passed, including independent submissions on desktop/mobile, credentials isolation, and unavailable Wi-Fi hardware. Updated terminal-control only on 75/90, preserving kiosk process and configuration hashes.
+
+Terminal SHA256: `6bca669eebf4946ea39cb4b8d16c1950dce2a36f0e15e862bea92880d22df081`
+
+192.168.1.75: /var/backups/screen-terminal-split-network-20261019-113430
+
+192.168.1.90: /var/backups/screen-terminal-split-network-20261019-113431
+
+
+### Align Web network controls with native menu (2026-10-19)
+
+Replaced two combined forms with the native three operations; automatically choose interfaces and remove visible interface selectors. Match labels/address-method behavior and accept subnet masks. Status API provides active Wi-Fi SSID and mode to save parameters independently without re-entering passwords. Six browser tests and terminal-control Go tests passed. Real desktop/mobile layouts checked on both devices without network writes; configuration hashes/kiosk process preserved.
+
+Terminal SHA256: `963ff38f8c7451058c23674d3e8cb03a724b9356af632e51ac3f2183c3d97294`
+
+192.168.1.75: /var/backups/screen-terminal-native-network-20261019-113841
+
+192.168.1.90: /var/backups/screen-terminal-native-network-20261019-113842
+
+
+### Restore current configuration on mobile (2026-10-19)
+
+Removed mobile-only CSS hiding the current startup-page card for users with manage permission. Six browser tests passed including 360/390px visibility. Both devices updated; live mobile checks at 360/390/430px confirm current URL/configuration status card visible without horizontal overflow. Configuration hashes/kiosk process preserved.
+
+Terminal SHA256: `0edfc8afe671ca9558b8a94c20ce48fcb41cc1f66f8dd2aebd78998bcde5aaa9`
+
+192.168.1.75: /var/backups/screen-terminal-mobile-summary-20261019-114132
+
+192.168.1.90: /var/backups/screen-terminal-mobile-summary-20261019-114133

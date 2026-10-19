@@ -9,7 +9,7 @@
 - 网络接口的连接状态、IPv4、网关、DNS，以及当前 DHCP/静态配置。
 - 有线和无线 DHCP/静态 IPv4 配置，Wi-Fi 扫描、手动填写 SSID、密码连接。
 - 网络变更先建立 NetworkManager 90 秒检查点，再异步启用新连接。操作者重新连通后明确确认；未确认则自动恢复。原连接配置不被直接覆盖。
-- 维护热点能力检测、开启、关闭与主动显示凭据。断网且有空闲 AP 网卡时，约 45 秒后自动开启；初始引导页显示手机接入地址、Wi-Fi 密码和扫码接入码。
+- 维护热点能力检测、开启、关闭与主动显示凭据。开机首次检查时自动开启（有可用 AP 网卡且未处于 Wi-Fi 连接或连接过程），有线接入不改变热点；连接 Wi-Fi 后关闭热点，Wi-Fi 连接失败并回滚后不额外等待，Wi-Fi 掉线后留出约 30 秒重连时间再恢复热点；初始引导页显示手机接入地址、Wi-Fi 密码和扫码接入码。
 - 低频大屏截图、按画面位置点击、上下滚动、固定按键和文字输入。
 
 ## 权限和实现
@@ -71,3 +71,9 @@ Remote desktop columns align at the bottom. Refresh restores the current permitt
 
 
 Every successful remote action requests a screenshot after 500ms, then restarts automatic refresh at five seconds. No settings-specific delay or follow-up captures.
+
+
+Network settings now expose separate wired and Wi-Fi cards, each with its own interface, DHCP/static fields, and submit action. The type switch is removed. Wi-Fi-only credentials never enter wired requests. Missing hardware is explicitly indicated and controls disabled; network checkpoint confirmation remains shared.
+
+
+Network configuration follows the native menu: Connect Wi-Fi, Wireless network parameters, Wired network parameters. Interfaces are selected automatically using the native first-device rule; no interface picker is exposed, including maintenance hotspot. Wi-Fi connect submits SSID/password separately from saved Wi-Fi IP parameters. DHCP leaves IP fields visible but disabled. Static subnet accepts dotted mask or prefix length. Remote confirmation/rollback remains in place.
