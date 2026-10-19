@@ -7,7 +7,7 @@ import os
 ASSETS = ('auto-install', 'kiosk-install', 'screen-kiosk-session', 'screen-settings',
           'screen-settings-gtk.py', 'screen-kiosk-clear-cache',
           'close-config-on-browser-focus', 'open-network-settings',
-          'configure-display-url', 'screen-type', 'screen-validate-url')
+          'configure-display-url', 'screen-type', 'screen-validate-url', 'screen-display-mode')
 PAIRS = [(f'iso-build/assets/{name}', f'usr/local/bin/{name}') for name in ASSETS]
 PAIRS += [(f'iso-build/assets/{name}', f'etc/systemd/system/{name}') for name in
           ('screen-kiosk.service', 'screen-installer-live.service')]

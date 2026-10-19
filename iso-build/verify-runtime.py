@@ -11,7 +11,7 @@ import re
 REQUIRED_SCRIPTS = ('auto-install', 'kiosk-install', 'screen-kiosk-session',
                     'screen-settings', 'screen-settings-gtk.py', 'screen-type',
                     'screen-kiosk-clear-cache', 'open-network-settings',
-                    'configure-display-url', 'close-config-on-browser-focus', 'screen-validate-url')
+                    'configure-display-url', 'close-config-on-browser-focus', 'screen-validate-url', 'screen-display-mode')
 UNIT_COMMANDS = {
     'screen-installer-live.service': '/usr/local/bin/auto-install',
     'screen-kiosk.service': '/usr/bin/startx /usr/local/bin/screen-kiosk-session -- :0 vt1 -keeptty -nolisten tcp',

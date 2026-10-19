@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         endpoint = path.split('/api/v1/terminal/')[-1]
         fixtures = {
             'capabilities': CAPS,
-            'info': {'hostname': 'test-kiosk', 'terminalVersion': 'v1.0.0', 'agentVersion': '1.0.0', 'addresses': ['eth0: 192.168.1.90']},
+            'info': {'hostname': 'test-kiosk', 'terminalVersion': 'v1.1.0', 'agentVersion': '1.1.0', 'addresses': ['eth0: 192.168.1.90']},
             'kiosk': {'url': 'https://example.org'},
             'agent': {'url': 'https://ops.example.org', 'connectionStatus': 'connected', 'bindingStatus': 'bound'},
             'network': {'devices': [{'device': 'eth0', 'type': 'ethernet', 'state': 'connected', 'connection': 'Wired', 'ipv4': '192.168.1.90/24', 'gateway': '192.168.1.1', 'dns': ['1.1.1.1'], 'mode': 'dhcp'}, {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'connection': 'Office', 'ssid': 'Office', 'wifiMode': 'infrastructure', 'ipv4': '', 'dns': [], 'mode': 'dhcp'}]},

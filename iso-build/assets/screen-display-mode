@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Prefer standard 16:9 resolution first, then the highest advertised rate."""
+import re
+import subprocess
+import sys
+
+RESOLUTIONS = ('3840x2160', '2560x1440', '1920x1080', '1280x720')
+
+
+def select_modes(text):
+    outputs = {}
+    current = None
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            header = re.match(r'^(\S+) connected(?:\s|$)', line)
+            current = header.group(1) if header else None
+            if current:
+                outputs[current] = {}
+            continue
+        fields = line.split()
+        if not current or not fields or fields[0] not in RESOLUTIONS:
+            continue
+        rates = []
+        for token in fields[1:]:
+            value = token.rstrip('*+')
+            if re.fullmatch(r'\d+(?:\.\d+)?', value) and float(value) > 0:
+                rates.append(value)
+        if rates:
+            outputs[current].setdefault(fields[0], []).extend(rates)
+    selected = []
+    for output, modes in outputs.items():
+        for resolution in RESOLUTIONS:
+            if resolution in modes:
+                selected.append((output, resolution, max(modes[resolution], key=float)))
+                break
+    return selected
+
+
+def main():
+    try:
+        result = subprocess.run(['xrandr', '--query'], check=True, capture_output=True,
+                                text=True, timeout=10)
+        for output, resolution, rate in select_modes(result.stdout):
+            subprocess.run(['xrandr', '--output', output, '--mode', resolution,
+                            '--rate', rate], check=True, timeout=10)
+            print(f'Display mode: {output} {resolution} {rate}Hz')
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'Unable to apply automatic display mode: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -61,6 +61,7 @@ cp assets/unconfigured.html config/includes.chroot/usr/local/share/screen-kiosk/
 install -D -m 0644 assets/chromium-kiosk-policy.json \
   config/includes.chroot/etc/chromium/policies/managed/screen-kiosk.json
 cp assets/screen-kiosk-session config/includes.chroot/usr/local/bin/
+cp assets/screen-display-mode config/includes.chroot/usr/local/bin/
 cp assets/screen-type config/includes.chroot/usr/local/bin/
 cp assets/close-config-on-browser-focus config/includes.chroot/usr/local/bin/
 cp assets/kiosk-install config/includes.chroot/usr/local/bin/

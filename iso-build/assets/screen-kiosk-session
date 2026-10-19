@@ -19,6 +19,8 @@ fi
 xset s off
 xset -dpms
 xset s noblank
+# Resolution takes priority over EDID's preferred flag and refresh rate.
+/usr/local/bin/screen-display-mode || echo 'Keeping current display mode' >&2
 openbox &
 unclutter --timeout 1 --hide-on-touch &
 url_file=/var/lib/screen-kiosk/kiosk-url

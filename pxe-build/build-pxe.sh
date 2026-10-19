@@ -38,6 +38,7 @@ cp "$(dirname "$0")/../iso-build/assets/kiosk-install" "$tmp/rootfs/usr/local/bi
 cp "$(dirname "$0")/../iso-build/assets/auto-install" "$tmp/rootfs/usr/local/bin/auto-install"
 cp "$(dirname "$0")/../iso-build/assets/screen-validate-url" "$tmp/rootfs/usr/local/bin/screen-validate-url"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-session" "$tmp/rootfs/usr/local/bin/screen-kiosk-session"
+cp "$(dirname "$0")/../iso-build/assets/screen-display-mode" "$tmp/rootfs/usr/local/bin/screen-display-mode"
 cp "$(dirname "$0")/../iso-build/assets/screen-settings" "$tmp/rootfs/usr/local/bin/screen-settings"
 cp "$(dirname "$0")/../iso-build/assets/screen-settings-gtk.py" "$tmp/rootfs/usr/local/bin/screen-settings-gtk.py"
 cp "$(dirname "$0")/../iso-build/assets/screen-kiosk-clear-cache" "$tmp/rootfs/usr/local/bin/screen-kiosk-clear-cache"
