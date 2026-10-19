@@ -12,9 +12,23 @@ echo '=================================================='
 
 # 防重装循环：硬盘上已安装本系统时绝不自动重装。
 # 强制重装：GRUB 菜单选"强制重装"（内核参数 kiosk.force=1）可覆盖。
+check_existing() {
+  [ "$force_install" = 0 ] || return 1
+  if /usr/local/bin/kiosk-install --check-installed; then
+    return 0
+  else
+    inspection_status=$?
+    if [ "$inspection_status" = 1 ]; then return 1; fi
+    echo "ERROR: cannot inspect existing installation (status=$inspection_status). Installation stopped."
+    exit 1
+  fi
+}
+
 force_install=0
-case "$(cat /proc/cmdline)" in *kiosk.force=1*) force_install=1;; esac
-if [ "$force_install" = 0 ] && /usr/local/bin/kiosk-install --check-installed; then
+case " $(cat /proc/cmdline) " in *" kiosk.force=1 "*) force_install=1;; esac
+# Storage must settle before deciding whether an installation already exists.
+sleep 8
+if check_existing; then
   echo ''
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo 'Installed kiosk detected; installation skipped.'
@@ -24,10 +38,8 @@ if [ "$force_install" = 0 ] && /usr/local/bin/kiosk-install --check-installed; t
   echo ''
   sleep 15
   systemctl --no-wall reboot
+  exit 0
 fi
-
-# 等待存储设备稳定
-sleep 8
 
 echo ''
 echo 'The first internal disk will be erased and installed.'
@@ -35,8 +47,18 @@ echo 'Installation starts in 10 seconds. No input is required.'
 echo ''
 sleep 10
 
+# Repeat immediately before writing: a slowly enumerated disk may have appeared
+# during the countdown after the first check.
+if check_existing; then
+  echo 'Installed kiosk detected after storage enumeration; installation skipped.'
+  systemctl --no-wall reboot
+  exit 0
+fi
+
 if /usr/local/bin/kiosk-install; then
   echo 'Installer finished.'
+else
+  echo 'ERROR: installer failed. Automatic retry is disabled.'
 fi
 # kiosk-install 成功时内部会 reboot；失败时停在此处便于查看错误
-sleep 3600
+while :; do sleep 3600; done

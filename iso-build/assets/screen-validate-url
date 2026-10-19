@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Accept an empty first-run URL or an HTTP(S) URL with a valid authority."""
+import sys
+from urllib.parse import urlsplit
+
+
+def valid_url(value):
+    if not value:
+        return True
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+        return parsed.scheme in ('http', 'https') and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+if __name__ == '__main__':
+    raise SystemExit(0 if len(sys.argv) == 2 and valid_url(sys.argv[1]) else 1)

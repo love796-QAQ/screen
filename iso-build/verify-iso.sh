@@ -13,6 +13,8 @@ fail() {
 
 command -v xorriso >/dev/null || fail '缺少 xorriso'
 command -v sha256sum >/dev/null || fail '缺少 sha256sum'
+command -v unsquashfs >/dev/null || fail '缺少 unsquashfs'
+command -v python3 >/dev/null || fail '缺少 python3'
 test -s "$ISO" || fail "找不到最终 ISO：$ISO"
 test -s "$SHA_FILE" || fail "找不到 SHA-256 文件：$SHA_FILE"
 
@@ -49,6 +51,16 @@ printf '%s\n' "$boot_report" | grep -q 'El Torito img path :.* /EFI/BOOT/efiboot
 system_report=$(xorriso -indev "$ISO" -report_system_area plain 2>&1) || fail '无法读取磁盘引导区'
 printf '%s\n' "$system_report" | grep -q 'System area summary: MBR cyl-align-on GPT' \
   || fail '缺少 ISO hybrid 的 MBR/GPT 启动结构'
+
+# Verify the compressed artifact itself, not only the pre-compression build tree.
+runtime_tmp=$(mktemp -d -p "${TMPDIR:-/var/tmp}" screen-iso-verify.XXXXXX)
+trap 'rm -rf "$runtime_tmp"' EXIT
+xorriso -osirrox on -indev "$ISO" -extract /live/filesystem.squashfs "$runtime_tmp/root.squashfs" >/dev/null 2>&1 \
+  || fail '无法提取最终文件系统'
+unsquashfs -no-progress -d "$runtime_tmp/root" "$runtime_tmp/root.squashfs" \
+  'usr/local' 'etc/systemd/system' 'usr/bin/sh' 'usr/bin/dash' 'usr/bin/bash' 'usr/bin/env' 'usr/bin/python3*' >/dev/null \
+  || fail '无法读取最终文件系统中的运行时文件'
+python3 "$root_dir/verify-runtime.py" "$runtime_tmp/root" || fail '最终文件系统脚本校验失败'
 
 echo "ISO_RELEASE_CHECK=PASS"
 echo "ISO=$ISO"

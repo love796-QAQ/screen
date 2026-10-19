@@ -1,5 +1,6 @@
 """Validate the real ELF and image staging on Linux after agent/build.sh."""
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,8 @@ class ImageTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        (self.root / "etc").mkdir()
+        (self.root / "etc/passwd").write_text("screen:x:1000:1000::/home/screen:/bin/sh\n")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -32,6 +35,26 @@ class ImageTests(unittest.TestCase):
         self.assertFalse((self.root / "var/lib/canteen-agent/agent.key").exists())
         unit = self.root / "etc/systemd/system/multi-user.target.wants/canteen-agent.service"
         self.assertEqual(str(unit.readlink()), "/etc/systemd/system/canteen-agent.service")
+
+    def test_live_build_includes_do_not_require_a_created_user(self):
+        (self.root / 'etc/passwd').unlink()
+        result = subprocess.run(['sh', str(AGENT / 'stage-image.sh'), str(self.root), 'includes'], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'usr/local/lib/screen-maintenance.py').exists())
+
+    def test_real_rootfs_still_requires_the_screen_user(self):
+        (self.root / 'etc/passwd').unlink()
+        self.assertNotEqual(self.stage().returncode, 0)
+
+    def test_wrong_terminal_binary_is_rejected_before_staging(self):
+        bad = self.root / 'terminal.exe'
+        bad.write_bytes(b'MZ' + bytes(40))
+        result = subprocess.run(['sh', str(AGENT / 'stage-image.sh'), str(self.root)],
+                                env={**os.environ, 'SCREEN_TERMINAL_CONTROL_BINARY': str(bad)},
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Linux amd64 ELF', result.stderr)
+        self.assertFalse((self.root / 'usr/local/bin/canteen-agent').exists())
 
     def test_personalized_root_is_rejected_without_changes(self):
         path = self.root / "var/lib/canteen-agent/gateway-id"

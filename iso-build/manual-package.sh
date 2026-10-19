@@ -6,9 +6,18 @@ STAGE=${STAGE:-$BUILD/.manual-stage}
 # live-build 完成后可直接复用 chroot，避免再解压一份约数 GB 的根文件系统。
 ROOTFS=${ROOTFS:-$BUILD/chroot}
 OUT=${OUT:-$BUILD/screen-kiosk-offline-installer-amd64.iso}
-for tool in unsquashfs mksquashfs xorriso mformat mmd mcopy; do command -v "$tool" >/dev/null; done
+for tool in unsquashfs mksquashfs xorriso mkfs.vfat mmd mcopy python3 truncate; do command -v "$tool" >/dev/null; done
+isohdpfx=/usr/lib/ISOLINUX/isohdpfx.bin
+test -s "$isohdpfx" || { echo "缺少 $isohdpfx：请先 apt-get install isolinux syslinux-common" >&2; exit 1; }
+case "$OUT" in *.iso) ;; *) echo 'OUT must end in .iso' >&2; exit 1;; esac
+test ! -L "$OUT" && test ! -L "$OUT.sha256" || { echo 'ISO outputs must not be symlinks' >&2; exit 1; }
+for output_file in "$OUT" "$OUT.sha256"; do
+  test ! -e "$output_file" || test -f "$output_file" || { echo 'ISO outputs must be regular files' >&2; exit 1; }
+done
 test -s "$BUILD/binary/live/filesystem.squashfs"
 test -f "$BUILD/screen-kiosk-url.txt"
+python3 "$root_dir/assets/screen-validate-url" "$(cat "$BUILD/screen-kiosk-url.txt")" || { echo 'invalid screen URL' >&2; exit 1; }
+python3 "$root_dir/check-output-path.py" iso "$STAGE" "$root_dir/.." "$ROOTFS" "$OUT" "$BUILD/binary"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/live" "$STAGE/boot/grub" "$STAGE/EFI/BOOT"
 if [ ! -d "$ROOTFS/etc" ]; then
@@ -29,10 +38,15 @@ rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily.timer"
 rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"
 sed -i 's/After=NetworkManager.service graphical.target/After=NetworkManager.service/' "$ROOTFS/etc/systemd/system/screen-installer-live.service"
 sh "$root_dir/../agent/stage-image.sh" "$ROOTFS"
+python3 "$root_dir/verify-runtime.py" "$ROOTFS" --normalize
+# Select one version; never independently pick unrelated kernel/initrd files.
+kernel=$(find "$ROOTFS/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort -V | tail -n 1)
+test -n "$kernel"
+kernel_version=${kernel##*/vmlinuz-}
+initrd="$ROOTFS/boot/initrd.img-$kernel_version"
+test -s "$initrd" || { echo "missing matching initrd: $initrd" >&2; exit 1; }
+test -d "$ROOTFS/usr/lib/modules/$kernel_version" || { echo 'matching kernel modules are missing' >&2; exit 1; }
 mksquashfs "$ROOTFS" "$STAGE/live/filesystem.squashfs" -noappend -comp zstd -Xcompression-level 1 -processors 4 >/dev/null
-kernel=$(find "$ROOTFS/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort | head -n 1)
-initrd=$(find "$ROOTFS/boot" -maxdepth 1 -type f -name 'initrd.img-*' | sort | head -n 1)
-test -n "$kernel" && test -n "$initrd"
 cp "$kernel" "$STAGE/live/vmlinuz"
 cp "$initrd" "$STAGE/live/initrd.img"
 cp "$BUILD/screen-kiosk-url.txt" "$STAGE/screen-kiosk-url.txt"
@@ -88,9 +102,11 @@ mcopy -i "$STAGE/EFI/BOOT/efiboot.img" "$STAGE/EFI/BOOT/grubx64.efi" ::EFI/BOOT/
 mcopy -i "$STAGE/EFI/BOOT/efiboot.img" "$STAGE/EFI/BOOT/grub.cfg" ::EFI/BOOT/grub.cfg
 mcopy -i "$STAGE/EFI/BOOT/efiboot.img" "$STAGE/EFI/BOOT/grub.cfg" ::BOOT/GRUB/grub.cfg
 mcopy -i "$STAGE/EFI/BOOT/efiboot.img" "$STAGE/EFI/BOOT/grub.cfg" ::grub.cfg
-rm -f "$OUT" "$OUT.sha256"
-isohdpfx=/usr/lib/ISOLINUX/isohdpfx.bin
-test -s "$isohdpfx" || { echo "缺少 $isohdpfx：请先 apt-get install isolinux syslinux-common" >&2; exit 1; }
+FINAL_OUT=$OUT
+mkdir -p "$(dirname -- "$FINAL_OUT")"
+iso_tmp=$(mktemp -d "$(dirname -- "$FINAL_OUT")/.screen-iso-build.XXXXXX")
+trap 'rm -rf "$iso_tmp"' EXIT
+OUT="$iso_tmp/image.iso"
 # -isohybrid-gpt-basdat 会生成 MBR 0xEF 分区（EFI 固件从 U 盘引导实际使用的分区）
 # 并附带 GPT（basic-data 类型，不影响引导）。
 # 注意：不要改动 El Torito 目录——xorriso 原生 "01 ef" 目录 OVMF 可识别，
@@ -104,4 +120,5 @@ xorriso -as mkisofs -r -V SCREEN_KIOSK -o "$OUT" \
   sha256sum "$(basename -- "$OUT")" > "$(basename -- "$OUT").sha256"
 )
 sh "$root_dir/verify-iso.sh" "$OUT"
-ls -lh "$OUT" "$OUT.sha256"
+python3 "$root_dir/publish-iso.py" "$OUT" "$FINAL_OUT"
+ls -lh "$FINAL_OUT" "$FINAL_OUT.sha256"

@@ -1440,8 +1440,15 @@ class UrlEditor(Gtk.Window):
 
     def save(self, _button):
         value = self.entry.get_text().strip()
-        if value and not value.startswith(("http://", "https://")):
-            self.error.set_text("地址必须以 http:// 或 https:// 开头")
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+            valid = not value or (parsed.scheme in ('http', 'https') and bool(parsed.hostname)
+                                  and not any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value))
+        except ValueError:
+            valid = False
+        if not valid:
+            self.error.set_text("请输入包含有效主机名的完整 http:// 或 https:// 地址")
             return
         try:
             with open("/var/lib/screen-kiosk/kiosk-url", "w", encoding="utf-8") as url_file:

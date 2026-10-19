@@ -7,7 +7,7 @@ if ! locale -a 2>/dev/null | grep -qi 'zh_CN'; then
 fi
 
 if [ "${1:-}" = --check-installed ]; then
-  # 检测目标硬盘是否已安装本系统（防自动重装循环）：退出码 0 = 已安装（静默）
+  # 0 = installed, 1 = no kiosk found, 2 = inspection failed (never erase).
   boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
   boot_parent=$(lsblk -no PKNAME "$boot_source" 2>/dev/null || true)
   disk=$(lsblk -dn -o NAME,TYPE,RM | awk -v boot="$boot_parent" '$2=="disk" && $3==0 && $1!=boot {print "/dev/" $1; exit}')
@@ -16,8 +16,13 @@ if [ "${1:-}" = --check-installed ]; then
   if mount -o ro "$root" /mnt 2>/dev/null; then
     installed=0
     if [ -f /mnt/var/lib/screen-kiosk/kiosk-url ]; then installed=1; fi
-    umount /mnt 2>/dev/null || true
+    umount /mnt 2>/dev/null || exit 2
     [ "$installed" = 1 ] && exit 0
+  else
+    # A recognized Linux root that cannot be mounted is not proof of an empty
+    # disk. Preserve it for diagnosis instead of treating it as a fresh install.
+    filesystem=$(blkid -s TYPE -o value "$root" 2>/dev/null || true)
+    [ "$filesystem" != ext4 ] || exit 2
   fi
   exit 1
 fi
@@ -26,6 +31,9 @@ fi
 # udev messages are still written to the journal and remain available when a
 # failure needs diagnosis, but they should not interleave with progress lines.
 dmesg -n 1 2>/dev/null || true
+mkdir -p /run/screen-installer
+install_log=/run/screen-installer/install.log
+: > "$install_log"
 
 # ---- 前置检查 ----
 url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
@@ -35,10 +43,9 @@ url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
 if [ -z "$url" ]; then
   url=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^kiosk\.url=//p' | head -n 1)
 fi
-case "$url" in
-  ""|http://*|https://*) ;;
-  *) echo ''; echo 'ERROR: invalid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1;;
-esac
+if ! /usr/local/bin/screen-validate-url "$url"; then
+  echo ''; echo 'ERROR: invalid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1
+fi
 
 boot_source=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)
 boot_parent=$(lsblk -no PKNAME "$boot_source" 2>/dev/null || true)
@@ -50,11 +57,22 @@ fail() {
   echo ''
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo "  INSTALL FAILED: $1"
-  echo '  The system is unchanged. Record the message and contact support.'
+  echo '  The target disk may already have been modified. Do not retry blindly.'
+  echo "  Details: $install_log"
+  tail -n 40 "$install_log" || true
   echo '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!'
   echo ''
   sleep 3600
   exit 1
+}
+
+preflight() {
+  [ -r "$1" ] && [ -s "$1" ] || fail 'installation filesystem is missing or unreadable'
+  [ -d "$2" ] || fail 'UEFI firmware is required'
+  for tool in wipefs parted partprobe mkfs.vfat mkfs.ext4 mount umount unsquashfs blkid chroot; do
+    command -v "$tool" >/dev/null 2>&1 || fail "required tool is missing: $tool"
+  done
+  unsquashfs -s "$1" >>"$install_log" 2>&1 || fail 'installation filesystem header is invalid'
 }
 
 # ---- 标题 ----
@@ -82,7 +100,7 @@ echo ''
 step() {
   pct=$1; desc=$2; shift 2
   printf '  [ %s ] %-30s ... ' "$pct" "$desc"
-  if "$@" >/dev/null 2>&1; then
+  if "$@" >>"$install_log" 2>&1; then
     echo 'DONE'
   else
     echo 'FAILED'
@@ -91,12 +109,13 @@ step() {
 }
 
 # 1. 清空并分区（多条命令合并执行）
+preflight /run/live/medium/live/filesystem.squashfs /sys/firmware/efi
 printf '  [  5%% ] Wipe disk and create UEFI partitions ... '
 if ! { wipefs -af "$disk" &&
         parted -s "$disk" mklabel gpt &&
         parted -s "$disk" mkpart ESP fat32 1MiB 513MiB &&
         parted -s "$disk" set 1 esp on &&
-        parted -s "$disk" mkpart primary ext4 513MiB 100%; } >/dev/null 2>&1; then
+        parted -s "$disk" mkpart primary ext4 513MiB 100%; } >>"$install_log" 2>&1; then
   echo 'FAILED'; fail 'cannot initialize disk partitions'
 fi
 echo 'DONE'
@@ -112,7 +131,7 @@ printf '  [ 30%% ] Copy system files (may take minutes) ... '
 if ! { mount "$root" /mnt &&
         mkdir -p /mnt/boot/efi &&
         mount "$efi" /mnt/boot/efi &&
-        unsquashfs -f -d /mnt /run/live/medium/live/filesystem.squashfs; } >/dev/null 2>&1; then
+        unsquashfs -f -d /mnt /run/live/medium/live/filesystem.squashfs; } >>"$install_log" 2>&1; then
   echo 'FAILED'; fail 'cannot copy system files'
 fi
 echo 'DONE'
@@ -136,8 +155,9 @@ if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
         printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > /mnt/var/lib/screen-kiosk/version &&
         chown screen:screen /mnt/var/lib/screen-kiosk/kiosk-url &&
         rm -f /mnt/etc/systemd/system/graphical.target.wants/screen-installer-live.service &&
+        rm -f /mnt/etc/systemd/system/multi-user.target.wants/screen-installer-live.service &&
         ln -sf /etc/systemd/system/screen-kiosk.service /mnt/etc/systemd/system/multi-user.target.wants/screen-kiosk.service &&
-        mkdir -p /mnt/etc/NetworkManager/system-connections; } >/dev/null 2>&1; then
+        mkdir -p /mnt/etc/NetworkManager/system-connections; } >>"$install_log" 2>&1; then
   echo 'FAILED'; fail 'cannot write system configuration'
 fi
 cp -a /etc/NetworkManager/system-connections/. /mnt/etc/NetworkManager/system-connections/ 2>/dev/null || true
@@ -160,14 +180,14 @@ GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 rd.udev.log_level=3 vt.global_cursor_default=0"
 EOF
         chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck --uefi-secure-boot &&
-        chroot /mnt update-grub; } >/dev/null 2>&1; then
+        chroot /mnt update-grub; } >>"$install_log" 2>&1; then
   echo 'FAILED'; fail 'bootloader installation failed'
 fi
 echo 'DONE'
 
 # 6. 清理安装组件
 printf '  [ 90%% ] Clean installer components ... '
-chroot /mnt env DEBIAN_FRONTEND=noninteractive apt-get purge -y parted squashfs-tools rsync live-boot live-config live-config-systemd >/dev/null 2>&1 || true
+chroot /mnt env DEBIAN_FRONTEND=noninteractive apt-get purge -y parted squashfs-tools rsync live-boot live-boot-initramfs-tools live-config live-config-systemd >>"$install_log" 2>&1 || fail 'cannot remove live boot components'
 chroot /mnt apt-get clean >/dev/null 2>&1 || true
 # 已装系统不承担离线安装软件的职责，删除软件源索引以减少磁盘占用；
 # 日后手工执行 apt update 会自动重新下载，不影响正常使用。
@@ -180,9 +200,9 @@ SystemMaxUse=32M
 RuntimeMaxUse=16M
 EOF
 # 重建 initramfs：去掉 live-boot 脚本，否则从硬盘正常引导会失败
-chroot /mnt update-initramfs -u >/dev/null 2>&1 || true
+chroot /mnt update-initramfs -u >>"$install_log" 2>&1 || fail 'cannot rebuild installed initramfs'
 # 生成 SSH 主机密钥（缺失会导致 sshd 无法启动：no hostkeys available）
-chroot /mnt ssh-keygen -A >/dev/null 2>&1 || true
+chroot /mnt ssh-keygen -A >>"$install_log" 2>&1 || fail 'cannot generate SSH host keys'
 rm -f /mnt/usr/local/bin/kiosk-install /mnt/usr/local/bin/auto-install /mnt/usr/local/bin/screen-installer-session
 rm -f /mnt/etc/systemd/system/screen-installer-live.service
 # live-build writes this marker into the live root; leaving it makes every SSH
@@ -190,9 +210,12 @@ rm -f /mnt/etc/systemd/system/screen-installer-live.service
 rm -f /mnt/etc/debian_chroot
 echo 'DONE'
 
-for d in /run /sys /proc /dev/pts /dev; do umount -l "/mnt$d" 2>/dev/null || true; done
-umount /mnt/boot/efi 2>/dev/null || true
-umount /mnt 2>/dev/null || true
+sync >>"$install_log" 2>&1 || fail 'cannot flush installed system to disk'
+for d in /run /sys /proc /dev/pts /dev; do
+  umount -l "/mnt$d" >>"$install_log" 2>&1 || fail "cannot detach installation mount: $d"
+done
+umount /mnt/boot/efi >>"$install_log" 2>&1 || fail 'cannot unmount installed EFI partition'
+umount /mnt >>"$install_log" 2>&1 || fail 'cannot unmount installed root partition'
 
 echo ''
 echo '========================================================'

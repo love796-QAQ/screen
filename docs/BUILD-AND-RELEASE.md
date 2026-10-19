@@ -1,0 +1,102 @@
+# ISO / PXE 构建与发布操作手册
+
+此文件是当前构建入口。历史 `v5` 文件名、旧 release 记录和仓库中已有的 `pxe-root` 是历史材料，不能当成当前源码构建产物。管理端是独立 Go 服务，不包含在网关安装镜像内；网关镜像包含 Agent、terminal-control、本地设置和热点维护组件。
+
+## 1. 环境和输入
+
+使用联网 Debian 13 amd64（可使用 WSL2），root/sudo 权限，建议至少 4GB 内存、30GB 可用磁盘。解压、校验和压缩期间实际占用更多空间，应先运行 `df -h` 和 `free -h`。工作目录放 Linux 文件系统，不在 Windows 挂载盘直接运行 live-build。保留 `iso-build/cache`，其余生成目录由构建脚本重建。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git golang-go live-build debootstrap xorriso isolinux syslinux-common \
+  shim-signed grub-efi-amd64-signed grub-efi-amd64-bin dosfstools mtools squashfs-tools python3
+go version
+```
+
+Go 必须满足 `agent/go.mod`（当前最低 1.23）；R3 使用 Go 1.24.4。Go 模块下载也需要网络。构建时只需要源码、依赖包和网络，不需要旧 ISO、offline-kit 或本机缓存。建议从刚提交的 commit 创建干净 checkout，记录 `git rev-parse HEAD`。
+
+## 2. 从仓库根目录构建
+
+以下命令须逐步成功后继续，不能忽略退出码。不要同时在同一 checkout 执行多次构建。
+
+```sh
+git status --short
+sh agent/build.sh
+(cd agent && go test ./cmd/agent ./cmd/terminal-control)
+# 留空是合法设置：安装后展示带网络设置二维码的未配置页。
+printf '\n' > iso-build/screen-kiosk-url.txt
+# 若需预配置，改为 printf '%s\n' 'https://your.example/screen' > iso-build/screen-kiosk-url.txt
+sudo sh iso-build/build.sh
+sudo sh iso-build/manual-package.sh
+sudo sh iso-build/verify-iso.sh iso-build/screen-kiosk-offline-installer-amd64.iso
+sudo sh pxe-build/build-pxe.sh \
+  iso-build/screen-kiosk-offline-installer-amd64.iso '' /var/tmp/screen-pxe-release
+(cd /var/tmp/screen-pxe-release && sha256sum -c SHA256SUMS)
+tar -C /var/tmp -czf screen-kiosk-pxe-amd64.tar.gz screen-pxe-release
+sha256sum iso-build/screen-kiosk-offline-installer-amd64.iso screen-kiosk-pxe-amd64.tar.gz
+```
+
+PXE 第二个参数应与期望的预配置网址一致；空参数表示未配置。PXE 的 `kiosk.url=` 参数来自生成的启动配置，不是客户端下载 HTTP 根目录的 txt 文件。自建 GRUB 配置时也必须同步该参数。以上输出目录位于仓库外，避免将制品、缓存和凭据混入源码。
+
+最终 ISO 是 `iso-build/screen-kiosk-offline-installer-amd64.iso`，同时交付其 `.sha256`。`live-image-amd64.hybrid.iso` 只是中间产物，禁止重命名交付。最终 ISO 必须出现 `ISO_RELEASE_CHECK=PASS`；PXE 必须从这一最终 ISO 提取，当前源码/二进制与 ISO 不一致会被拒绝。发布函数先完成临时构建再替换旧文件，失败恢复旧版本；这不是断电事务保证，正式替换前仍需备份。
+
+若 sudo 未保留环境变量，使用 `sudo env CANTEEN_AGENT_BINARY=... SCREEN_TERMINAL_CONTROL_BINARY=... sh ...` 显式传入覆盖项。默认构建无需这些变量。不要把 STAGE/ROOTFS/OUT 自定义成输入目录或互相重叠的目录。
+
+## 3. 新建 UEFI Secure Boot PXE 服务
+
+PXE 构建输出 7 个内容文件，不包含固件引导链。`boot.ipxe` 是 iPXE 启动配置，不能代替以下 Secure Boot 链。已有 ServaRoot 升级应先完整备份，再替换本次生成的内容，保留已验证的签名文件和模块。
+
+首次准备 TFTP/HTTP 公共根目录时，在 Debian 构建机获取配套的签名文件和模块：
+
+```sh
+sudo install -m 0644 /usr/lib/shim/shimx64.efi.signed /var/tmp/screen-pxe-release/shimx64.efi
+sudo install -m 0644 /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed /var/tmp/screen-pxe-release/grubx64.efi
+sudo mkdir -p /var/tmp/screen-pxe-release/grub
+sudo cp -a /usr/lib/grub/x86_64-efi /var/tmp/screen-pxe-release/grub/
+```
+
+这里必须使用签名的 **grubnetx64**，重命名为 `grubx64.efi` 供 shim 加载，不能拿 ISO 的磁盘版 GRUB 替代。shim、GRUB、模块来自同一套构建机软件包。创建 `grub/grub.cfg`，并在根目录复制同一份 `grub.cfg` 以兼容不同前缀：
+
+```grub
+set timeout=0
+set timeout_style=hidden
+set default=0
+menuentry 'Screen Kiosk Installer' {
+    net_bootp
+    insmod http
+    linux (http,192.168.2.117)/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 vt.global_cursor_default=0 fetch=http://192.168.2.117/filesystem.squashfs kiosk.url=
+    initrd (http,192.168.2.117)/initrd
+}
+```
+
+替换示例服务器 IP、HTTP 端口及路径；TFTP/HTTP 指向同一目录，UEFI DHCP/ProxyDHCP 启动文件设为 **shimx64.efi**，next-server 为物理局域网地址。不要直接设 grubx64.efi，不要替换为未签名 ipxe.efi。新增这些文件后要重新生成整个部署包的外层校验清单，原 SHA256SUMS 仅覆盖 7 个构建输出文件。
+
+Serva 绑定物理网卡地址；TUN/虚拟网卡、Windows 防火墙和 DHCP 冲突会影响发现，不能因为启动失败就修改镜像。先根据日志确定卡在 DHCP、TFTP、GRUB、HTTP 下载还是系统安装。
+
+## 4. 历史故障及禁止回退的约束
+
+| 曾出现的问题 | 后续必须检查 |
+| --- | --- |
+| 固件直接执行 GRUB 报 Access Denied | Secure Boot 网络入口必须 shim → 签名网络 GRUB → 签名 Debian 内核；文件存在或签名列表不是完整启动验证 |
+| auto-install 报 No such file / 203/EXEC | Windows CRLF 会污染 shebang；在最终 squashfs 内检查 LF、权限、解释器与服务 ExecStart，而非只看源码 |
+| 自动登录 user 认证失败 | 不依赖 live 默认用户自动登录运行安装器；由 systemd 启动 auto-install |
+| live-boot-initramfs-tools 残留 | 已安装系统必须 purge 该后端并重建 initramfs，检查 `lsinitramfs` 不再含 scripts/live |
+| 旧安装器服务链接留在 multi-user.target | 清理两个 target 的安装器链接及程序，实际硬盘启动不能再运行安装器 |
+| 源码改了但镜像仍旧、ISO/PXE 混版 | 重新编译两组件、最终 ISO 封装校验、从同一最终 ISO 生成整套 PXE；禁止只补单个脚本 |
+| 静默启动设置丢失 | ISO、网络 GRUB、硬盘 GRUB 都检查 quiet/status 参数；排障 debug_shell 不得进入正式配置 |
+| 旧制品被失败构建破坏 | 验证临时构建和回滚；备份当前部署目录，再发布及校验 |
+| 已有系统检查错误被当成空盘 | 检查失败应停止；只接受完整 kiosk.force=1，不接受 kiosk.force=10 等近似参数 |
+| 镜像带入真实设备身份 | 不得从运行中的设备 rootfs 封装；检查 machine-id、SSH hostkeys、Agent ID、热点凭据及绑定地址 |
+| 下载完成后黑屏就被认定 Serva 故障 | 下载后是 live 启动/安装阶段；通过控制台或 SSH 查看 journal、安装日志和内存，先定位证据 |
+
+不得改变现有自动选首个 RM=0 磁盘的安装策略、隐藏零等待菜单或账户策略来“修复”无关问题。安装会擦盘，只在专用空盘/隔离虚拟机验收。默认启动保护已有 kiosk，明确 `kiosk.force=1` 才允许强制覆盖；隐藏菜单不保证可以方便手动选择第二项。
+
+## 5. 发布验收与记录
+
+运行 `python3 -m unittest discover -s iso-build/tests -p 'test_*.py'` 及 Agent 相关测试；图形测试需要其对应 GTK/Chromium 依赖，测试未运行须明确记录。结构检查通过后，还必须用开启 Secure Boot 的虚拟机实际完成 ISO/PXE 安装和硬盘启动。检查四项服务 active、无失败单元、网页可访问、未配置页二维码、本地设置快捷键、安装器清理、静默参数及设备身份首次生成。
+
+分别测试普通再次启动保留磁盘标记和身份、显式强制重装删除旧标记并重建身份。R3 的实际验收使用安装 4GB 内存、安装后 2GB；不把此结果表述为所有硬件或 2GB 安装过程都已验证。物理 Wi-Fi/热点、不同固件及局域网 PXE 另行实测。
+
+归档源码 commit、是否存在未提交修改、构建工具/包版本、网址、内核版本、ISO/PXE SHA256、测试日志和虚拟机验收记录。Debian 镜像源和软件包随时间更新，本流程保证功能和配置复刻，不承诺未来 ISO 哈希与 R3 完全相同。
+
+本轮验收详细结果见 [R3 验收报告](installer-release-acceptance-20261020.md)。本地 `deploy-artifacts` 是证据及制品输出目录，不纳入源码 Git；其不存在不影响重新构建。

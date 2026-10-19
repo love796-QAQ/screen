@@ -31,3 +31,18 @@ iso-build/config/
 /server-go/*.tar
 /server-go/*-linux-amd64
 /server-go/*.ssh-terminal-*
+
+# 本地构建、部署备份和测试截图（不是可复刻构建的输入）
+/deploy-artifacts/
+/offline-kit/
+/offline-staging/
+/.gocache-agent/
+/agent/.gocache-agent/
+/agent/agent
+/agent/tests/artifacts*/
+/iso-build/artifacts/
+/iso-build/tests/*.png
+/pxe-build/pxe-root-*/
+/server-go/tests/artifacts*/
+/*-linux-amd64
+*.exe

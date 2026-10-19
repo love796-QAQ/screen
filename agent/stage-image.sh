@@ -2,18 +2,23 @@
 # Stage only distributable files. Never copy a deployed gateway's identity.
 set -eu
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-target=${1:?usage: stage-image.sh ROOTFS}
-target=$(CDPATH= cd -- "$target" && pwd -P)
-[ "$target" != / ] || { echo 'image root must not be /' >&2; exit 1; }
 binary=${CANTEEN_AGENT_BINARY:-$source_dir/dist/canteen-agent-linux-amd64}
 [ -s "$binary" ] || { echo "build the Agent first: $binary" >&2; exit 1; }
 terminal_binary=${SCREEN_TERMINAL_CONTROL_BINARY:-$source_dir/dist/screen-terminal-control-linux-amd64}
 [ -s "$terminal_binary" ] || { echo "build terminal control first: $terminal_binary" >&2; exit 1; }
-magic=$(od -An -tx1 -N6 "$binary" | tr -d ' \n')
-arch=$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')
-[ "$magic" = 7f454c460201 ] && [ "$arch" = 3e00 ] || {
-  echo 'Agent must be a Linux amd64 ELF binary' >&2; exit 1;
-}
+for executable in "$binary" "$terminal_binary"; do
+  magic=$(od -An -tx1 -N6 "$executable" | tr -d ' \n')
+  arch=$(od -An -tx1 -j18 -N2 "$executable" | tr -d ' \n')
+  [ "$magic" = 7f454c460201 ] && [ "$arch" = 3e00 ] || {
+    echo "image executable must be a Linux amd64 ELF binary: $executable" >&2; exit 1;
+  }
+done
+if [ "${1:-}" = --check-binaries ]; then exit 0; fi
+target=${1:?usage: stage-image.sh ROOTFS [rootfs|includes]}
+stage_kind=${2:-rootfs}
+case "$stage_kind" in rootfs|includes) ;; *) echo "invalid image stage mode" >&2; exit 1;; esac
+target=$(CDPATH= cd -- "$target" && pwd -P)
+[ "$target" != / ] || { echo 'image root must not be /' >&2; exit 1; }
 if [ -d "$target/var/lib/canteen-agent" ] &&
    [ -n "$(find "$target/var/lib/canteen-agent" -mindepth 1 -print -quit)" ]; then
   echo 'refusing to package gateway identity or runtime state; use a clean image root' >&2
@@ -35,10 +40,14 @@ if [ -e "$target/etc/canteen-agent/config.json" ] &&
 fi
 install -d -m 0755 "$target/usr/local/bin" "$target/etc/canteen-agent" \
   "$target/etc/systemd/system/multi-user.target.wants" "$target/etc/polkit-1/rules.d"
-screen_ids=$(awk -F: '$1 == "screen" { print $3 ":" $4 }' "$target/etc/passwd")
-[ -n "$screen_ids" ] || { echo 'screen user is missing from image root' >&2; exit 1; }
+screen_ids=
+if [ "$stage_kind" = rootfs ]; then
+  test -f "$target/etc/passwd" || { echo "image root has no passwd file" >&2; exit 1; }
+  screen_ids=$(awk -F: '$1 == "screen" { print $3 ":" $4 }' "$target/etc/passwd")
+  [ -n "$screen_ids" ] || { echo 'screen user is missing from image root' >&2; exit 1; }
+fi
 install -d -m 0750 "$target/home/screen/.config/canteen-agent"
-chown "$screen_ids" "$target/home/screen/.config/canteen-agent"
+if [ -n "$screen_ids" ]; then chown "$screen_ids" "$target/home/screen/.config/canteen-agent"; fi
 install -m 0755 "$binary" "$target/usr/local/bin/canteen-agent"
 install -m 0755 "$terminal_binary" "$target/usr/local/bin/screen-terminal-control"
 install -m 0644 "$source_dir/config.default.json" "$target/etc/canteen-agent/config.json"

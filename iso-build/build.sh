@@ -3,12 +3,14 @@ set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$root_dir"
+for tool in lb python3; do command -v "$tool" >/dev/null; done
+sh "$root_dir/../agent/stage-image.sh" --check-binaries
 agent_binary=${CANTEEN_AGENT_BINARY:-$root_dir/../agent/dist/canteen-agent-linux-amd64}
 test -s "$agent_binary" || {
   echo 'Build the Agent first: sh ../agent/build.sh' >&2
   exit 1
 }
-screen_version=$(head -n 1 "$root_dir/../screen-version.txt")
+screen_version=$(head -n 1 "$root_dir/../screen-version.txt" | tr -d '\r')
 printf '%s\n' "$screen_version" | grep -Eq '^v?[0-9]+(\.[0-9]+){2}$' || {
   echo 'screen-version.txt must contain a semantic version on its first line' >&2
   exit 1
@@ -63,6 +65,7 @@ cp assets/screen-type config/includes.chroot/usr/local/bin/
 cp assets/close-config-on-browser-focus config/includes.chroot/usr/local/bin/
 cp assets/kiosk-install config/includes.chroot/usr/local/bin/
 cp assets/auto-install config/includes.chroot/usr/local/bin/
+cp assets/screen-validate-url config/includes.chroot/usr/local/bin/
 cp assets/configure-display-url config/includes.chroot/usr/local/bin/
 cp assets/open-network-settings config/includes.chroot/usr/local/bin/
 cp assets/screen-settings config/includes.chroot/usr/local/bin/
@@ -86,6 +89,6 @@ sed -i 's/\r$//' config/includes.chroot/usr/local/bin/* \
   config/hooks/live/* config/package-lists/*
 
 # Copy the ELF after text-only CRLF normalization above.
-sh "$root_dir/../agent/stage-image.sh" "$root_dir/config/includes.chroot"
+sh "$root_dir/../agent/stage-image.sh" "$root_dir/config/includes.chroot" includes
 
 lb build

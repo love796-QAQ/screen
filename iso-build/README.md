@@ -1,10 +1,12 @@
 # 大屏离线安装 ISO
 
+完整、按顺序执行的当前操作入口：[构建与发布手册](../docs/BUILD-AND-RELEASE.md)。包含 Go 依赖、从干净仓库构建命令、历史故障及发布验收要求，优先以该手册为准。
+
 本工程使用 Debian `live-build` 制作 x86_64 UEFI 离线安装 ISO。
 
 ISO 启动后进入安装器：
 
-1. 若硬盘上未安装本系统：弹出对话框，**10 秒后自动开始安装**，无需操作；点"手动设置"可先配网络；
+1. 等待存储设备就绪并检查已有安装；未发现本系统时，在控制台提示 **10 秒后自动开始安装**，无需操作；
 2. 自动读取 ISO 内置的大屏网址（`screen-kiosk-url.txt`）；
 3. 自动识别第一块非移动内置硬盘（排除安装 U 盘本身）并清空；
 4. 系统直接从 ISO 内置的 squashfs 解压到硬盘，并安装 UEFI 引导（Secure Boot 兼容）；
@@ -33,7 +35,7 @@ ISO 的 UEFI 引导使用 shim + Debian 签名 grub，开启 Secure Boot 的机�
 
 ## 硬盘规则
 
-安装器只寻找 `RM=0` 的内置磁盘，排除 USB 安装介质。若检测到多块内置磁盘，会在图形界面中要求选择。安装会删除该磁盘的全部分区与数据。
+安装器寻找 `TYPE=disk` 且 `RM=0` 的第一块磁盘，并排除能从启动介质识别出的所在磁盘。多盘时显示数量和选中的目标，不弹出选择对话框。此规则不等同于识别物理连接总线；安装会删除目标盘的全部分区与数据。
 
 ## 可复刻构建与发布检查
 
@@ -56,7 +58,7 @@ Agent 会随 ISO 和 PXE 文件系统一起安装。镜像仅包含空地址模�
 
 `live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付；最终交付是 `screen-kiosk-offline-installer-amd64.iso` 及 `.sha256`。ISO 内必须存在 `boot/grub/grub.cfg`、`EFI/BOOT/grub.cfg`、`live/vmlinuz`、`live/initrd.img`、`live/filesystem.squashfs` 和根目录 `screen-kiosk-url.txt`。ISO 与 PXE 必须由同一版本最终 ISO 生成。
 
-`manual-package.sh` 完成时会自动运行 `verify-iso.sh`。只有显示 `ISO_RELEASE_CHECK=PASS` 的 ISO 才允许发布或复制到 U 盘；它会验证 SHA-256、上述关键文件可读、UEFI El Torito 启动项，以及 ISO hybrid 的 MBR/GPT 引导结构。复制到另一台机器后可再次执行：
+`manual-package.sh` 在临时位置完成封装并运行 `verify-iso.sh`，通过后再替换最终 ISO/校验文件；发布失败会恢复旧文件。只有显示 `ISO_RELEASE_CHECK=PASS` 的 ISO 才允许发布或复制到 U 盘；校验包括 SHA-256、关键文件、UEFI El Torito、MBR/GPT，以及最终 squashfs 内的必需脚本、解释器、服务和二进制。结构和静态校验不能替代开启 Secure Boot 的启动安装验收。复制到另一台机器后可再次执行：
 
 ```sh
 ./verify-iso.sh /path/to/screen-kiosk-offline-installer-amd64.iso

@@ -4,3 +4,4 @@
 *.go text eol=lf
 *.json text eol=lf
 *.yaml text eol=lf
+/iso-build/assets/* text eol=lf

@@ -8,7 +8,7 @@ TTYPath=/dev/tty1
 TTYReset=yes
 StandardInput=tty
 ExecStart=/usr/local/bin/auto-install
-Restart=on-failure
+Restart=no
 
 [Install]
 WantedBy=multi-user.target
