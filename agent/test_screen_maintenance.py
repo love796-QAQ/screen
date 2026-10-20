@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+import shutil
+import subprocess
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -11,6 +13,19 @@ spec.loader.exec_module(maintenance)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_isolation_rules_pass_real_nft_parser(self):
+        nft, unshare = shutil.which('nft'), shutil.which('unshare')
+        if not nft or not unshare:
+            self.skipTest('nft and unshare required for parser integration test')
+        probe = subprocess.run([unshare, '-n', 'true'], capture_output=True)
+        if probe.returncode:
+            self.skipTest('network namespace permission required')
+        calls = []
+        with patch.object(maintenance.subprocess, 'run', return_value=SimpleNamespace(returncode=1)), patch.object(maintenance, 'command', side_effect=lambda *a, **kw: calls.append(kw['data'])):
+            maintenance.isolated_rules('wlan0')
+        parsed = subprocess.run([unshare, '-n', nft, '-c', '-f', '-'], input=calls[0], text=True, capture_output=True)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+
     def test_forward_policy_drops_both_directions_without_nat(self):
         calls = []
         with patch.object(maintenance.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), patch.object(maintenance, 'command', side_effect=lambda *a, **kw: calls.append((a, kw))):

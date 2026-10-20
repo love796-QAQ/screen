@@ -143,9 +143,10 @@ def isolated_rules(interface):
                               capture_output=True, timeout=5).returncode == 0
     prefix = 'delete table inet screen_maintenance\n' if existing else ''
     # Replace the complete table in one netlink transaction, with no forwarding gap.
-    rules = (prefix + 'table inet screen_maintenance { chain forward { '
-             'type filter hook forward priority -200; policy accept; '
-             'iifname "' + interface + '" drop; oifname "' + interface + '" drop; } }\n')
+    rules = (prefix + 'table inet screen_maintenance {\n chain forward {\n'
+             '  type filter hook forward priority -200; policy accept;\n'
+             '  iifname "' + interface + '" drop;\n'
+             '  oifname "' + interface + '" drop;\n }\n}\n')
     command('/usr/sbin/nft', '-f', '-', data=rules)
 
 

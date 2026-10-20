@@ -36,10 +36,25 @@ def select_modes(text):
     return selected
 
 
-def main():
+def display_scale(text):
+    active = []
+    for line in text.splitlines():
+        match = re.match(r'^\S+ connected (primary )?(\d+)x(\d+)[+-]\d+[+-]\d+', line)
+        if match:
+            active.append((bool(match[1]), int(match[2]), int(match[3])))
+    if not active:
+        return '1'
+    _, width, height = max(active, key=lambda item: item[0])
+    return '2' if (width, height) == (3840, 2160) else '1'
+
+
+def main(scale_only=False):
     try:
         result = subprocess.run(['xrandr', '--query'], check=True, capture_output=True,
                                 text=True, timeout=10)
+        if scale_only:
+            print(display_scale(result.stdout))
+            return 0
         for output, resolution, rate in select_modes(result.stdout):
             subprocess.run(['xrandr', '--output', output, '--mode', resolution,
                             '--rate', rate], check=True, timeout=10)
@@ -51,4 +66,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(main(scale_only=sys.argv[1:] == ['--scale']))

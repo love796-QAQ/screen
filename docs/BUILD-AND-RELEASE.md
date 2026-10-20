@@ -4,6 +4,8 @@
 
 显示模式在图形会话启动、浏览器运行前按 `3840×2160 → 2560×1440 → 1920×1080 → 1280×720` 选择设备声明支持的最高档，再选择该档最高刷新率，忽略推荐标记。不主动选择 4096×2160 或交错模式；无匹配模式或设置失败时保持当前模式，不强造显示器未声明支持的模式。每个已连接输出独立选择。此后加入的显示策略不在此前 R3 制品中，需重新打包才能随镜像交付。
 
+Chromium 使用 `--force-device-scale-factor`：活动主输出为 3840×2160 时取 2（200%），1080p 和其他分辨率均取 1（100%）。没有活动输出或查询失败也取 1。每次浏览器启动前重新查询当前模式；`screen-display-mode --scale` 只查询、不改变输出。此缩放策略及下述热点语法修复晚于最初的 1.1.0 制品，需要重新打包后才包含在 ISO/PXE 中。
+
 ## 1. 环境和输入
 
 使用联网 Debian 13 amd64（可使用 WSL2），root/sudo 权限，建议至少 4GB 内存、30GB 可用磁盘。解压、校验和压缩期间实际占用更多空间，应先运行 `df -h` 和 `free -h`。工作目录放 Linux 文件系统，不在 Windows 挂载盘直接运行 live-build。保留 `iso-build/cache`，其余生成目录由构建脚本重建。
@@ -81,6 +83,7 @@ Serva 绑定物理网卡地址；TUN/虚拟网卡、Windows 防火墙和 DHCP �
 | --- | --- |
 | 固件直接执行 GRUB 报 Access Denied | Secure Boot 网络入口必须 shim → 签名网络 GRUB → 签名 Debian 内核；文件存在或签名列表不是完整启动验证 |
 | auto-install 报 No such file / 203/EXEC | Windows CRLF 会污染 shebang；在最终 squashfs 内检查 LF、权限、解释器与服务 ExecStart，而非只看源码 |
+| 热点服务运行但 AP 没启动，提示网络操作失败 | nft 规则的嵌套块必须用合法换行/分隔符；不能只断言规则字符串包含 drop。执行真实 `nft -c` 解析测试（隔离网络命名空间需要 nftables、util-linux 和权限），并在有无线硬件时验证 AP、DHCP、双向转发隔离 |
 | 自动登录 user 认证失败 | 不依赖 live 默认用户自动登录运行安装器；由 systemd 启动 auto-install |
 | live-boot-initramfs-tools 残留 | 已安装系统必须 purge 该后端并重建 initramfs，检查 `lsinitramfs` 不再含 scripts/live |
 | 旧安装器服务链接留在 multi-user.target | 清理两个 target 的安装器链接及程序，实际硬盘启动不能再运行安装器 |

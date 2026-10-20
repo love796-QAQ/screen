@@ -12,6 +12,21 @@ loader.exec_module(display)
 
 
 class DisplayModeTests(unittest.TestCase):
+    def test_scale_only_uses_current_active_resolution(self):
+        for resolution, expected in [('3840x2160', '2'), ('1920x1080', '1'), ('2560x1440', '1'), ('1280x720', '1')]:
+            self.assertEqual(display.display_scale('HDMI-1 connected '+resolution+'+0+0\n   3840x2160 30.00\n'), expected)
+        self.assertEqual(display.display_scale('DP-1 connected\n   3840x2160 60.00\n'), '1')
+        self.assertEqual(display.display_scale('HDMI-1 connected 3840x2160+0+0\nDP-1 connected primary 1920x1080-1920+0\n'), '1')
+
+    @patch.object(display.subprocess, 'run')
+    def test_scale_query_never_changes_output_mode(self, run):
+        from io import StringIO
+        run.return_value = subprocess.CompletedProcess([], 0, 'HDMI-1 connected 3840x2160+0+0\n')
+        with patch('sys.stdout', new_callable=StringIO) as output:
+            self.assertEqual(display.main(scale_only=True), 0)
+            self.assertEqual(output.getvalue(), '2\n')
+        self.assertEqual(run.call_count, 1)
+
     def test_resolution_before_preferred_and_rate(self):
         modes = '''HDMI-1 connected primary 1920x1080+0+0
    4096x2160 60.00
