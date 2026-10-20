@@ -34,8 +34,23 @@
   let screenshotUrl = null;
   let lastScreenshotAt = 0;
   let remoteBusy = false;
+  const pointerSession = newIdempotencyKey();
+  const remoteQueue = [];
+  let remoteInputSocket = null;
+  let remoteInputHeartbeat = null;
+  let remoteInputSequence = 0;
+  const remoteInputPending = new Map();
+  const remoteKeysHeld = new Map();
+  let remoteInputChanged = false;
+  let activePointer = null;
+  let pointerMoveTimer = null;
+  let pointerMovePending = null;
   let screenshotNotBefore = 0;
   let screenGeometry = { width: 0, height: 0 };
+  let realtimeMode = localStorage.getItem(pageKey + ':remote-mode') !== 'screenshot';
+  let rfb = null;
+  let rfbModulePromise = null;
+  let desktopGeneration = 0;
 
   function message(id, text, error = false) {
     const node = $(id);
@@ -119,7 +134,7 @@
     $('pageDescription').textContent = pageInfo[name].description;
     syncAgentStatusPolling(name === 'maintenance');
     syncNetworkPolling(name === 'network');
-    syncScreenshotPolling(name === 'remote');
+    syncRemoteDisplay(name === 'remote');
     return true;
   }
 
@@ -594,25 +609,104 @@
   $('revealHotspot').addEventListener('click', () => hotspotAction('credentials'));
 
   function remotePageVisible() { return caps.input && activePage === 'remote' && document.visibilityState === 'visible'; }
+  function realtimeActive() { return !!rfb && realtimeMode && remotePageVisible(); }
+  function syncRemoteDisplay(visible) {
+    $('remoteMode').textContent = realtimeMode ? '切换截图模式' : '切换实时桌面';
+    $('refreshScreen').hidden = realtimeMode;
+    if (!realtimeMode) $('remoteHelp').textContent = '截图每 5 秒更新一次；画面支持点击、拖动和滚轮操作。';
+    if (!visible) { stopDesktop(); syncScreenshotPolling(false); return; }
+    if (realtimeMode) {
+      if (screenshotTimer) clearTimeout(screenshotTimer); screenshotTimer = null;
+      if (screenshotController) screenshotController.abort();
+      startDesktop();
+    } else {
+      stopDesktop(); syncScreenshotPolling(true);
+    }
+  }
+  function clearRFBScreen() { $('desktopMount').replaceChildren(); $('desktopMount').hidden = true; remoteFrame.classList.remove('is-live'); remoteFrame.style.removeProperty('--desktop-ratio'); }
+  function stopDesktop() {
+    desktopGeneration += 1;
+    if (rfb) { const old = rfb; rfb = null; try { old.disconnect(); } catch (_) {} }
+    clearRFBScreen();
+  }
+  async function startDesktop() {
+    if (!remotePageVisible() || !realtimeMode || rfb) return;
+    const generation = ++desktopGeneration;
+    if (screenshotUrl) { URL.revokeObjectURL(screenshotUrl); screenshotUrl = null; }
+    $('remoteImage').removeAttribute('src'); $('remoteImage').hidden = true; $('desktopMount').hidden = false; remoteFrame.classList.add('is-live'); $('remotePlaceholder').hidden = false; $('remotePlaceholder').textContent = '正在连接实时桌面…';
+    $('refreshScreen').hidden = true; $('retryDesktop').hidden = true;
+    message('remoteStatus', '正在连接…');
+    try {
+      rfbModulePromise ||= import('./novnc/core/rfb.js');
+      const { default: RFB } = await rfbModulePromise;
+      if (generation !== desktopGeneration || !remotePageVisible() || !realtimeMode) return;
+      const ws = new URL('api/v1/terminal/remote/desktop', location.href);
+      ws.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const client = new RFB($('desktopMount'), ws.href);
+      rfb = client; client.scaleViewport = true; client.resizeSession = false; client.qualityLevel = 5; client.compressionLevel = 6;
+      client.addEventListener('connect', () => { if (rfb === client) { $('remotePlaceholder').hidden = true; $('remoteHelp').textContent = '实时画面，支持鼠标、键盘、触控和滚轮。离开本页自动断开。'; message('remoteStatus', '实时桌面已连接。'); } });
+      client.addEventListener('disconnect', (event) => {
+        if (rfb !== client) return;
+        rfb = null; clearRFBScreen();
+        if (remotePageVisible() && realtimeMode) {
+          $('remotePlaceholder').hidden = false; $('remotePlaceholder').textContent = '实时桌面连接已断开。';
+          $('retryDesktop').hidden = false; message('remoteStatus', event.detail?.clean ? '连接已关闭，请重试。' : '连接中断，请重试。', true);
+        }
+      });
+      client.addEventListener('credentialsrequired', () => message('remoteStatus', '远程桌面需要凭据，暂时无法连接。', true));
+      client.addEventListener('securityfailure', (event) => message('remoteStatus', event.detail?.reason || '远程桌面安全协商失败。', true));
+    } catch (error) {
+      if (generation !== desktopGeneration || !remotePageVisible() || !realtimeMode) return;
+      clearRFBScreen(); $('remotePlaceholder').textContent = '无法加载实时桌面。'; $('retryDesktop').hidden = false;
+      rfbModulePromise = null;
+      message('remoteStatus', error.message || '实时桌面连接失败。', true);
+    }
+  }
+  function sendRFBKey(keysym, code) { if (rfb) { rfb.sendKey(keysym, code, true); rfb.sendKey(keysym, code, false); } }
+  function sendRFBShortcut(name) {
+    if (!rfb) return;
+    if (name === 'ctrl+alt+s') {
+      rfb.sendKey(0xffe3, 'ControlLeft', true); rfb.sendKey(0xffe9, 'AltLeft', true);
+      sendRFBKey(0x73, 'KeyS'); rfb.sendKey(0xffe9, 'AltLeft', false); rfb.sendKey(0xffe3, 'ControlLeft', false); return;
+    }
+    const keys = { Return: [0xff0d, 'Enter'], Escape: [0xff1b, 'Escape'], Tab: [0xff09, 'Tab'], BackSpace: [0xff08, 'Backspace'] };
+    const entry = keys[name]; if (entry) sendRFBKey(...entry);
+  }
+  $('remoteMode').addEventListener('click', () => {
+    realtimeMode = !realtimeMode; $('remoteMode').textContent = realtimeMode ? '切换截图模式' : '切换实时桌面';
+    localStorage.setItem(pageKey + ':remote-mode', realtimeMode ? 'desktop' : 'screenshot');
+    $('remoteHelp').textContent = realtimeMode ? '连接实时桌面，支持鼠标、键盘、触控和滚轮。' : '截图每 5 秒更新一次；画面支持点击、拖动和滚轮操作。';
+    $('refreshScreen').hidden = realtimeMode; $('retryDesktop').hidden = true;
+    releaseRemotePointer(); syncRemoteDisplay(true);
+  });
+  $('retryDesktop').addEventListener('click', () => { stopDesktop(); startDesktop(); });
   function syncScreenshotPolling(immediate = false) {
+    if (realtimeMode) { stopScreenshotInput(); if (screenshotTimer) clearTimeout(screenshotTimer); screenshotTimer = null; if (screenshotController) screenshotController.abort(); return; }
     if (screenshotTimer) clearTimeout(screenshotTimer); screenshotTimer = null;
     if (!remotePageVisible()) {
+      stopScreenshotInput();
       if (screenshotController) screenshotController.abort();
       if (screenshotUrl) { URL.revokeObjectURL(screenshotUrl); screenshotUrl = null; }
       $('remoteImage').removeAttribute('src'); $('remoteImage').hidden = true; $('remotePlaceholder').hidden = false;
       return;
     }
+    connectScreenshotInput();
     screenshotTimer = setTimeout(refreshScreenshot, immediate ? Math.max(0, 5000 - (Date.now() - lastScreenshotAt)) : 0);
   }
   function refreshAfterRemoteAction() {
-    if (!remotePageVisible()) return;
+    if (realtimeMode || !remotePageVisible()) return;
     screenshotNotBefore = Date.now() + 500;
     if (screenshotInFlight) return;
     if (screenshotTimer) clearTimeout(screenshotTimer);
     screenshotTimer = setTimeout(refreshScreenshot, Math.max(0, screenshotNotBefore - Date.now()));
   }
   async function refreshScreenshot() {
-    if (!remotePageVisible() || screenshotInFlight) return;
+    if (realtimeMode || !remotePageVisible() || screenshotInFlight) return;
+    if (remoteQueue.length || [...remoteInputPending.values()].some(item => item.changed)) {
+      if (screenshotTimer) clearTimeout(screenshotTimer);
+      screenshotTimer = setTimeout(refreshScreenshot, 100);
+      return;
+    }
     if (Date.now() < screenshotNotBefore) {
       if (screenshotTimer) clearTimeout(screenshotTimer);
       screenshotTimer = setTimeout(refreshScreenshot, screenshotNotBefore - Date.now());
@@ -633,31 +727,209 @@
     finally {
       clearTimeout(timeout); screenshotInFlight = false; screenshotController = null; $('refreshScreen').disabled = false;
       if (screenshotTimer) clearTimeout(screenshotTimer);
-      if (remotePageVisible()) screenshotTimer = setTimeout(refreshScreenshot, screenshotNotBefore ? Math.max(0, screenshotNotBefore - Date.now()) : 5000);
+      if (!realtimeMode && remotePageVisible()) screenshotTimer = setTimeout(refreshScreenshot, screenshotNotBefore ? Math.max(0, screenshotNotBefore - Date.now()) : 5000);
     }
   }
-  $('refreshScreen').addEventListener('click', () => { if (screenshotTimer) clearTimeout(screenshotTimer); refreshScreenshot(); });
-  $('remoteFrame').addEventListener('click', async (event) => {
-    const image = $('remoteImage'); if (image.hidden || remoteBusy) return; const rect = image.getBoundingClientRect(); if (!rect.width || !rect.height) return;
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
-    if (!caps.input) { message('remoteStatus', '当前账号没有远程输入权限。', true); return; }
+  $('refreshScreen').addEventListener('click', () => { if (realtimeMode) return; if (screenshotTimer) clearTimeout(screenshotTimer); refreshScreenshot(); });
+  function pointerPosition(event, clamp = false) {
+    const image = $('remoteImage'); if (image.hidden) return null;
+    const rect = image.getBoundingClientRect(); if (!rect.width || !rect.height) return null;
+    if (!clamp && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) return null;
     const sourceWidth = screenGeometry.width || image.naturalWidth; const sourceHeight = screenGeometry.height || image.naturalHeight;
     const x = Math.max(0, Math.min(sourceWidth - 1, Math.round((event.clientX - rect.left) / rect.width * sourceWidth)));
     const y = Math.max(0, Math.min(sourceHeight - 1, Math.round((event.clientY - rect.top) / rect.height * sourceHeight)));
-    setRemoteBusy(true); try { await request('remote/input', { method: 'POST', body: JSON.stringify({ action: 'click', x, y }), signal: AbortSignal.timeout(8000) }); message('remoteStatus', '已发送点击。'); refreshAfterRemoteAction(); }
-    catch (error) { message('remoteStatus', error.message || '点击发送失败。', true); } finally { setRemoteBusy(false); }
-  });
-  document.querySelectorAll('[data-scroll]').forEach((button) => button.addEventListener('click', () => remoteAction({ action: 'scroll', direction: button.dataset.scroll, amount: 3 })));
-  document.querySelectorAll('[data-key]').forEach((button) => button.addEventListener('click', () => remoteAction({ action: 'key', key: button.dataset.key })));
-  async function remoteAction(body) {
-    if (!caps.input) { message('remoteStatus', '当前账号没有远程输入权限。', true); return; }
-    if (remoteBusy) return; setRemoteBusy(true);
-    try { await request('remote/input', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000) }); message('remoteStatus', '操作已发送。');
-      refreshAfterRemoteAction(); }
-    catch (error) { message('remoteStatus', error.message || '操作发送失败。', true); }
-    finally { setRemoteBusy(false); }
+    return { x, y };
   }
-  document.addEventListener('visibilitychange', () => { syncAgentStatusPolling(true); syncNetworkPolling(true); syncScreenshotPolling(true); });
+  function pointerAction(phase, position, button = 1, modifiers = []) {
+    return remoteAction({ action: 'pointer', session: pointerSession, phase, button, modifiers, ...position });
+  }
+  function flushPointerMove() {
+    if (pointerMoveTimer) clearTimeout(pointerMoveTimer); pointerMoveTimer = null;
+    if (!pointerMovePending) return;
+    const pending = pointerMovePending; pointerMovePending = null;
+    pointerAction('move', pending.position, pending.button);
+  }
+  function releaseRemotePointer(send = true) {
+    if (pointerMoveTimer) clearTimeout(pointerMoveTimer); pointerMoveTimer = null;
+    pointerMovePending = null;
+    if (!activePointer) return;
+    const pointer = activePointer; activePointer = null;
+    if (send) pointerAction('release', pointer.position, pointer.button);
+    if ($('remoteFrame').hasPointerCapture(pointer.id)) $('remoteFrame').releasePointerCapture(pointer.id);
+  }
+  const remoteFrame = $('remoteFrame');
+  // RFB changes the canvas bitmap dimensions when the remote desktop changes.
+  // Follow those dimensions without changing the remote screen's resolution.
+  new MutationObserver(() => {
+    const canvas = $('desktopMount').querySelector('canvas');
+    if (canvas?.width > 0 && canvas.height > 0) remoteFrame.style.setProperty('--desktop-ratio', String(canvas.width / canvas.height));
+  }).observe($('desktopMount'), { childList: true, subtree: true, attributes: true, attributeFilter: ['width', 'height'] });
+  remoteFrame.tabIndex = 0;
+  // Forward button edges immediately. The remote application owns click/double-click
+  // recognition; delaying the first click would break native selection and dragging.
+  remoteFrame.addEventListener('pointerdown', (event) => {
+    if (realtimeMode || !remotePageVisible() || activePointer || event.button > 2) return;
+    const position = pointerPosition(event); if (!position) return;
+    flushPointerMove();
+    event.preventDefault(); remoteFrame.focus({ preventScroll: true });
+    const button = [1, 2, 3][event.button];
+    activePointer = { id: event.pointerId, button, position };
+    remoteFrame.setPointerCapture(event.pointerId);
+    const modifiers = [];
+    if (event.ctrlKey) modifiers.push('ctrl'); if (event.altKey) modifiers.push('alt');
+    if (event.shiftKey) modifiers.push('shift'); if (event.metaKey) modifiers.push('super');
+    pointerAction('down', position, button, modifiers);
+  });
+  remoteFrame.addEventListener('pointermove', (event) => {
+    if (realtimeMode || !remotePageVisible() || (activePointer && activePointer.id !== event.pointerId)) return;
+    const position = pointerPosition(event, !!activePointer); if (!position) return;
+    if (activePointer) activePointer.position = position;
+    pointerMovePending = { position, button: activePointer?.button || 1 };
+    if (!pointerMoveTimer) pointerMoveTimer = setTimeout(flushPointerMove, 50);
+  });
+  remoteFrame.addEventListener('pointerup', (event) => {
+    if (realtimeMode || !activePointer || event.pointerId !== activePointer.id) return;
+    event.preventDefault();
+    flushPointerMove();
+    const pointer = activePointer; activePointer = null;
+    pointerAction('up', pointerPosition(event, true) || pointer.position, pointer.button);
+    if (remoteFrame.hasPointerCapture(event.pointerId)) remoteFrame.releasePointerCapture(event.pointerId);
+  });
+  remoteFrame.addEventListener('pointercancel', releaseRemotePointer);
+  remoteFrame.addEventListener('lostpointercapture', releaseRemotePointer);
+  remoteFrame.addEventListener('contextmenu', (event) => event.preventDefault());
+  remoteFrame.addEventListener('dragstart', (event) => event.preventDefault());
+  remoteFrame.addEventListener('wheel', (event) => {
+    if (realtimeMode || !remotePageVisible() || !pointerPosition(event) || !event.deltaY) return;
+    event.preventDefault();
+    flushPointerMove(); pointerAction('move', pointerPosition(event));
+    remoteAction({ action: 'scroll', direction: event.deltaY < 0 ? 'up' : 'down', amount: Math.min(10, Math.max(1, Math.round(Math.abs(event.deltaY) / 100))) });
+  }, { passive: false });
+  function screenshotKeyboardKey(event) {
+    const names = { Control: 'ctrl', Alt: 'alt', Shift: 'shift', Meta: 'super', Enter: 'Return', Esc: 'Escape', Backspace: 'BackSpace', ' ': 'space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', PageUp: 'Page_Up', PageDown: 'Page_Down' };
+    const codes = { Minus: 'minus', Equal: 'equal', BracketLeft: 'bracketleft', BracketRight: 'bracketright', Backslash: 'backslash', Semicolon: 'semicolon', Quote: 'apostrophe', Backquote: 'grave', Comma: 'comma', Period: 'period', Slash: 'slash' };
+    // Track the physical base key so releasing Shift before a letter still sends
+    // the matching key-up. The remote X server applies held modifiers and repeat.
+    if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+    if (codes[event.code]) return codes[event.code];
+    return names[event.key] || (/^(?:[a-zA-Z0-9]|F(?:[1-9]|1[0-2])|Escape|Tab|Delete|Home|End|Insert)$/.test(event.key) ? event.key : null);
+  }
+  remoteFrame.addEventListener('keydown', (event) => {
+    if (realtimeMode || !remotePageVisible() || event.isComposing) return;
+    const key = screenshotKeyboardKey(event); if (!key) return;
+    event.preventDefault();
+    const code = event.code || event.key;
+    if (remoteKeysHeld.has(code) || event.repeat) return;
+    for (const [mod, pressed] of [['ctrl', event.ctrlKey], ['alt', event.altKey], ['shift', event.shiftKey], ['super', event.metaKey]]) {
+      if (pressed && mod !== key && ![...remoteKeysHeld.values()].includes(mod)) {
+        remoteKeysHeld.set('modifier:' + mod, mod);
+        remoteAction({ action: 'keyboard', phase: 'down', key: mod });
+      }
+    }
+    const alreadyHeld = [...remoteKeysHeld.values()].includes(key);
+    remoteKeysHeld.set(code, key);
+    if (!alreadyHeld) remoteAction({ action: 'keyboard', phase: 'down', key });
+  });
+  remoteFrame.addEventListener('keyup', (event) => {
+    if (realtimeMode || !remotePageVisible()) return;
+    const code = event.code || event.key;
+    const key = remoteKeysHeld.get(code) || screenshotKeyboardKey(event);
+    if (!key) return;
+    event.preventDefault(); remoteKeysHeld.delete(code);
+    if (['ctrl', 'alt', 'shift', 'super'].includes(key)) remoteKeysHeld.delete('modifier:' + key);
+    if (![...remoteKeysHeld.values()].includes(key)) remoteAction({ action: 'keyboard', phase: 'up', key });
+  });
+  function releaseScreenshotInput() {
+    releaseRemotePointer(); remoteKeysHeld.clear();
+    if (remoteInputSocket?.readyState === WebSocket.OPEN) remoteAction({ action: 'release' });
+  }
+  remoteFrame.addEventListener('blur', releaseScreenshotInput);
+  window.addEventListener('blur', releaseScreenshotInput);
+  window.addEventListener('pagehide', () => { stopDesktop(); stopScreenshotInput(); });
+  document.querySelectorAll('[data-scroll]').forEach((button) => button.addEventListener('click', () => {
+    if (realtimeActive()) sendRFBKey(button.dataset.scroll === 'up' ? 0xff55 : 0xff56, button.dataset.scroll === 'up' ? 'PageUp' : 'PageDown');
+    else remoteAction({ action: 'scroll', direction: button.dataset.scroll, amount: 3 });
+  }));
+  document.querySelectorAll('[data-key]').forEach((button) => button.addEventListener('click', () => {
+    if (realtimeActive()) sendRFBShortcut(button.dataset.key); else remoteAction({ action: 'key', key: button.dataset.key });
+  }));
+  function connectScreenshotInput() {
+    if (realtimeMode || !remotePageVisible() || remoteInputSocket) return;
+    const url = new URL('api/v1/terminal/remote/input-stream', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(url); remoteInputSocket = socket;
+    const connectionTimeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 5000);
+    socket.addEventListener('open', () => {
+      clearTimeout(connectionTimeout);
+      if (remoteInputSocket !== socket) { socket.close(); return; }
+      remoteInputHeartbeat = setInterval(() => {
+        if ([...remoteInputPending.values()].some(item => Date.now() - item.sentAt > 8000)) {
+          stopScreenshotInput(); message('remoteStatus', '输入确认超时，已释放按键；请重新操作。', true); return;
+        }
+        remoteAction({ action: 'heartbeat' });
+      }, 1500);
+      flushRemoteInputQueue();
+    });
+    socket.addEventListener('message', (event) => {
+      if (remoteInputSocket !== socket) return;
+      let ack;
+      try { ack = JSON.parse(event.data); } catch { socket.close(); return; }
+      if (ack.error) { message('remoteStatus', ack.error, true); socket.close(); return; }
+      const pending = remoteInputPending.get(ack.sequence);
+      remoteInputPending.delete(ack.sequence);
+      if (pending?.changed) remoteInputChanged = true;
+      // Do not capture while actual input is still queued or awaiting execution.
+      // Hover and lease heartbeats never postpone an operation's refresh.
+      if (remoteInputChanged && !remoteQueue.length && ![...remoteInputPending.values()].some(item => item.changed)) {
+        remoteInputChanged = false; refreshAfterRemoteAction();
+        message('remoteStatus', '操作已发送。');
+      }
+    });
+    socket.addEventListener('close', () => {
+      clearTimeout(connectionTimeout);
+      if (remoteInputSocket !== socket) return;
+      stopScreenshotInput();
+      if (!realtimeMode && remotePageVisible()) message('remoteStatus', '输入连接已断开，下次操作会重新连接。', true);
+    });
+    socket.addEventListener('error', () => message('remoteStatus', '无法连接远程输入，请重试。', true));
+  }
+  function stopScreenshotInput() {
+    if (remoteInputHeartbeat) clearInterval(remoteInputHeartbeat); remoteInputHeartbeat = null;
+    const socket = remoteInputSocket; remoteInputSocket = null;
+    remoteQueue.length = 0; remoteInputPending.clear(); remoteInputChanged = false;
+    remoteKeysHeld.clear();
+    // Closing the ordered transport releases every owned key and pointer on the
+    // server. Drop uncertain queued edges instead of replaying them later.
+    releaseRemotePointer(false);
+    if (socket) socket.close();
+  }
+  function flushRemoteInputQueue() {
+    const socket = remoteInputSocket;
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount > 64 * 1024 || remoteInputPending.size + remoteQueue.length > 128) {
+      stopScreenshotInput(); message('remoteStatus', '输入积压，已释放按键；请重新操作。', true); return;
+    }
+    while (remoteQueue.length) {
+      const body = remoteQueue.shift();
+      const sequence = ++remoteInputSequence;
+      const changed = !['heartbeat'].includes(body.action) && !(body.action === 'pointer' && body.phase === 'move' && !body.dragging);
+      delete body.dragging;
+      remoteInputPending.set(sequence, { changed, sentAt: Date.now() });
+      socket.send(JSON.stringify({ ...body, sequence }));
+    }
+  }
+  function remoteAction(body) {
+    if (!caps.input) { message('remoteStatus', '当前账号没有远程输入权限。', true); return; }
+    if (realtimeMode || !remotePageVisible()) return;
+    body = { ...body, session: pointerSession };
+    if (body.action === 'pointer' && body.phase === 'move') body.dragging = !!activePointer;
+    if (body.action === 'pointer' && body.phase === 'move' && remoteQueue.at(-1)?.action === 'pointer' && remoteQueue.at(-1)?.phase === 'move') remoteQueue[remoteQueue.length - 1] = body;
+    else remoteQueue.push(body);
+    if (remoteQueue.length > 128) { stopScreenshotInput(); return; }
+    connectScreenshotInput(); flushRemoteInputQueue();
+  }
+  document.addEventListener('visibilitychange', () => { syncAgentStatusPolling(true); syncNetworkPolling(true); syncRemoteDisplay(remotePageVisible()); });
 
   load();
 })();

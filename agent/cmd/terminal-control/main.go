@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -10,10 +11,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -68,8 +71,25 @@ func main() {
 		}
 	}()
 	server := &http.Server{Addr: listenAddr, Handler: s.handler(false), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	stop, cancelSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancelSignals()
+	stopped := make(chan struct{})
+	go func() {
+		<-stop.Done()
+		// Stop accepting input before releasing anything this service holds.
+		_ = server.Close()
+		_ = internal.Close()
+		stopAllDesktops()
+		releaseAllRemotePointer()
+		close(stopped)
+	}()
 	log.Printf("terminal-control HTTP listening on %s", listenAddr)
-	log.Fatal(server.ListenAndServe())
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		cancelSignals()
+		<-stopped
+		log.Fatal(err)
+	}
+	<-stopped
 }
 
 func (s *service) handler(internal bool) http.Handler {

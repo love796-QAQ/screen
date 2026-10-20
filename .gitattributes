@@ -5,3 +5,5 @@
 *.json text eol=lf
 *.yaml text eol=lf
 /iso-build/assets/* text eol=lf
+# Preserve vendored upstream source formatting, including license whitespace.
+/agent/cmd/terminal-control/web/novnc/** text eol=lf whitespace=-blank-at-eol

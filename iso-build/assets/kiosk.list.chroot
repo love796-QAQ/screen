@@ -29,6 +29,7 @@ wmctrl
 xdotool
 xclip
 imagemagick
+x11vnc
 dnsmasq-base
 nftables
 qrencode

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +14,35 @@ spec.loader.exec_module(maintenance)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_fixed_password_preserves_existing_hotspot_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / 'state.json'
+            with patch.object(maintenance, 'STATE', state_path):
+                first = maintenance.load_state()
+                self.assertEqual(first['password'], 'zyxkj1688')
+                self.assertTrue(first['ssid'].startswith('Screen-'))
+                old = dict(first, password='old-random-password', interface='wlan0')
+                state_path.write_text(json.dumps(old))
+                migrated = maintenance.load_state()
+                self.assertEqual(migrated, dict(old, password='zyxkj1688'))
+                self.assertEqual(json.loads(state_path.read_text()), migrated)
+                with patch.object(maintenance, 'atomic_json') as write:
+                    self.assertEqual(maintenance.load_state(), migrated)
+                    write.assert_not_called()
+
+    def test_existing_active_hotspot_password_is_applied_without_renaming(self):
+        state = {'uuid': 'existing-ap', 'ssid': 'Screen-123abc', 'password': 'zyxkj1688'}
+        with patch.object(maintenance, 'nm', side_effect=['existing-ap', 'old-password', '', '']) as nm, patch.object(maintenance, 'active_interface', return_value='wlan0'):
+            maintenance.synchronize_ap_password(state)
+            self.assertEqual(nm.call_args_list[2].args, ('connection', 'modify', 'uuid', 'existing-ap', 'wifi-sec.psk', 'zyxkj1688'))
+            self.assertEqual(nm.call_args_list[3].args, ('connection', 'up', 'uuid', 'existing-ap', 'ifname', 'wlan0'))
+        with patch.object(maintenance, 'nm', side_effect=['existing-ap', 'zyxkj1688']) as nm:
+            maintenance.synchronize_ap_password(state)
+            self.assertEqual(nm.call_count, 2)
+        with patch.object(maintenance, 'nm', return_value='') as nm:
+            maintenance.synchronize_ap_password(state)
+            nm.assert_called_once()
+
     def test_isolation_rules_pass_real_nft_parser(self):
         nft, unshare = shutil.which('nft'), shutil.which('unshare')
         if not nft or not unshare:

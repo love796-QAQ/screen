@@ -20,7 +20,7 @@ fi
 # The standalone upgrade path needs the same runtime tools as ISO/online install.
 if id screen >/dev/null 2>&1; then
   missing_packages=
-  for package in imagemagick dnsmasq-base nftables qrencode network-manager xdotool xclip python3 python3-gi iproute2 polkitd; do
+  for package in imagemagick x11vnc dnsmasq-base nftables qrencode network-manager xdotool xclip python3 python3-gi iproute2 polkitd; do
     if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
       missing_packages="$missing_packages $package"
     fi

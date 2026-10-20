@@ -1,16 +1,21 @@
 """Real browser UI checks against a loopback API fixture; never contacts devices."""
 import datetime
+import base64
+import hashlib
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
 import struct
+import time
 import unittest
 import zlib
 from playwright.sync_api import sync_playwright
 
 WEB = Path(__file__).resolve().parents[1] / 'cmd/terminal-control/web'
 POSTS = []
+DISCONNECTS = []
 CAPS = {'read': True, 'manage': True, 'input': True}
 EXPIRY = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=90)).isoformat()
 
@@ -23,6 +28,7 @@ def screen_fixture():
 
 
 class Handler(BaseHTTPRequestHandler):
+    input_delay = 0
     def log_message(self, *_args):
         pass
 
@@ -49,7 +55,9 @@ class Handler(BaseHTTPRequestHandler):
             'network/hotspot': {'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': False, 'ssid': 'Screen-test', 'address': 'http://192.168.50.1/'},
             'network/confirm': {'pending': True, 'token': 'a' * 32, 'expiresAt': EXPIRY},
         }
-        if endpoint == 'remote/screen':
+        if endpoint == 'remote/input-stream':
+            self.input_stream()
+        elif endpoint == 'remote/screen':
             image = screen_fixture()
             self.reply(image, 'image/png', {'X-Screen-Width': '1920', 'X-Screen-Height': '1080'})
         elif endpoint in fixtures:
@@ -61,10 +69,61 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply((WEB / name).read_bytes(), {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript', 'style.css': 'text/css'}[name])
 
+    def input_stream(self):
+        # Loopback-only fixture: keep reading ordered frames while an independent
+        # writer delays execution acknowledgments to model WAN latency.
+        accept = base64.b64encode(hashlib.sha1((self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', accept)
+        self.end_headers()
+        import queue
+        acknowledgments = queue.Queue()
+        def writer():
+            try:
+                while True:
+                    item = acknowledgments.get()
+                    if item is None:
+                        return
+                    if self.input_delay:
+                        time.sleep(self.input_delay)
+                    payload = json.dumps({'sequence': item['sequence'], 'sent': True}).encode()
+                    self.wfile.write(bytes([0x81, len(payload)]) + payload)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        threading.Thread(target=writer, daemon=True).start()
+        try:
+            while True:
+                header = self.rfile.read(2)
+                if len(header) < 2 or header[0] & 15 == 8:
+                    return
+                length = header[1] & 127
+                if length == 126:
+                    length = struct.unpack('!H', self.rfile.read(2))[0]
+                if length == 127:
+                    length = struct.unpack('!Q', self.rfile.read(8))[0]
+                mask = self.rfile.read(4)
+                data = self.rfile.read(length)
+                if len(data) != length or len(mask) != 4:
+                    return
+                item = json.loads(bytes(val ^ mask[i % 4] for i, val in enumerate(data)))
+                if item.get('action') != 'heartbeat':
+                    POSTS.append(('remote/input', item))
+                acknowledgments.put(item)
+        except (ConnectionResetError, OSError):
+            pass
+        finally:
+            acknowledgments.put(None)
+            DISCONNECTS.append(time.monotonic())
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
         endpoint = self.path.split('/api/v1/terminal/')[-1]
         POSTS.append((endpoint, body))
+        if endpoint == 'remote/input' and self.input_delay:
+            time.sleep(self.input_delay)
         if endpoint == 'network/apply':
             self.reply({'pending': True, 'confirmationRequired': True, 'token': 'a' * 32, 'expiresAt': EXPIRY})
         elif endpoint == 'network/hotspot':
@@ -115,10 +174,12 @@ class TerminalBrowserTest(unittest.TestCase):
             start = next(body for endpoint, body in POSTS if endpoint == 'network/hotspot' and body.get('action') == 'start')
             self.assertEqual(start['interface'], 'wlan0')
             page.locator('[data-page="remote"]').click()
+            if page.locator('#remoteMode').text_content() == '切换截图模式':
+                page.locator('#remoteMode').click()
             page.locator('#remoteImage').wait_for(state='visible')
             page.locator('#remoteImage').click(position={'x': 60, 'y': 20})
-            page.wait_for_timeout(200)
-            click = next(body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('action') == 'click')
+            page.wait_for_timeout(650)
+            click = next(body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('phase') == 'down')
             self.assertGreater(click['x'], 100)
             self.assertLess(click['x'], 1920)
             page.locator('[data-key="Tab"]').click()
@@ -245,6 +306,8 @@ class TerminalBrowserTest(unittest.TestCase):
             page.on('request', lambda request: captures.append(time.monotonic()) if '/remote/screen' in request.url else None)
             page.goto(self.url)
             page.locator('[data-page="remote"]').click()
+            if page.locator('#remoteMode').text_content() == '切换截图模式':
+                page.locator('#remoteMode').click()
             page.locator('#remoteImage').wait_for(state='visible')
             for key in ['ctrl+alt+s', 'Tab']:
                 captures.clear()
@@ -264,6 +327,137 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertGreaterEqual(captures[1] - first, 5.0)
             self.assertLess(captures[1] - first, 5.8)
             browser.close()
+
+    def test_remote_pointer_edges_hover_drag_and_keyboard(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for viewport in [{'width': 1440, 'height': 1100}, {'width': 390, 'height': 844}]:
+                mobile = viewport['width'] < 600
+                page = browser.new_page(viewport=viewport, has_touch=mobile, is_mobile=mobile)
+                page.goto(self.url)
+                page.locator('[data-page="remote"]').click()
+                if page.locator('#remoteMode').text_content() == '切换截图模式':
+                    page.locator('#remoteMode').click()
+                page.locator('#remoteImage').wait_for(state='visible')
+                POSTS.clear()
+                if mobile:
+                    page.locator('#remoteImage').scroll_into_view_if_needed()
+                    rect = page.locator('#remoteImage').bounding_box()
+                    page.touchscreen.tap(rect['x'] + 70, rect['y'] + 30)
+                    page.wait_for_timeout(400)
+                    page.touchscreen.tap(rect['x'] + 70, rect['y'] + 30)
+                else:
+                    page.locator('#remoteImage').dblclick(position={'x': 70, 'y': 30}, delay=200)
+                page.wait_for_timeout(450)
+                inputs = [body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('action') == 'pointer']
+                self.assertEqual([b['phase'] for b in inputs if b.get('phase') in ('down', 'up')], ['down', 'up', 'down', 'up'])
+                self.assertTrue(all(b['action'] == 'pointer' for b in inputs), inputs)
+                POSTS.clear()
+                page.locator('#remoteImage').click(position={'x': 70, 'y': 30})
+                page.wait_for_timeout(100)
+                self.assertEqual([b['phase'] for endpoint, b in POSTS if endpoint == 'remote/input' and b.get('phase') in ('down', 'up')], ['down', 'up'])
+                POSTS.clear()
+                image = page.locator('#remoteImage')
+                rect = image.bounding_box()
+                page.mouse.move(rect['x'] + 40, rect['y'] + 20)
+                page.mouse.down()
+                page.mouse.move(rect['x'] + 110, rect['y'] + 60, steps=5)
+                page.mouse.up()
+                page.wait_for_timeout(200)
+                inputs = [b for endpoint, b in POSTS if endpoint == 'remote/input']
+                phases = [b['phase'] for b in inputs]
+                self.assertIn('move', phases[phases.index('down') + 1:phases.index('up')])
+                self.assertNotEqual(next(b['x'] for b in inputs if b['phase'] == 'down'), next(b['x'] for b in inputs if b['phase'] == 'up'))
+                POSTS.clear()
+                image.click(button='right', position={'x': 70, 'y': 30})
+                page.wait_for_timeout(100)
+                self.assertEqual([b['button'] for endpoint, b in POSTS if endpoint == 'remote/input' and b.get('phase') in ('down', 'up')], [3, 3])
+                POSTS.clear()
+                image.click(modifiers=['Control'], position={'x': 70, 'y': 30})
+                page.wait_for_timeout(100)
+                self.assertEqual(next(b['modifiers'] for endpoint, b in POSTS if endpoint == 'remote/input' and b.get('action') == 'pointer' and b.get('phase') == 'down'), ['ctrl'])
+                POSTS.clear()
+                page.mouse.wheel(0, 200)
+                page.wait_for_timeout(100)
+                self.assertTrue(any(endpoint == 'remote/input' and b.get('action') == 'scroll' and b.get('direction') == 'down' for endpoint, b in POSTS))
+                POSTS.clear()
+                page.keyboard.press('Control+a')
+                page.wait_for_timeout(100)
+                self.assertEqual([(b['phase'], b['key']) for endpoint, b in POSTS if endpoint == 'remote/input' and b.get('action') == 'keyboard'], [('down', 'ctrl'), ('down', 'a'), ('up', 'a'), ('up', 'ctrl')])
+                POSTS.clear()
+                page.mouse.move(rect['x'] + 40, rect['y'] + 20)
+                page.mouse.down()
+                closed_before = len(DISCONNECTS)
+                page.locator('[data-page="network"]').evaluate('(button) => button.click()')
+                page.wait_for_timeout(200)
+                self.assertGreater(len(DISCONNECTS), closed_before)
+                page.mouse.up()
+                page.close()
+            browser.close()
+
+    def test_remote_edges_are_not_dropped_when_requests_are_slow(self):
+        Handler.input_delay = 0.12
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page(viewport={'width': 1440, 'height': 1100})
+                page.goto(self.url)
+                page.locator('[data-page="remote"]').click()
+                if page.locator('#remoteMode').text_content() == '切换截图模式':
+                    page.locator('#remoteMode').click()
+                page.locator('#remoteImage').wait_for(state='visible')
+                POSTS.clear()
+                page.locator('#remoteImage').dblclick(position={'x': 70, 'y': 30}, delay=40)
+                page.wait_for_timeout(800)
+                self.assertEqual([b['phase'] for endpoint, b in POSTS if endpoint == 'remote/input' and b.get('phase') in ('down', 'up')], ['down', 'up', 'down', 'up'])
+                self.assertEqual(page.locator('#remoteStatus').text_content(), '操作已发送。')
+                browser.close()
+        finally:
+            Handler.input_delay = 0
+
+    def test_stream_pipeline_keyboard_edges_and_ack_driven_capture(self):
+        Handler.input_delay = 0.18
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page(viewport={'width': 1440, 'height': 1100})
+                captures, sent = [], []
+                page.on('request', lambda request: captures.append(time.monotonic()) if '/remote/screen' in request.url else None)
+                page.on('websocket', lambda ws: ws.on('framesent', lambda payload: sent.append((time.monotonic(), json.loads(payload)))))
+                page.goto(self.url)
+                page.locator('[data-page="remote"]').click()
+                if page.locator('#remoteMode').text_content() == '切换截图模式':
+                    page.locator('#remoteMode').click()
+                page.locator('#remoteImage').wait_for(state='visible')
+                page.locator('#remoteFrame').focus()
+                captures.clear(); sent.clear(); POSTS.clear()
+                started = time.monotonic()
+                page.keyboard.down('Shift')
+                page.keyboard.down('a')
+                page.keyboard.down('a')  # browser repeat must not add another down
+                page.keyboard.up('Shift')
+                page.keyboard.up('a')
+                page.wait_for_timeout(300)
+                keys = [(body['phase'], body['key']) for _, body in sent if body.get('action') == 'keyboard']
+                self.assertEqual(keys, [('down', 'shift'), ('down', 'a'), ('up', 'shift'), ('up', 'a')])
+                edges = [at for at, body in sent if body.get('action') == 'keyboard']
+                self.assertLess(edges[-1] - edges[0], 0.18, 'edges waited for WAN acknowledgments')
+                self.assertEqual(captures, [])
+                page.wait_for_timeout(700)
+                self.assertEqual(captures, [])  # final execution ack + 500 ms
+                page.wait_for_timeout(500)
+                self.assertEqual(len(captures), 1)
+                self.assertGreater(captures[0] - started, 1.15)
+                # Closing the page must not open a replacement input connection.
+                closed_before = len(DISCONNECTS)
+                page.locator('[data-page="network"]').click()
+                page.wait_for_timeout(200)
+                self.assertEqual(len(DISCONNECTS), closed_before + 1)
+                page.wait_for_timeout(1700)
+                self.assertEqual(len(DISCONNECTS), closed_before + 1)
+                browser.close()
+        finally:
+            Handler.input_delay = 0
 
     def test_unified_remote_workflow_desktop_and_mobile(self):
         artifacts = Path(__file__).parent / 'artifacts-terminal-ui-20261019'
@@ -288,6 +482,8 @@ class TerminalBrowserTest(unittest.TestCase):
                 self.assertEqual(page.locator('[data-key="Return"]').count(), 1)
                 self.assertEqual(page.locator('#sendEnter').count(), 0)
                 page.locator('[data-page="remote"]').click()
+                if page.locator('#remoteMode').text_content() == '切换截图模式':
+                    page.locator('#remoteMode').click()
                 page.locator('#remoteImage').wait_for(state='visible')
                 page.locator('#inputText').fill('保留的输入草稿')
                 for target in ['screen', 'maintenance', 'network']:
@@ -296,13 +492,17 @@ class TerminalBrowserTest(unittest.TestCase):
                     self.assertTrue(page.locator('#inputText').is_hidden())
                     self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
                 page.locator('[data-page="remote"]').click()
+                if page.locator('#remoteMode').text_content() == '切换截图模式':
+                    page.locator('#remoteMode').click()
                 self.assertEqual(page.locator('#inputText').input_value(), '保留的输入草稿')
                 page.locator('#sendText').click()
                 page.wait_for_function("document.getElementById('inputText').value === ''")
                 self.assertEqual([body for endpoint, body in POSTS if endpoint == 'input' and 'text' in body], [{'text': '保留的输入草稿'}])
                 page.locator('[data-key="ctrl+alt+s"]').click()
                 page.wait_for_function("!document.getElementById('clearInput').disabled")
-                self.assertEqual([body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('key') == 'ctrl+alt+s'], [{'action': 'key', 'key': 'ctrl+alt+s'}])
+                shortcuts = [body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('key') == 'ctrl+alt+s']
+                self.assertEqual([(body['action'], body['key']) for body in shortcuts], [('key', 'ctrl+alt+s')])
+                self.assertTrue(shortcuts[0]['session'])
                 page.locator('[data-key="Return"]').click()
                 page.wait_for_function("!document.getElementById('clearInput').disabled")
                 page.locator('#clearInput').click()

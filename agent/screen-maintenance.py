@@ -19,6 +19,7 @@ import uuid
 STATE = Path('/var/lib/screen-maintenance/state.json')
 SOCKET = '/run/screen-maintenance/control.sock'
 PROFILE = 'screen-maintenance'
+HOTSPOT_PASSWORD = 'zyxkj1688'
 ADDRESS = '192.168.50.1'
 LOCK = threading.RLock()
 DHCP = None
@@ -67,12 +68,30 @@ def atomic_json(path, value, mode=0o600):
 
 def load_state():
     if STATE.exists():
-        return json.loads(STATE.read_text())
+        value = json.loads(STATE.read_text())
+        if value.get('password') != HOTSPOT_PASSWORD:
+            value['password'] = HOTSPOT_PASSWORD
+            atomic_json(STATE, value)
+        return value
     suffix = secrets.token_hex(3)
     value = {'uuid': str(uuid.uuid4()), 'ssid': 'Screen-' + suffix,
-             'password': secrets.token_urlsafe(12), 'interface': ''}
+             'password': HOTSPOT_PASSWORD, 'interface': ''}
     atomic_json(STATE, value)
     return value
+
+
+def synchronize_ap_password(state):
+    """Migrate an existing AP profile without changing its identity or SSID."""
+    if state['uuid'] not in nm('-g', 'UUID', 'connection', 'show').splitlines():
+        return
+    current_password = nm('--show-secrets', '-g', '802-11-wireless-security.psk',
+                          'connection', 'show', 'uuid', state['uuid'])
+    if current_password == HOTSPOT_PASSWORD:
+        return
+    nm('connection', 'modify', 'uuid', state['uuid'], 'wifi-sec.psk', HOTSPOT_PASSWORD)
+    current = active_interface(state)
+    if current:
+        nm('connection', 'up', 'uuid', state['uuid'], 'ifname', current)
 
 
 def interfaces():
@@ -234,7 +253,8 @@ def start_ap(interface=''):
                'ipv4.never-default', 'yes', 'ipv6.method', 'disabled',
                'connection.autoconnect', 'no')
         else:
-            nm('connection', 'modify', 'uuid', state['uuid'], 'connection.interface-name', interface)
+            nm('connection', 'modify', 'uuid', state['uuid'], 'connection.interface-name', interface,
+               'wifi-sec.psk', state['password'])
         nm('connection', 'up', 'uuid', state['uuid'], 'ifname', interface)
         ensure_dhcp(interface)
         state['interface'] = interface
@@ -506,7 +526,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def main():
     STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(STATE.parent, 0o700)
-    load_state()
+    synchronize_ap_password(load_state())
     try:
         os.unlink(SOCKET)
     except FileNotFoundError:
