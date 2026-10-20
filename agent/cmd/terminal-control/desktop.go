@@ -21,6 +21,7 @@ import (
 )
 
 const desktopPath = "/api/v1/terminal/remote/desktop"
+const desktopBytesPerSecond = 2_000_000 / 8 // 2 Mbps of RFB payload, not 2 MiB/s.
 
 var desktopSlot = make(chan struct{}, 1)
 var desktopActive atomic.Bool
@@ -277,9 +278,9 @@ func (s *service) desktop(w http.ResponseWriter, r *http.Request, internal bool)
 			if err = ws.WriteMessage(websocket.BinaryMessage, buffer[:n]); err != nil {
 				return
 			}
-			// Cap each active desktop at approximately 2 MiB/s. RFB transmits
+			// Cap each active desktop at approximately 2 Mbps. RFB transmits
 			// changed rectangles and the producer is backpressured, not queued.
-			time.Sleep(time.Duration(n) * time.Second / (2 << 20))
+			time.Sleep(time.Duration(n) * time.Second / desktopBytesPerSecond)
 		}
 	}()
 	ping := time.NewTicker(20 * time.Second)
