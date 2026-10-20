@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"io"
 	"mime"
 	"net"
@@ -20,6 +23,12 @@ func terminalPathAction(path, method string) string {
 			return "terminal.manage"
 		case "/api/v1/terminal/remote/screen":
 			return "terminal.input"
+		case "/api/v1/terminal/remote/desktop":
+			return "terminal.input"
+		case "/api/v1/terminal/remote/input-stream":
+			return "terminal.input"
+		case "/api/v1/terminal/remote/desktop/status":
+			return "terminal.input"
 		}
 	}
 	if method == http.MethodPost {
@@ -31,6 +40,9 @@ func terminalPathAction(path, method string) string {
 		}
 	}
 	if (path == "" || path == "/" || path == "/style.css" || path == "/app.js" || path == "/api/v1/terminal/info" || path == "/api/v1/terminal/capabilities" || strings.HasPrefix(path, "/api/v1/terminal/jobs/")) && (method == http.MethodGet || method == http.MethodHead) {
+		return "terminal.read"
+	}
+	if method == http.MethodGet && safeNoVNCPath(path) {
 		return "terminal.read"
 	}
 	if path == "/api/v1/terminal/kiosk" || path == "/api/v1/terminal/agent" {
@@ -48,6 +60,27 @@ func terminalPathAction(path, method string) string {
 		return "terminal.input"
 	}
 	return ""
+}
+
+func safeNoVNCPath(path string) bool {
+	if !strings.HasPrefix(path, "/novnc/") || strings.ContainsAny(path, "\\%:") || strings.Contains(path, "//") {
+		return false
+	}
+	for _, component := range strings.Split(strings.TrimPrefix(path, "/novnc/"), "/") {
+		if component == "" || component == "." || component == ".." {
+			return false
+		}
+	}
+	name := strings.ToLower(path)
+	if strings.HasSuffix(name, "/license") {
+		return true
+	}
+	for _, ext := range []string{".js", ".mjs", ".css", ".html", ".json", ".png", ".svg", ".gif", ".woff", ".woff2", ".ttf", ".ico", ".txt", ".md", ".webmanifest"} {
+		if strings.HasSuffix(name, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +116,10 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 	path := "/"
 	if len(parts) == 2 {
 		path = "/" + parts[1]
+	}
+	if terminalInputWebSocketPath(path) && r.URL.RawQuery != "" {
+		http.Error(w, "query parameters are not allowed", http.StatusBadRequest)
+		return
 	}
 	if strings.Contains(path, "..") || strings.Contains(path, "\\") {
 		http.NotFound(w, r)
@@ -144,6 +181,10 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
+	if terminalInputWebSocketPath(path) {
+		a.proxyTerminalDesktop(w, r, gatewayID, action, started)
+		return
+	}
 	if r.Method == http.MethodGet && (path == "/" || path == "/style.css" || path == "/app.js") {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -187,6 +228,145 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 		outcome = "failed"
 	}
 	a.auditTerminalConfig(r, gatewayID, action, outcome, path, started)
+}
+
+func (a *app) proxyTerminalDesktop(w http.ResponseWriter, r *http.Request, gatewayID, action string, started time.Time) {
+	a.proxyTerminalDesktopWithDial(w, r, gatewayID, action, started, a.dialSessionTarget)
+}
+
+func (a *app) proxyTerminalDesktopWithDial(w http.ResponseWriter, r *http.Request, gatewayID, action string, started time.Time, dial func(context.Context, *remoteSession) (net.Conn, error)) {
+	_, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/terminal-config/"), "/")
+	path := "/" + rest
+	if !terminalInputWebSocketPath(path) || r.Method != http.MethodGet || r.URL.RawQuery != "" || !sameProxyOrigin(r, requestScheme(r)+"://"+r.Host) || !websocketUpgrade(r) {
+		http.Error(w, "same-origin websocket upgrade required", http.StatusForbidden)
+		a.auditTerminalConfig(r, gatewayID, action, "failed", r.URL.Path, started)
+		return
+	}
+	session := &remoteSession{ID: "terminal-config", GatewayID: gatewayID, Type: "web", TargetType: "terminal_config", UserID: principal(r).UserID, AccessAction: action}
+	conn, err := dial(r.Context(), session)
+	if err != nil {
+		http.Error(w, "terminal unavailable", http.StatusBadGateway)
+		a.auditTerminalConfig(r, gatewayID, action, "failed", r.URL.Path, started)
+		return
+	}
+	defer conn.Close()
+	requestID, err := newAgentStreamID()
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	forward := r.Clone(r.Context())
+	forward.URL = &url.URL{Path: path}
+	forward.Host = "terminal-control"
+	forward.RequestURI = ""
+	forward.Header = r.Header.Clone()
+	for _, key := range []string{"Authorization", "Cookie", "Origin", "Referer", "Proxy-Authorization", "Proxy-Connection"} {
+		forward.Header.Del(key)
+	}
+	forward.Header.Set("X-Terminal-User", principal(r).UserID)
+	forward.Header.Set("X-Terminal-Gateway", gatewayID)
+	forward.Header.Set("X-Terminal-Action", action)
+	forward.Header.Set("X-Terminal-Expires", time.Now().Add(90*time.Second).UTC().Format(time.RFC3339))
+	forward.Header.Set("X-Terminal-Request-ID", requestID)
+	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		http.Error(w, "terminal unavailable", http.StatusBadGateway)
+		return
+	}
+	if err = forward.Write(conn); err != nil {
+		http.Error(w, "terminal unavailable", http.StatusBadGateway)
+		a.auditTerminalConfig(r, gatewayID, action, "failed", r.URL.Path, started)
+		return
+	}
+	upstream := bufio.NewReader(conn)
+	response, err := http.ReadResponse(upstream, forward)
+	if err != nil || response.StatusCode != http.StatusSwitchingProtocols || !headerToken(response.Header, "Connection", "upgrade") || !strings.EqualFold(response.Header.Get("Upgrade"), "websocket") || response.Header.Get("Sec-WebSocket-Accept") != websocketAccept(r.Header.Get("Sec-WebSocket-Key")) {
+		if err == nil {
+			defer response.Body.Close()
+			for key, values := range response.Header {
+				for _, value := range values {
+					w.Header().Add(key, value)
+				}
+			}
+			status := response.StatusCode
+			if status == http.StatusSwitchingProtocols || status < 400 || status > 599 {
+				status = http.StatusBadGateway
+			}
+			http.Error(w, "terminal websocket upgrade rejected", status)
+		} else {
+			http.Error(w, "terminal unavailable", http.StatusBadGateway)
+		}
+		a.auditTerminalConfig(r, gatewayID, action, "failed", r.URL.Path, started)
+		return
+	}
+	if err = conn.SetDeadline(time.Time{}); err != nil {
+		return
+	}
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "websocket unsupported", http.StatusInternalServerError)
+		return
+	}
+	client, rw, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	for key, values := range response.Header {
+		for _, value := range values {
+			_, _ = rw.WriteString(key + ": " + value + "\r\n")
+		}
+	}
+	_, _ = rw.WriteString("\r\n")
+	if err = rw.Flush(); err != nil {
+		return
+	}
+	clientReader := rw.Reader
+	copyDone := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(conn, clientReader)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		copyDone <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(client, upstream)
+		if cw, ok := client.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		copyDone <- struct{}{}
+	}()
+	<-copyDone
+	_ = conn.Close()
+	_ = client.Close()
+	<-copyDone
+	a.auditTerminalConfig(r, gatewayID, action, "success", r.URL.Path, started)
+}
+
+func terminalInputWebSocketPath(path string) bool {
+	return path == "/api/v1/terminal/remote/desktop" || path == "/api/v1/terminal/remote/input-stream"
+}
+
+func websocketAccept(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func websocketUpgrade(r *http.Request) bool {
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") && headerToken(r.Header, "Connection", "upgrade") && r.Header.Get("Sec-WebSocket-Version") == "13" && err == nil && len(key) == 16
+}
+
+func headerToken(h http.Header, key, token string) bool {
+	for _, value := range h.Values(key) {
+		for _, item := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(item), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *app) auditTerminalConfig(r *http.Request, gatewayID, action, outcome, path string, started time.Time) {
