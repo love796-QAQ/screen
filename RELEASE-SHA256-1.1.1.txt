@@ -1,0 +1,2 @@
+f20cd7c7b090f198647a4af6606c8ec813f35253330d21ef2fada06a1562b53a  deploy-artifacts/screen-images-1.1.1-20261020/screen-kiosk-offline-installer-amd64-1.1.1-20261020.iso
+8bd8451e4819252226d33ae853d9f1d2196eaa4d132382e0873c7824c9a9b128  deploy-artifacts/platform-1.0.2-2716a21/remote-ops-server-1.0.2-docker.tar.gz
