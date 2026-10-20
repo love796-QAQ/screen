@@ -13,7 +13,7 @@ Chromium 使用 `--force-device-scale-factor`：活动主输出为 3840×2160 �
 ```sh
 sudo apt-get update
 sudo apt-get install -y git golang-go live-build debootstrap xorriso isolinux syslinux-common \
-  shim-signed grub-efi-amd64-signed grub-efi-amd64-bin dosfstools mtools squashfs-tools python3
+  shim-signed grub-efi-amd64-signed grub-efi-amd64-bin dosfstools mtools squashfs-tools python3 nftables util-linux
 go version
 ```
 
@@ -99,6 +99,10 @@ Serva 绑定物理网卡地址；TUN/虚拟网卡、Windows 防火墙和 DHCP �
 ## 5. 发布验收与记录
 
 运行 `python3 -m unittest discover -s iso-build/tests -p 'test_*.py'` 及 Agent 相关测试；图形测试需要其对应 GTK/Chromium 依赖，测试未运行须明确记录。结构检查通过后，还必须用开启 Secure Boot 的虚拟机实际完成 ISO/PXE 安装和硬盘启动。检查四项服务 active、无失败单元、网页可访问、未配置页二维码、本地设置快捷键、安装器清理、静默参数及设备身份首次生成。
+
+QEMU 验收机另安装 `qemu-system-x86 ovmf`，检查 KVM 可用性，使用 Microsoft 密钥预置的 OVMF 变量模板和支持 Secure Boot 的固件；客机内读取 SecureBoot EFI 变量确认值为 1。仅设置固件文件、列出 EFI 签名或看到图形界面，都不等于已经验证安全启动。
+
+验收虚拟磁盘也应放 Linux 文件系统。r2 首次使用 Windows DrvFS 上的测试盘时，安装在 initramfs 同步阶段失败；同一份 ISO 改用 Linux 测试盘后完整安装通过。该失败单独标记为拒绝结果，不得通过跳过 purge、重建 initramfs 或同步检查来制造通过。C 盘空间不足时优先回收本任务已结束的临时测试盘，确认无进程使用后再清理；保留源码、交付制品、备份和验收日志。
 
 分别测试普通再次启动保留磁盘标记和身份、显式强制重装删除旧标记并重建身份。R3 的实际验收使用安装 4GB 内存、安装后 2GB；不把此结果表述为所有硬件或 2GB 安装过程都已验证。物理 Wi-Fi/热点、不同固件及局域网 PXE 另行实测。
 
