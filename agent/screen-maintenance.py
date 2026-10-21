@@ -32,10 +32,17 @@ QR_CACHE = {}
 OFFLINE_SINCE = time.monotonic() - 30
 WIFI_CONNECTING = False
 WIFI_CONNECTED = False
+WIFI_RETRY_AT = 0.0
+WIFI_PROFILE_RETRY = {}
 WIFI_FAILURE = Path('/var/lib/screen-kiosk/wifi-failed')
 AUTO = True
 DEADLINE = threading.local()
 NETWORK_HOLD_UNTIL = 0.0
+SOURCE_ROUTE_PROTOCOL = 242
+SOURCE_ROUTE_TABLE_BASE = 50000
+SOURCE_ROUTE_PRIORITY_BASE = 30000
+ARP_POLICY_ROOT = Path('/proc/sys/net/ipv4/conf')
+SYS_CLASS_NET = Path('/sys/class/net')
 
 
 def command(*args, timeout=20, data=None):
@@ -117,23 +124,250 @@ def active_interface(state):
     return ''
 
 
+def ensure_interface_arp_policy(names, root=ARP_POLICY_ROOT):
+    """Suppress cross-interface ARP replies on physical NetworkManager devices."""
+    for name in sorted(set(names)):
+        if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', name):
+            continue
+        interface_root = Path(root) / name
+        for setting, target, upgrade in (
+                ('arp_ignore', 1, lambda value: value == 0),
+                ('arp_announce', 2, lambda value: value < 2)):
+            path = interface_root / setting
+            current = int(path.read_text().strip())
+            if upgrade(current):
+                path.write_text(str(target))
+
+
+def is_physical_nm_device(name):
+    return (re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', name) is not None
+            and (SYS_CLASS_NET / name / 'device').exists())
+
+
+def reconcile_source_routes():
+    """Keep source routes only for physical interfaces with overlapping IPv4 networks."""
+    import ipaddress
+
+    devices = []
+    for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE', 'device', 'status').splitlines():
+        fields = line.split(':', 1)
+        if len(fields) != 2 or fields[1] not in ('ethernet', 'wifi'):
+            continue
+        if is_physical_nm_device(fields[0]):
+            devices.append((fields[0], fields[1]))
+    ensure_interface_arp_policy(name for name, _ in devices)
+    address_rows = json.loads(command('/usr/sbin/ip', '-j', '-4', 'address', 'show'))
+    physical = {device[0] for device in devices}
+    addresses = {}
+    for item in address_rows:
+        name = item.get('ifname')
+        if name not in physical:
+            continue
+        for entry in item.get('addr_info', []):
+            try:
+                address = ipaddress.ip_address(entry['local'])
+                if address.version != 4 or address.is_link_local:
+                    continue
+                network = ipaddress.ip_network(f"{address}/{int(entry['prefixlen'])}", strict=False)
+            except (KeyError, ValueError, TypeError):
+                continue
+            addresses.setdefault(name, []).append((address, network))
+
+    overlapping = set()
+    names = list(addresses)
+    for index, left in enumerate(names):
+        for right in names[index + 1:]:
+            if any(a_network.overlaps(b_network)
+                   for _, a_network in addresses[left] for _, b_network in addresses[right]):
+                overlapping.update((left, right))
+
+    route_rows = json.loads(command('/usr/sbin/ip', '-j', '-4', 'route', 'show', 'table', 'all'))
+    rule_rows = json.loads(command('/usr/sbin/ip', '-j', '-4', 'rule', 'show'))
+    ifindices = {item.get('ifname'): int(item['ifindex']) for item in address_rows
+                 if item.get('ifname') in overlapping and str(item.get('ifindex', '')).isdigit()}
+    eligible = {name for name in overlapping if 1 <= ifindices.get(name, 0) <= 999}
+
+    desired_routes = {}
+    desired_rules = {}
+    for name in eligible:
+        index = ifindices[name]
+        table = SOURCE_ROUTE_TABLE_BASE + index
+        priority = SOURCE_ROUTE_PRIORITY_BASE + index
+        routes = {}
+        routed_networks = set()
+        for address, network in addresses[name]:
+            if network not in routed_networks:
+                routed_networks.add(network)
+                key = (str(network), name, None, None)
+                routes[key] = ('/usr/sbin/ip', '-4', 'route', 'replace', str(network), 'dev', name,
+                               'table', str(table), 'proto', str(SOURCE_ROUTE_PROTOCOL))
+        copied_destinations = set()
+        for row in sorted(route_rows, key=lambda row: int(row.get('metric', 0))):
+            # Source rules must not bypass classless DHCP or static routes in
+            # the main table by falling straight through to the default gateway.
+            dst = row.get('dst', 'default')
+            if (row.get('dev') == name and dst != 'default'
+                    and row.get('table', 'main') in ('main', 254, '254')
+                    and row.get('type', 'unicast') == 'unicast'
+                    and dst not in {str(network) for network in routed_networks}
+                    and dst not in copied_destinations):
+                copied_destinations.add(dst)
+                key = (dst, name, None, row.get('gateway'))
+                argv = ['/usr/sbin/ip', '-4', 'route', 'replace', dst]
+                if row.get('gateway'):
+                    argv += ['via', row['gateway']]
+                argv += ['dev', name, 'table', str(table), 'proto', str(SOURCE_ROUTE_PROTOCOL)]
+                if 'onlink' in row.get('flags', []):
+                    argv += ['onlink']
+                routes[key] = tuple(argv)
+        for row in route_rows:
+            if (row.get('dev') == name and row.get('dst', 'default') == 'default'
+                    and row.get('table', 'main') in ('main', 254, '254') and row.get('gateway')):
+                key = ('default', name, None, row['gateway'])
+                routes[key] = ('/usr/sbin/ip', '-4', 'route', 'replace', 'default', 'via', row['gateway'],
+                               'dev', name, 'table', str(table), 'proto', str(SOURCE_ROUTE_PROTOCOL))
+                break
+        desired_routes[name] = (table, routes)
+        desired_rules[name] = (priority, table, {
+            address.compressed + '/32' for address, _ in addresses[name]
+        })
+
+    def rule_owned(row):
+        protocol = str(row.get('protocol', row.get('proto', '')))
+        try:
+            priority = int(row.get('priority'))
+            table = int(row.get('table'))
+        except (ValueError, TypeError):
+            return False
+        return (protocol == str(SOURCE_ROUTE_PROTOCOL) and isinstance(priority, int)
+                and SOURCE_ROUTE_PRIORITY_BASE < priority <= SOURCE_ROUTE_PRIORITY_BASE + 999
+                and table == SOURCE_ROUTE_TABLE_BASE + (priority - SOURCE_ROUTE_PRIORITY_BASE))
+
+    def route_table(row):
+        value = row.get('table', 'main')
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+        return value
+
+    def route_owned(row):
+        table = route_table(row)
+        protocol = str(row.get('protocol', row.get('proto', '')))
+        return (protocol == str(SOURCE_ROUTE_PROTOCOL) and isinstance(table, int)
+                and SOURCE_ROUTE_TABLE_BASE < table <= SOURCE_ROUTE_TABLE_BASE + 999)
+
+    # Detect all reserved-slot conflicts before making any changes.
+    conflicts = []
+    for name, (table, routes) in desired_routes.items():
+        for row in route_rows:
+            if route_table(row) == table and not route_owned(row):
+                conflicts.append(f'{name}: table {table} contains a route not owned by maintenance')
+                break
+        priority, _, _ = desired_rules[name]
+        for row in rule_rows:
+            if row.get('priority') == priority and not rule_owned(row):
+                conflicts.append(f'{name}: priority {priority} contains a rule not owned by maintenance')
+                break
+        for row in rule_rows:
+            try:
+                row_table = int(row.get('table'))
+            except (ValueError, TypeError):
+                continue
+            if row_table == table and not rule_owned(row):
+                conflicts.append(f'{name}: table {table} is referenced by a rule not owned by maintenance')
+                break
+    if conflicts:
+        raise RuntimeError('; '.join(conflicts))
+
+    expected_rules = set()
+    for name, (priority, table, sources) in desired_rules.items():
+        expected_rules.update((priority, source, table) for source in sources)
+    owned_rules = set()
+    for row in rule_rows:
+        if rule_owned(row):
+            source = row.get('from', row.get('src', ''))
+            try:
+                source = str(ipaddress.ip_network(source, strict=False))
+                table = int(row['table'])
+            except (ValueError, TypeError):
+                continue
+            if '/' not in source:
+                source += '/32'
+            owned_rules.add((int(row['priority']), source, table))
+    owned_routes = {}
+    for row in route_rows:
+        if not route_owned(row):
+            continue
+        table = route_table(row)
+        name = row.get('dev')
+        dst = row.get('dst', 'default')
+        key = (dst, name, row.get('prefsrc', row.get('src')), row.get('gateway'))
+        owned_routes[(table, key)] = row
+    expected_by_table = {
+        (table, key): argv for table, routes in desired_routes.values() for key, argv in routes.items()
+    }
+    # Install routes before adding source rules, then retire old rules before routes.
+    for (table, key), argv in expected_by_table.items():
+        if (table, key) not in owned_routes:
+            command(*argv)
+    for priority, source, table in sorted(expected_rules - owned_rules):
+        command('/usr/sbin/ip', '-4', 'rule', 'add', 'priority', str(priority), 'from', source,
+                'table', str(table), 'protocol', str(SOURCE_ROUTE_PROTOCOL))
+    for priority, source, table in sorted(owned_rules - expected_rules):
+        command('/usr/sbin/ip', '-4', 'rule', 'del', 'priority', str(priority), 'from', source,
+                'table', str(table), 'protocol', str(SOURCE_ROUTE_PROTOCOL))
+    for (table, key), row in list(owned_routes.items()):
+        if (table, key) not in expected_by_table:
+            if any(expected_table == table and expected_key[0] == key[0]
+                   and expected_key[1] == key[1] for expected_table, expected_key in expected_by_table):
+                # A replace above already swapped this route in place (for example, a new DHCP gateway).
+                continue
+            selector = ['/usr/sbin/ip', '-4', 'route', 'del', row.get('dst', 'default')]
+            if row.get('gateway'):
+                selector += ['via', row['gateway']]
+            if row.get('dev'):
+                selector += ['dev', row['dev']]
+            selector += ['table', str(table), 'proto', str(SOURCE_ROUTE_PROTOCOL)]
+            command(*selector)
+
+
 def status():
     state = load_state()
     devices = interfaces()
     active = active_interface(state)
     import ipaddress
     addresses = []
+    lan_addresses = {}
+    interface_addresses = {}
+    connected = {}
+    for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
+        parts = line.split(':', 2)
+        if len(parts) == 3 and parts[1] in ('ethernet', 'wifi') and parts[2].startswith('connected') and parts[0] != active:
+            connected[parts[0]] = 0 if parts[1] == 'ethernet' else 1
     for item in json.loads(command('/usr/sbin/ip', '-j', '-4', 'address')):
         if item.get('ifname') == 'lo':
             continue
         for entry in item.get('addr_info', []):
             address = ipaddress.ip_address(entry['local'])
             if address.is_private and not address.is_link_local:
-                addresses.append('http://' + str(address) + '/')
+                url = 'http://' + str(address) + '/'
+                addresses.append(url)
+                interface_addresses.setdefault(item.get('ifname'), url)
+                if item.get('ifname') in connected:
+                    lan_addresses.setdefault(item['ifname'], url)
+    lan_address = next((lan_addresses[name] for name in sorted(connected, key=lambda name: (connected[name], name)) if name in lan_addresses), '')
+    setup_addresses = []
+    for category, priority in [('ethernet', 0), ('wifi', 1)]:
+        name = next((name for name in sorted(connected) if connected[name] == priority and name in lan_addresses), '')
+        if name:
+            setup_addresses.append({'id': 'ethernet' if priority == 0 else 'wireless', 'type': category,
+                                    'interface': name, 'address': lan_addresses[name]})
+    if active in interface_addresses and not any(item['id'] == 'wireless' for item in setup_addresses):
+        setup_addresses.append({'id': 'wireless', 'type': 'hotspot', 'interface': active,
+                                'address': interface_addresses[active]})
     return {'supported': any(device['ap'] for device in devices), 'interfaces': devices,
             'active': bool(active), 'interface': active, 'ssid': state['ssid'],
-            'address': 'http://' + ADDRESS + '/', 'addresses': addresses,
-            'automatic': AUTO, 'error': ERROR}
+            'address': 'http://' + ADDRESS + '/', 'addresses': addresses, 'lanAddress': lan_address,
+            'setupAddresses': setup_addresses, 'automatic': AUTO, 'error': ERROR}
 
 
 def network_change_pending():
@@ -148,10 +382,11 @@ def network_change_pending():
         if now < deadline < now + datetime.timedelta(minutes=5):
             # The API advertises a conservative deadline before its D-Bus call.
             # Leave the NM daemon extra time to finish rollback after marker cleanup.
-            NETWORK_HOLD_UNTIL = max(NETWORK_HOLD_UNTIL, deadline.timestamp() + 15)
+            NETWORK_HOLD_UNTIL = max(NETWORK_HOLD_UNTIL,
+                                     time.monotonic() + (deadline - now).total_seconds() + 15)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    return time.time() < NETWORK_HOLD_UNTIL
+    return time.monotonic() < NETWORK_HOLD_UNTIL
 
 
 def isolated_rules(interface):
@@ -287,29 +522,41 @@ def stop_ap(automatic=False):
 
 def qr_image(text):
     if text in QR_CACHE:
-        return QR_CACHE[text]
+        image = QR_CACHE.pop(text)
+        QR_CACHE[text] = image
+        return image
     result = subprocess.run(['/usr/bin/qrencode', '-t', 'PNG', '-o', '-', '-s', '5', text],
                             capture_output=True, timeout=3)
     if result.returncode != 0 or not 0 < len(result.stdout) <= 65536:
         return ''
     image = 'data:image/png;base64,' + base64.b64encode(result.stdout).decode('ascii')
     if len(QR_CACHE) >= 8:
-        QR_CACHE.clear()
+        QR_CACHE.pop(next(iter(QR_CACHE)))
     QR_CACHE[text] = image
     return image
 
 
-def publish_access():
+def access_payload():
     value = status()
     if value['active']:
         value['password'] = load_state()['password']
         escape = lambda text: re.sub(r'([\\;,:\"])', r'\\\1', text)
         wifi = 'WIFI:T:WPA;S:' + escape(value['ssid']) + ';P:' + escape(value['password']) + ';;'
         value['qr'] = qr_image(wifi)
-    address = value['address'] if value['active'] else next(iter(value.get('addresses', [])), '')
-    if address:
-        value['setupUrl'] = address.rstrip('/') + '/#page=network'
-        value['setupQR'] = qr_image(value['setupUrl'])
+    value['setupLinks'] = []
+    for address in value.get('setupAddresses', []):
+        link = dict(address, url=address['address'].rstrip('/') + '/#page=network')
+        link['qr'] = qr_image(link['url'])
+        value['setupLinks'].append(link)
+    if value['setupLinks']:
+        # Keep the first-link fields for older unconfigured pages during upgrades.
+        value['setupUrl'] = value['setupLinks'][0]['url']
+        value['setupQR'] = value['setupLinks'][0]['qr']
+    return value
+
+
+def publish_access():
+    value = access_payload()
     # The physical screen is the onboarding channel; never publish credentials in GET API.
     destination = Path('/var/lib/screen-kiosk/maintenance-access.js')
     data = 'window.screenMaintenanceAccess=' + json.dumps(value, ensure_ascii=True).replace('<', '\\u003c') + ';\n'
@@ -318,6 +565,50 @@ def publish_access():
     os.chmod(temporary, 0o640)
     os.chown(temporary, 0, grp.getgrnam('screen').gr_gid)
     os.replace(temporary, destination)
+
+
+def reconnect_saved_wifi(state):
+    """Try a saved station profile, including while our AP occupies the radio."""
+    global WIFI_RETRY_AT
+    now = time.monotonic()
+    if now < WIFI_RETRY_AT:
+        return ''
+    WIFI_RETRY_AT = now + 60
+    profiles = []
+    for line in nm('-t', '-f', 'UUID,TYPE,AUTOCONNECT', 'connection', 'show').splitlines():
+        fields = line.split(':')
+        if len(fields) != 3 or fields[1] != '802-11-wireless' or fields[2] != 'yes' or fields[0] == state.get('uuid') or WIFI_PROFILE_RETRY.get(fields[0], 0) > now:
+            continue
+        profile = fields[0]
+        mode = nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', profile)
+        if mode not in ('infrastructure', ''):
+            continue
+        ssid = nm('--escape', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', profile)
+        priority = int(nm('-g', 'connection.autoconnect-priority', 'connection', 'show', 'uuid', profile) or '0')
+        profiles.append((priority, profile, ssid))
+    if not profiles:
+        return ''
+    try:
+        visible = set(nm('--escape', 'no', '-g', 'SSID', 'device', 'wifi', 'list', '--rescan', 'yes').splitlines())
+        visible.discard(state.get('ssid', ''))
+    except (RuntimeError, subprocess.TimeoutExpired):
+        # Some single-radio drivers cannot scan in AP mode. A bounded station
+        # attempt is necessary; the caller immediately restores AP on failure.
+        visible = None
+    if not visible and active_interface(state):
+        visible = None  # AP-only scan results may contain no station networks.
+    for _, profile, ssid in sorted(profiles, reverse=True):
+        if visible is not None and ssid not in visible:
+            continue
+        if network_change_pending():
+            return ''  # A user may have started a switch during the scan.
+        try:
+            nm('connection', 'up', 'uuid', profile)
+            return 'connected'
+        except (RuntimeError, subprocess.TimeoutExpired):
+            WIFI_PROFILE_RETRY[profile] = now + 180
+            return 'failed'
+    return ''
 
 
 def monitor_once():
@@ -358,17 +649,27 @@ def monitor_once():
             stop_dhcp()
             remove_rules()
         return
+    if AUTO and not failed and not network_change_pending():
+        recovered = reconnect_saved_wifi(state)
+        if recovered == 'connected':
+            stop_ap(automatic=True)
+            return None
+        if recovered == 'failed':
+            if active:
+                start_ap()  # Restore the AP interrupted by a single-radio probe.
+                return None
+            # An ordinary Wi-Fi dropout still gets its original 30-second grace.
     if active:
         ensure_dhcp(active)
         return
     stop_dhcp()
     remove_rules()
-    # Ethernet never changes AP policy. Only the Wi-Fi reconnect grace and
-    # pending checkpoint expiry need timers; all other checks follow events.
+    # Ethernet never changes AP policy. The watchdog also retries saved Wi-Fi;
+    # disconnect grace and pending checkpoint expiry can wake it earlier.
     if not AUTO:
         return None
     if network_change_pending():
-        return max(1.0, NETWORK_HOLD_UNTIL - time.time())
+        return max(1.0, NETWORK_HOLD_UNTIL - time.monotonic())
     remaining = 30 - (time.monotonic() - OFFLINE_SINCE)
     if remaining > 0:
         return remaining
@@ -448,10 +749,18 @@ def monitor():
             return
         NETWORK_EVENT.clear()
         with LOCK:
+            route_error = ''
             try:
-                DEADLINE.value = time.monotonic() + 40
+                # The previous pass may have left an expired thread-local deadline.
+                DEADLINE.value = time.monotonic() + 10
+                reconcile_source_routes()
+            except Exception as error:
+                route_error = str(error) if isinstance(error, (RuntimeError, ValueError)) else '源地址路由同步失败'
+            try:
+                # Leave enough time to restore AP after a scan + station timeout.
+                DEADLINE.value = time.monotonic() + 60
                 delay = monitor_delay(monitor_once())
-                ERROR = ''
+                ERROR = route_error
                 publish_access()
             except Exception as error:
                 ERROR = str(error) if isinstance(error, (RuntimeError, ValueError)) else '维护热点暂不可用'

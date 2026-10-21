@@ -1,0 +1,9 @@
+[Unit]
+Description=Signed screen application update (on demand)
+After=network-online.target screen-update-recover.service
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/screen-update
+TimeoutStartSec=20min
+UMask=0022

@@ -34,6 +34,7 @@ export default class Cursor {
             'mouseleave': this._handleMouseLeave.bind(this),
             'mousemove': this._handleMouseMove.bind(this),
             'mouseup': this._handleMouseUp.bind(this),
+            'viewportchange': this._hideCursor.bind(this),
         };
     }
 
@@ -52,6 +53,13 @@ export default class Cursor {
             this._target.addEventListener('mouseleave', this._eventHandlers.mouseleave, options);
             this._target.addEventListener('mousemove', this._eventHandlers.mousemove, options);
             this._target.addEventListener('mouseup', this._eventHandlers.mouseup, options);
+            // A touch browser may scroll without sending mouseleave. The
+            // fallback cursor is fixed to the viewport, so hide it until the
+            // next actual pointer movement rather than leaving it over the UI.
+            document.addEventListener('scroll', this._eventHandlers.viewportchange, options);
+            window.addEventListener('resize', this._eventHandlers.viewportchange, options);
+            window.visualViewport?.addEventListener('scroll', this._eventHandlers.viewportchange, options);
+            window.visualViewport?.addEventListener('resize', this._eventHandlers.viewportchange, options);
         }
 
         this.clear();
@@ -68,6 +76,10 @@ export default class Cursor {
             this._target.removeEventListener('mouseleave', this._eventHandlers.mouseleave, options);
             this._target.removeEventListener('mousemove', this._eventHandlers.mousemove, options);
             this._target.removeEventListener('mouseup', this._eventHandlers.mouseup, options);
+            document.removeEventListener('scroll', this._eventHandlers.viewportchange, options);
+            window.removeEventListener('resize', this._eventHandlers.viewportchange, options);
+            window.visualViewport?.removeEventListener('scroll', this._eventHandlers.viewportchange, options);
+            window.visualViewport?.removeEventListener('resize', this._eventHandlers.viewportchange, options);
 
             if (document.contains(this._canvas)) {
                 document.body.removeChild(this._canvas);

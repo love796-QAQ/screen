@@ -1,0 +1,9 @@
+[Unit]
+Description=Recover interrupted screen application update
+After=local-fs.target
+Before=canteen-agent.service screen-terminal-control.service screen-maintenance.service screen-kiosk.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/screen-update --recover
+[Install]
+WantedBy=multi-user.target

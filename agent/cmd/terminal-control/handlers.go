@@ -21,7 +21,9 @@ var inputRequests sync.Map
 
 func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
 	installNetworkHandlers(mux, internal)
+	s.installUpdateHandlers(mux, internal)
 	s.installRemoteHandlers(mux, internal)
+	mux.HandleFunc("/api/v1/terminal/time", s.auth(internal, s.clock))
 	mux.HandleFunc("/api/v1/terminal/info", s.auth(internal, s.info))
 	mux.HandleFunc("/api/v1/terminal/capabilities", s.auth(internal, func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, map[string]bool{"read": true, "manage": true, "input": true})
@@ -83,6 +85,12 @@ func (s *service) auth(internal bool, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func internalPermissionAllowed(action, path, method string) bool {
+	if required := updatePermission(path, method); required != "" {
+		return action == required || (required == "terminal.read" && action == "terminal.manage")
+	}
+	if required := clockPermission(path, method); required != "" {
+		return action == required || (required == "terminal.read" && action == "terminal.manage")
+	}
 	if required := networkPermission(path, method); required != "" {
 		return action == required || (required == "terminal.read" && action == "terminal.manage")
 	}

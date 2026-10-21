@@ -14,19 +14,54 @@ import time
 import weakref
 import uuid
 from urllib.parse import urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
+from gi.repository import Gdk, GdkX11, GdkPixbuf, Gio, GLib, Gtk
+
+
+LOCK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#748195" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>'
+
+def wifi_lock_pixbuf():
+    """Rasterize the shared 16px line lock without optional SVG loaders."""
+    pixels = bytearray()
+    for y in range(16):
+        for x in range(16):
+            coverage = 0
+            for sy in range(4):
+                for sx in range(4):
+                    px, py = x + (sx + .5) / 4, y + (sy + .5) / 4
+                    qx, qy = abs(px - 8) - 10 / 3, abs(py - 31 / 3) - 7 / 3
+                    body = (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** .5 + min(max(qx, qy), 0) - 4 / 3
+                    arc = abs(((px - 8) ** 2 + (py - 14 / 3) ** 2) ** .5 - 8 / 3) <= .6 and py <= 14 / 3
+                    sides = 14 / 3 <= py <= 20 / 3 and min(abs(px - 16 / 3), abs(px - 32 / 3)) <= .6
+                    keyhole = abs(px - 8) <= .6 and 28 / 3 <= py <= 34 / 3
+                    coverage += abs(body) <= .6 or arc or sides or keyhole
+            pixels.extend((116, 129, 149, round(coverage * 255 / 16)))
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(pixels)), GdkPixbuf.Colorspace.RGB, True, 8, 16, 16, 64)
 
 
 CSS = b"""
 * {
   font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
 }
+button {
+  background-image: none;
+  background-color: #ffffff;
+  color: #536174;
+  border: 1px solid #d5dde8;
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-height: 30px;
+  box-shadow: none;
+}
+button:hover { background-color: #f5f8fc; border-color: #b9c7d9; }
+button:disabled { background-image: none; background-color: #f7f9fc; color: #a1abba; border-color: #e5eaf1; }
 window, window.settings-window, window.dialog-window {
   /* The X11 Shape mask below removes the outside pixels. Keep the GTK
      drawable opaque so anti-aliased CSS corners blend with the panel instead
@@ -35,11 +70,41 @@ window, window.settings-window, window.dialog-window {
   background-image: none;
 }
 .panel {
-  background-color: #f6f8fb;
+  background-color: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 26px;
   padding: 30px 34px 24px;
 }
+.settings-page, .settings-route, .settings-route viewport {
+  background-color: #ffffff;
+}
+.settings-page .panel, .settings-page .dialog-panel {
+  background-color: #ffffff;
+  border: 0;
+  border-radius: 0;
+  padding: 20px 24px;
+}
+.settings-nav {
+  background-image: none;
+  background-color: transparent;
+  color: #53647b;
+  border: 0;
+  box-shadow: none;
+  border-radius: 12px;
+  padding: 14px 12px;
+  font-size: 15px;
+}
+.settings-nav.nav-active {
+  background-color: #e7f0ff;
+  color: #2468cf;
+  font-weight: 700;
+}
+.back-link {background-image:none;background-color:transparent;border:0;color:#2e6fce;padding:6px 8px;min-height:28px;}
+.back-link:hover {background-color:#eef4fd;border:0;}
+.settings-shell { padding: 20px 22px; }
+.settings-shell .icon-badge { min-width: 36px; min-height: 36px; border-radius: 18px; }
+.settings-shell .glyph { font-size: 20px; }
+.settings-shell .option-content { padding: 12px; }
 .eyebrow {
   color: #66809e;
   font-size: 12px;
@@ -172,6 +237,63 @@ window, window.settings-window, window.dialog-window {
   background-color: transparent;
   border: 0;
 }
+.wifi-action {
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid #d5dde8;
+  border-radius: 9px;
+  background-image: none;
+  background-color: #ffffff;
+  color: #536174;
+  font-size: 12px;
+  font-weight: 600;
+}
+.wifi-action:hover, .wifi-action:focus { background-color: #f5f8fc; }
+.update-install { background-color: #2e6fce; color: #ffffff; border-color: #2e6fce; }
+.update-install:hover { background-color: #245eaf; color: #ffffff; }
+.update-install:disabled { background-color: #eaf1fc; color: #94a9c8; border-color: #e3ebf7; }
+progressbar trough { min-height: 7px; background-color: #edf2f8; background-image: none; border: 0; border-radius: 4px; }
+progressbar progress { min-height: 7px; background-color: #2e6fce; background-image: none; border: 0; border-radius: 4px; }
+.wifi-action:disabled {
+  background-color: #f5f7fa;
+  background-image: none;
+  color: #a1abba;
+  border-color: #e5eaf1;
+  box-shadow: none;
+}
+.wifi-row {
+  padding: 8px 10px;
+  border: 1px solid #e0e7f0;
+  border-radius: 12px;
+  background-color: #f8fafc;
+}
+.wifi-current {
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #e0e7f0;
+  border-radius: 12px;
+  background-color: #f8fafc;
+  color: #26364b;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wifi-status {
+  min-height: 16px;
+  margin-top: 8px;
+  color: #8a96a6;
+  font-size: 12px;
+}
+.wifi-nearby-row {
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #e0e7f0;
+  border-radius: 12px;
+  background-image: none;
+  background-color: #ffffff;
+}
+.wifi-nearby-row:hover { background-color: #f5f8fc; }
+.wifi-action:focus, .wifi-nearby-row:focus { outline: none; box-shadow: none; }
 .network-card {
   padding: 14px 16px;
   border: 1px solid #e0e7f0;
@@ -614,6 +736,8 @@ def _root_child_window(display, xid):
 
 
 def apply_rounded_shape(window, radius, inset):
+    if not isinstance(window, Gtk.Window):
+        return
     """Clip the X11 window itself to the panel's rounded rectangle.
 
     Openbox runs without a compositor on the kiosk, so a transparent GTK
@@ -672,6 +796,8 @@ def apply_rounded_shape(window, radius, inset):
 
 
 def make_rounded_window(window, radius=20, inset=0):
+    if not isinstance(window, Gtk.Window):
+        return
     # Use the normal opaque X visual.  Selecting an RGBA visual here makes an
     # uncomposited Openbox desktop paint the anti-aliased corner pixels against
     # the X root's black background, which is the dark fringe seen on the
@@ -732,6 +858,9 @@ def present_window(window):
     # Do not grab the pointer: GTK popup windows (notably ComboBox) are
     # separate X windows and a global grab prevents them receiving clicks.
     # The InputOnly shield absorbs only clicks that land outside settings.
+    if isinstance(window, SettingsPage):
+        window.present()
+        return
     _INPUT_SHIELD.ensure()
     window.present()
     raise_window_above(window)
@@ -746,7 +875,78 @@ def close_window(window, *_args):
     return True
 
 
-class InfoWindow(Gtk.Window):
+class SettingsPage(Gtk.Box):
+    """A settings route: content belongs to the single Settings window."""
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.get_style_context().add_class("settings-page")
+        self.route_parent = None
+        self.host = None
+        self.page_title = ""
+        self._page_destroyed = False
+
+    def set_title(self, title):
+        self.page_title = title
+
+    def set_transient_for(self, parent):
+        self.route_parent = parent
+        self.host = parent if isinstance(parent, Settings) else getattr(parent, 'host', None)
+
+    def get_visible(self):
+        if self._page_destroyed:
+            return False
+        if self.host is not None:
+            return self.host.active_page() is self
+        return Gtk.Widget.get_visible(self)
+
+    def get_application(self):
+        return self.host.get_application() if self.host is not None else None
+
+    def get_title(self):
+        return self.page_title
+
+    def resize(self, *_args): pass
+    def set_default(self, widget):
+        widget.set_can_default(True)
+        self.default_widget = widget
+
+    def set_default_size(self, *_args): pass
+    def set_position(self, *_args): pass
+    def set_resizable(self, *_args): pass
+    def set_decorated(self, *_args): pass
+    def set_type_hint(self, *_args): pass
+    def set_modal(self, *_args): pass
+    def set_destroy_with_parent(self, *_args): pass
+
+    def connect(self, signal, callback, *args):
+        if signal == 'delete-event':
+            return 0
+        return super().connect(signal, callback, *args)
+
+    def show_all(self):
+        super().show_all()
+        if self.host is not None:
+            self.host.show_page(self)
+
+    def present(self):
+        if self.host is not None:
+            self.host.show_page(self)
+
+    def destroy(self):
+        if self._page_destroyed:
+            return
+        self._page_destroyed = True
+        host = self.host
+        if host is not None:
+            for page in list(reversed(host.pages)):
+                if page.route_parent is self:
+                    page.destroy()
+        super().destroy()
+        if host is not None:
+            host.page_closed(self)
+
+
+class InfoWindow(SettingsPage):
     def __init__(self, parent, title, text, error=False):
         super().__init__()
         self.set_title(title)
@@ -778,12 +978,6 @@ class InfoWindow(Gtk.Window):
         body.set_margin_top(18)
         body.get_style_context().add_class("dialog-text")
         panel.pack_start(body, True, True, 0)
-        ok = Gtk.Button(label="知道了")
-        ok.set_halign(Gtk.Align.END)
-        ok.set_margin_top(18)
-        ok.get_style_context().add_class("secondary-button" if error else "dialog-ok")
-        ok.connect("clicked", lambda *_: self.destroy())
-        panel.pack_end(ok, False, False, 0)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
 
@@ -877,7 +1071,7 @@ def collect_network_status():
     return interfaces, system_dns
 
 
-class NetworkStatusWindow(Gtk.Window):
+class NetworkStatusWindow(SettingsPage):
     def __init__(self, parent):
         super().__init__()
         self.set_title("当前网络状态")
@@ -938,7 +1132,7 @@ class NetworkStatusWindow(Gtk.Window):
             panel.pack_start(content, False, False, 0)
         else:
             scroll = Gtk.ScrolledWindow()
-            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
             scroll.set_shadow_type(Gtk.ShadowType.NONE)
             scroll.set_min_content_height(330)
             scroll.set_margin_top(16)
@@ -947,14 +1141,6 @@ class NetworkStatusWindow(Gtk.Window):
             scroll.add(content)
             panel.pack_start(scroll, True, True, 0)
 
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(16)
-        close = Gtk.Button(label="知道了")
-        close.get_style_context().add_class("dialog-ok")
-        close.connect("clicked", lambda *_: self.destroy())
-        footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
 
@@ -1016,7 +1202,7 @@ class NetworkStatusWindow(Gtk.Window):
         return False
 
 
-class WebAccessWindow(Gtk.Window):
+class WebAccessWindow(SettingsPage):
     def __init__(self, parent=None):
         super().__init__()
         self.parent_window = parent
@@ -1061,7 +1247,7 @@ class WebAccessWindow(Gtk.Window):
         refresh = Gtk.Button(label="刷新地址")
         refresh.get_style_context().add_class("secondary-button")
         refresh.connect("clicked", self.refresh_addresses)
-        close = Gtk.Button(label="关闭")
+        close = Gtk.Button(label="返回")
         close.get_style_context().add_class("primary-button")
         close.connect("clicked", lambda *_: self.destroy())
         footer.pack_start(refresh, False, False, 0)
@@ -1088,173 +1274,414 @@ class WebAccessWindow(Gtk.Window):
 class Settings(Gtk.Window):
     def __init__(self):
         super().__init__()
-        # Keep child dialogs alive while they are open.  The settings center
-        # remains visible underneath them, so switching between settings no
-        # longer tears down this window or starts a second GTK process.
-        self.info_window = None
-        self.url_window = None
-        self.network_window = None
-        self.web_window = None
+        self.info_window = self.url_window = self.network_window = self.web_window = None
+        self._closing = False
+        self.pages = []
         self.set_title("设置中心")
-        self.set_default_size(820, 590)
+        screen = Gdk.Screen.get_default()
+        workarea = screen.get_monitor_workarea(screen.get_primary_monitor())
+        self.set_default_size(min(840, workarea.width - 80), min(600, workarea.height - 80))
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(False)
         self.set_decorated(False)
-        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.get_style_context().add_class("settings-window")
         make_rounded_window(self, radius=26, inset=14)
-
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         panel.get_style_context().add_class("panel")
-        panel.set_margin_start(14)
-        panel.set_margin_end(14)
-        panel.set_margin_top(14)
-        panel.set_margin_bottom(14)
+        panel.get_style_context().add_class("settings-shell")
+        panel.set_margin_start(14); panel.set_margin_end(14)
+        panel.set_margin_top(14); panel.set_margin_bottom(14)
         self.add(panel)
+        header = Gtk.Box(spacing=12)
+        self.back_button = Gtk.Button(label="返回上一级")
+        self.back_button.set_no_show_all(True)
+        self.back_button.get_style_context().add_class('back-link')
+        self.back_button.connect('clicked', self.go_back)
+        title = Gtk.Label(label="设置中心"); title.set_xalign(0); title.get_style_context().add_class('dialog-title')
+        header.pack_start(title, True, True, 0)
+        close = Gtk.Button(label="关闭"); close.connect('clicked', lambda *_: self.destroy())
+        close.get_style_context().add_class('wifi-action')
+        header.pack_end(close, False, False, 0)
+        panel.pack_start(header, False, False, 0)
+        body = Gtk.Box(spacing=16); panel.pack_start(body, True, True, 0)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sidebar.set_size_request(110, -1)
+        self.nav_buttons = {}
+        for label, action in [('大屏设置', 'url'), ('网络设置', 'network'), ('设备维护', 'maintenance')]:
+            button = Gtk.Button(label=label)
+            button.get_style_context().add_class('settings-nav')
+            button.connect('clicked', self.activate, action)
+            sidebar.pack_start(button, False, False, 0)
+            self.nav_buttons[action] = button
+        body.pack_start(sidebar, False, False, 0)
+        body.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.stack.set_hexpand(True); self.stack.set_vexpand(True)
+        content_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        content_column.set_hexpand(True)
+        content_column.pack_start(self.stack, True, True, 0)
+        self.back_button.set_halign(Gtk.Align.END)
+        content_column.pack_end(self.back_button, False, False, 0)
+        body.pack_start(content_column, True, True, 0)
+        self.connect('key-press-event', self.on_key_press)
+        self.connect('destroy', self.destroy_children)
+        self.activate(None, 'url')
 
-        eyebrow = Gtk.Label(label="SCREEN KIOSK")
-        eyebrow.set_xalign(0)
-        eyebrow.get_style_context().add_class("eyebrow")
-        panel.pack_start(eyebrow, False, False, 0)
-        title = Gtk.Label(label="设置中心")
-        title.set_xalign(0)
-        title.set_margin_top(4)
-        title.get_style_context().add_class("title")
-        panel.pack_start(title, False, False, 0)
-        subtitle = Gtk.Label(label="管理网络、屏幕地址与设备信息")
-        subtitle.set_xalign(0)
-        subtitle.set_margin_top(5)
-        subtitle.set_margin_bottom(23)
-        subtitle.get_style_context().add_class("subtitle")
-        panel.pack_start(subtitle, False, False, 0)
+    def show_page(self, page):
+        if self._closing or page._page_destroyed:
+            return
+        if page.get_parent() is None:
+            # The scroll viewport bounds long forms to the fixed card.
+            scroll = Gtk.ScrolledWindow()
+            scroll.get_style_context().add_class("settings-route")
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
+            scroll.add(page)
+            self.stack.add_named(scroll, str(id(page)))
+            page.route_container = scroll
+            self.pages.append(page)
+            Gtk.Widget.show_all(scroll)
+        self.stack.set_visible_child(page.route_container)
+        self.stack.queue_draw()
+        self.set_default(getattr(page, "default_widget", None))
+        self.back_button.set_sensitive(isinstance(page.route_parent, SettingsPage))
+        self.back_button.set_visible(isinstance(page.route_parent, SettingsPage))
+        # Nested pages share the header navigation, instead of repeating it
+        # at the bottom of each form.
+        if isinstance(page.route_parent, SettingsPage):
+            def hide_duplicate_return(widget):
+                if isinstance(widget, Gtk.Button) and widget.get_label() == '返回':
+                    widget.set_no_show_all(True)
+                    widget.hide()
+                elif isinstance(widget, Gtk.Container):
+                    for child in widget.get_children():
+                        hide_duplicate_return(child)
+            hide_duplicate_return(page)
+        shown = getattr(page, 'on_page_shown', None)
+        if shown is not None:
+            shown()
 
-        grid = Gtk.Grid(column_spacing=14, row_spacing=14)
-        panel.pack_start(grid, True, True, 0)
-        cards = [
-            ("⚙", "网络设置", "配置 Wi‑Fi、有线网络、固定 IP 和 DNS", "network", ""),
-            ("↗", "大屏设置", "修改启动后打开的大屏地址", "url", "green"),
-            ("↕", "当前网络状态", "查看当前活动网卡和 IPv4 地址", "status", "amber"),
-            ("i", "系统版本", "查看当前安装器和系统版本", "version", "violet"),
-        ]
-        for index, (glyph_text, name, description, action, color) in enumerate(cards):
-            button = Gtk.Button()
-            button.set_hexpand(True)
-            button.set_vexpand(True)
-            button.set_can_focus(False)
-            button.get_style_context().add_class("card")
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-            content.set_valign(Gtk.Align.CENTER)
-            content.get_style_context().add_class("card-content")
-            badge = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            badge.set_halign(Gtk.Align.CENTER)
-            badge.set_valign(Gtk.Align.CENTER)
-            badge.get_style_context().add_class("icon-badge")
-            if color:
-                badge.get_style_context().add_class(color)
-            glyph = Gtk.Label(label=glyph_text)
-            glyph.set_xalign(0.5)
-            glyph.set_yalign(0.5)
-            glyph.get_style_context().add_class("glyph")
-            if color:
-                glyph.get_style_context().add_class(color)
-            badge.pack_start(glyph, True, True, 0)
-            content.pack_start(badge, False, False, 0)
-            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-            text_box.set_valign(Gtk.Align.CENTER)
-            card_title = Gtk.Label(label=name)
-            card_title.set_xalign(0)
-            card_title.get_style_context().add_class("card-title")
-            card_text = Gtk.Label(label=description)
-            card_text.set_xalign(0)
-            card_text.set_line_wrap(True)
-            card_text.set_max_width_chars(30)
-            card_text.get_style_context().add_class("card-text")
-            text_box.pack_start(card_title, False, False, 0)
-            text_box.pack_start(card_text, False, False, 0)
-            content.pack_start(text_box, True, True, 0)
-            button.add(content)
-            button.connect("clicked", self.activate, action)
-            grid.attach(button, index % 2, index // 2, 1, 1)
+    def page_closed(self, page):
+        if page in self.pages:
+            self.pages.remove(page)
+        container = getattr(page, 'route_container', None)
+        if container is not None and container.get_parent() is self.stack:
+            self.stack.remove(container)
+        parent = page.route_parent
+        if not self._closing and isinstance(parent, SettingsPage) and not parent._page_destroyed:
+            parent.set_sensitive(True)
+            self.show_page(parent)
+        elif not self._closing and parent is self:
+            self.destroy()
 
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        footer.set_margin_top(26)
-        footer.get_style_context().add_class("footer")
-        hint = Gtk.Label(label="按 Esc 也可以关闭此窗口")
-        hint.set_xalign(0)
-        hint.get_style_context().add_class("hint")
-        footer.pack_start(hint, True, True, 0)
-        close = Gtk.Button(label="关闭")
-        close.get_style_context().add_class("close-button")
-        close.connect("clicked", lambda *_: self.destroy())
-        footer.pack_end(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
-        self.connect("key-press-event", self.on_key_press)
-        self.connect("delete-event", close_window)
-        self.connect("destroy", self.destroy_children)
+    def go_back(self, *_args):
+        page = self.active_page()
+        if page is not None and isinstance(page.route_parent, SettingsPage):
+            if isinstance(page, SavedWifiWindow):
+                page.hide_manager()
+            else:
+                page.destroy()
 
-    def destroy_children(self, *_args):
-        for child in (self.info_window, self.url_window, self.network_window, self.web_window):
-            if child is not None:
-                child.destroy()
+    def active_page(self):
+        container = self.stack.get_visible_child()
+        return next((page for page in self.pages if getattr(page, 'route_container', None) is container), None)
 
     def active_window(self):
-        for child in (self.network_window, self.url_window, self.info_window):
-            if child is not None and child.get_visible():
-                return child.active_window() if hasattr(child, "active_window") else child
         return self
 
+    def destroy_children(self, *_args):
+        self._closing = True
+        for page in list(reversed(self.pages)):
+            page.destroy()
+        self.pages.clear()
+
     def show_child(self, name, factory):
-        child = getattr(self, name)
-        if child is not None and child.get_visible():
-            present_window(child.active_window() if hasattr(child, "active_window") else child)
-            return child
-        self.set_sensitive(False)
-        child = factory()
-        setattr(self, name, child)
-        def child_closed(*_args):
-            setattr(self, name, None)
-            if self.get_visible():
-                self.set_sensitive(True)
-                present_window(self)
-        child.connect("destroy", child_closed)
-        child.show_all()
-        present_window(child)
-        return child
+        page = getattr(self, name, None)
+        if page is None or page._page_destroyed:
+            page = factory(); setattr(self, name, page)
+        page.show_all()
+        return page
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
-            return close_window(self)
+            if self.back_button.get_sensitive(): self.go_back()
+            else: self.destroy()
+            return True
         return False
 
     def activate(self, _button, action):
-        if action in ("status", "version"):
+        current = self.active_page()
+        if current is not None and ((action == "url" and current is self.url_window) or (action == "network" and current is self.network_window)):
+            return
+        if isinstance(current, NetworkConfirmationWindow):
+            return
+        # Leaving a category disposes its routes and async callbacks together.
+        self._closing = True
+        for page in list(reversed(self.pages)):
+            page.destroy()
+        self.pages.clear()
+        self._closing = False
+        self.info_window = self.url_window = self.network_window = self.web_window = None
+        for key, button in self.nav_buttons.items():
+            context = button.get_style_context()
+            context.remove_class('nav-active')
+            if key == action:
+                context.add_class('nav-active')
+        if action == 'url':
+            self.show_child('url_window', lambda: UrlEditor(self))
+        elif action == 'network':
+            self.show_child('network_window', lambda: NetworkMenu(self))
+        elif action == 'maintenance':
+            self.show_child('info_window', lambda: MaintenancePage(self))
+        elif action in ('status', 'version'):
             self.show_info(action)
-            return
-        if action == "url":
-            self.show_child("url_window", lambda: UrlEditor(self))
-            return
-        if action == "network":
-            self.show_child("network_window", lambda: NetworkMenu(self))
-            return
-        if action == "webcontrol":
-            self.show_child("web_window", lambda: WebAccessWindow(self))
-            return
+        elif action == 'webcontrol':
+            self.show_child('web_window', lambda: WebAccessWindow(self))
 
     def show_info(self, action):
-        if action == "status":
-            self.show_child("info_window", lambda: NetworkStatusWindow(self))
-            return
-        else:
+        if action == 'status':
+            return self.show_child('info_window', lambda: NetworkStatusWindow(self))
+        try:
+            with open('/var/lib/screen-kiosk/version', encoding='utf-8') as source:
+                text = source.readline().strip() or '版本信息不可用'
+        except OSError:
+            text = '版本信息不可用'
+        return self.show_child('info_window', lambda: InfoWindow(self, '系统版本', text))
+
+
+class MaintenancePage(SettingsPage):
+    def __init__(self, parent):
+        super().__init__()
+        self.set_transient_for(parent)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        panel.get_style_context().add_class('dialog-panel'); self.add(panel)
+        title = Gtk.Label(label='设备维护'); title.set_xalign(0)
+        title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
+        hint = Gtk.Label(label='管理平台连接、应用更新与设备信息'); hint.set_xalign(0)
+        hint.get_style_context().add_class('hint'); panel.pack_start(hint, False, False, 0)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=12)
+        grid.set_column_homogeneous(True)
+        panel.pack_start(grid, False, False, 0)
+        options = [
+            ('↑', '系统更新', '检查并安装应用新版本', lambda: SystemUpdatePage(self), 'green'),
+            ('⇄', '运维平台', '设置服务端并查看连接状态', lambda: ServerConfigWindow(self), 'violet'),
+            ('↻', '浏览器维护', '清理缓存并重新加载大屏', lambda: BrowserMaintenancePage(self), 'amber'),
+            ('i', '系统版本', '查看当前应用版本', self.version_page, ''),
+        ]
+        for index, (glyph_text, label, description, callback, color) in enumerate(options):
+            button = Gtk.Button(); button.set_hexpand(True)
+            button.get_style_context().add_class('option-card')
+            row = Gtk.Box(spacing=10); row.get_style_context().add_class('option-content')
+            badge = Gtk.Box(); badge.set_valign(Gtk.Align.CENTER)
+            badge.get_style_context().add_class('icon-badge')
+            if color: badge.get_style_context().add_class(color)
+            glyph = Gtk.Label(label=glyph_text); glyph.get_style_context().add_class('glyph')
+            if color: glyph.get_style_context().add_class(color)
+            badge.pack_start(glyph, True, True, 0); row.pack_start(badge, False, False, 0)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            title = Gtk.Label(label=label); title.set_xalign(0); title.get_style_context().add_class('option-title')
+            detail = Gtk.Label(label=description); detail.set_xalign(0); detail.set_line_wrap(True); detail.set_max_width_chars(14)
+            detail.get_style_context().add_class('option-text')
+            text.pack_start(title, False, False, 0); text.pack_start(detail, False, False, 0)
+            row.pack_start(text, True, True, 0); button.add(row)
+            button.connect('clicked', lambda _button, factory=callback: factory().show_all())
+            grid.attach(button, index % 2, index // 2, 1, 1)
+
+    def version_page(self):
+        try:
+            with open('/var/lib/screen-kiosk/version', encoding='utf-8') as source:
+                text = source.readline().strip() or '版本信息不可用'
+        except OSError:
+            text = '版本信息不可用'
+        return InfoWindow(self, '系统版本', text)
+
+
+class SystemUpdatePage(SettingsPage):
+    """Manual system-app update controls backed by the terminal update API."""
+    BUSY = {'queued', 'running', 'checking', 'downloading', 'installing', 'verifying', 'recovering', 'applying', 'health_check', 'rolling_back'}
+
+    def __init__(self, parent):
+        super().__init__()
+        self.set_transient_for(parent)
+        self._closed = False
+        self._request_busy = False
+        self._active_action = None
+        self._poll_source = None
+        self.value = {}
+        self.set_title('系统更新')
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        panel.get_style_context().add_class('dialog-panel')
+        self.add(panel)
+        title = Gtk.Label(label='系统更新'); title.set_xalign(0)
+        title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
+        intro = Gtk.Label(label='更新系统应用内容，保留本机现有配置。安装期间大屏会短暂中断。更新不会自动安装。')
+        intro.set_xalign(0); intro.set_line_wrap(True); intro.get_style_context().add_class('dialog-text')
+        panel.pack_start(intro, False, False, 0)
+        self.current = Gtk.Label(label='当前版本：读取中…'); self.current.set_xalign(0)
+        panel.pack_start(self.current, False, False, 0)
+        self.available = Gtk.Label(label='可用版本：—'); self.available.set_xalign(0)
+        panel.pack_start(self.available, False, False, 0)
+        self.notes = Gtk.Label(); self.notes.set_xalign(0); self.notes.set_line_wrap(True)
+        self.notes.get_style_context().add_class('hint'); panel.pack_start(self.notes, False, False, 0)
+        self.progress = Gtk.ProgressBar(); self.progress.set_show_text(True)
+        self.progress.set_no_show_all(True)
+        panel.pack_start(self.progress, False, False, 0)
+        self.status = Gtk.Label(label='正在连接更新服务…'); self.status.set_xalign(0); self.status.set_line_wrap(True)
+        self.status.get_style_context().add_class('wifi-status'); panel.pack_start(self.status, False, False, 0)
+        actions = Gtk.Box(spacing=8)
+        self.buttons = {}
+        for action, label in [('check', '检查更新'), ('download', '下载更新'), ('install', '安装更新'), ('cancel', '取消下载')]:
+            button = Gtk.Button(label=label); button.get_style_context().add_class('wifi-action')
+            if action == 'install': button.get_style_context().add_class('update-install')
+            if action == 'cancel': button.set_no_show_all(True)
+            button.connect('clicked', lambda _button, task=action: self.request(task))
+            self.buttons[action] = button; actions.pack_start(button, False, False, 0)
+        panel.pack_start(actions, False, False, 0)
+        self.connect('destroy', self._on_destroy)
+        GLib.idle_add(self.request)
+
+    def _on_destroy(self, *_args):
+        self._closed = True
+        if self._poll_source is not None:
+            GLib.source_remove(self._poll_source)
+            self._poll_source = None
+
+    def on_page_shown(self):
+        if self._poll_source is None and not self._closed:
+            self._poll_source = GLib.timeout_add_seconds(5, self._poll)
+
+    def _poll(self):
+        self._poll_source = None
+        if self._closed:
+            return False
+        if self.get_visible():
+            self.request()
+        if not self._closed and self.get_visible():
+            self._poll_source = GLib.timeout_add_seconds(5, self._poll)
+        return False
+
+    def request(self, action=None):
+        if self._closed or (self._request_busy and not (action == 'cancel' and (self.value.get('status') == 'downloading' or self._active_action == 'download'))):
+            return False
+        if action == 'install':
+            self.confirm_install()
+            return False
+        if action == 'download' and not (self.value.get('available') and self.value.get('availableVersion')):
+            return False
+        is_cancel = action == 'cancel'
+        if not is_cancel:
+            self._request_busy = True
+            self._active_action = action
+        self._render_buttons()
+        body = None if action is None else ({} if action in ('check', 'cancel') else {'version': self.value['availableVersion']})
+        endpoint = 'updates' if action is None else 'updates/' + action
+        def worker():
             try:
-                with open("/var/lib/screen-kiosk/version", encoding="utf-8") as version_file:
-                    text = version_file.read().strip()
-            except OSError:
-                text = "版本信息不可用"
-            title = "系统版本"
-            self.show_child("info_window", lambda: InfoWindow(self, title, text))
+                value = terminal_network_request(endpoint, body)
+                error = value.get('error', '') if isinstance(value, dict) else '更新服务返回了无效数据'
+            except Exception as exc:
+                value, error = self.value, str(exc) or '无法连接更新服务'
+            GLib.idle_add(self.finished, action, value, error)
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def confirm_install(self):
+        if self._request_busy or not (self.value.get('available') and self.value.get('availableVersion') and self.value.get('downloaded')):
+            return
+        SystemUpdateConfirmPage(self, self.value.get('availableVersion', '')).show_all()
+
+    def install_confirmed(self, expected_version=None):
+        if expected_version and expected_version != self.value.get('availableVersion'):
+            self.status.set_text('可用版本已变化，请重新确认安装。')
+            return False
+        if self._request_busy or not (self.value.get('available') and self.value.get('availableVersion') and self.value.get('downloaded')):
+            return False
+        self._request_busy = True
+        self._render_buttons()
+        def worker():
+            try:
+                value = terminal_network_request('updates/install', {'version': self.value['availableVersion']})
+                error = value.get('error', '') if isinstance(value, dict) else '更新服务返回了无效数据'
+            except Exception as exc:
+                value, error = self.value, str(exc) or '无法连接更新服务'
+            GLib.idle_add(self.finished, 'install', value, error)
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def finished(self, action, value, error):
+        if self._closed:
+            return False
+        if action != 'cancel':
+            self._request_busy = False
+            self._active_action = None
+        if isinstance(value, dict):
+            self.value = value
+        if error:
+            self.status.set_text('更新服务暂不可用：' + error)
+        else:
+            self.current.set_text('当前版本：' + str(self.value.get('currentVersion') or '未知'))
+            available = self.value.get('availableVersion') if self.value.get('available') else ('尚未确认' if self.value.get('status') == 'failed' else '尚未检查' if self.value.get('status') == 'idle' else '暂无新版本')
+            self.available.set_text('可用版本：' + str(available or '—'))
+            notes = self.value.get('notes') or ''
+            size = self.value.get('totalBytes')
+            if size:
+                notes = (notes + '  ' if notes else '') + '更新包大小：%.1f MB' % (size / 1048576)
+            self.notes.set_text(str(notes))
+            total = self.value.get('totalBytes') or 0
+            done = self.value.get('downloadedBytes') or 0
+            progress = self.value.get('progress')
+            if progress is None:
+                progress = (100 * done / total) if total else 0
+            fraction = float(progress) / 100
+            self.progress.set_fraction(max(0.0, min(1.0, fraction)))
+            self.progress.set_text('%d%%' % round(max(0.0, min(100.0, fraction * 100))))
+            phase = self.value.get('phase') or self.value.get('status') or 'idle'
+            messages = {'idle': '系统已是最新版本', 'checking': '正在检查更新…', 'available': '发现新版本，可下载', 'downloading': '正在下载更新…', 'downloaded': '更新包已下载，可安装', 'installing': '正在安装更新，大屏将短暂中断…', 'succeeded': '系统更新完成', 'failed': '更新失败', 'rolled_back': '更新未完成，系统已回滚'}
+            self.status.set_text(self.value.get('message') or messages.get(phase, str(phase)))
+        self._render_buttons()
+        return False
+
+    def _render_buttons(self):
+        status = self.value.get('status', '')
+        phase = self.value.get('phase', '')
+        busy = self._request_busy or status in self.BUSY or phase in self.BUSY
+        self.progress.set_visible(busy)
+        available = bool(self.value.get('available') and self.value.get('availableVersion'))
+        downloaded = bool(self.value.get('downloaded'))
+        self.buttons['check'].set_sensitive(not busy)
+        self.buttons['download'].set_sensitive(not busy and available and not downloaded)
+        self.buttons['install'].set_sensitive(not busy and available and downloaded)
+        self.buttons['cancel'].set_sensitive(status == 'downloading' or phase == 'downloading' or (self._request_busy and self._active_action == 'download'))
+        self.buttons['cancel'].set_visible(self.buttons['cancel'].get_sensitive())
 
 
-class UrlEditor(Gtk.Window):
+class SystemUpdateConfirmPage(SettingsPage):
+    def __init__(self, parent, version):
+        super().__init__()
+        self.version = version
+        self.set_transient_for(parent)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        panel.get_style_context().add_class('dialog-panel'); self.add(panel)
+        title = Gtk.Label(label='确认安装更新'); title.set_xalign(0)
+        title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
+        message = Gtk.Label(label='将安装版本 %s。安装会短暂中断大屏，并保留现有配置。现在继续吗？' % version)
+        message.set_xalign(0); message.set_line_wrap(True); message.get_style_context().add_class('dialog-text')
+        panel.pack_start(message, False, False, 0)
+        actions = Gtk.Box(spacing=8); actions.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label='返回'); cancel.get_style_context().add_class('secondary-button')
+        cancel.connect('clicked', lambda *_: self.destroy()); actions.pack_start(cancel, False, False, 0)
+        install = Gtk.Button(label='确认安装'); install.get_style_context().add_class('primary-button')
+        install.connect('clicked', self._install); actions.pack_start(install, False, False, 0)
+        panel.pack_end(actions, False, False, 0)
+
+    def _install(self, *_args):
+        parent = self.route_parent
+        self.destroy()
+        if isinstance(parent, SystemUpdatePage) and not parent._page_destroyed:
+            parent.install_confirmed(self.version)
+
+
+class UrlEditor(SettingsPage):
     def __init__(self, parent=None):
         super().__init__()
         self.parent_window = parent
@@ -1305,35 +1732,6 @@ class UrlEditor(Gtk.Window):
         self.error.set_margin_top(7)
         self.error.get_style_context().add_class("error-text")
         panel.pack_start(self.error, False, False, 0)
-
-        maintenance = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        maintenance.set_margin_top(18)
-        maintenance.get_style_context().add_class("browser-maintenance")
-        maintenance_title = Gtk.Label(label="浏览器维护")
-        maintenance_title.set_xalign(0)
-        maintenance_title.get_style_context().add_class("form-label")
-        maintenance.pack_start(maintenance_title, False, False, 0)
-        maintenance_text = Gtk.Label(label="清理缓存的网页资源，保留登录状态和网站本地配置。画面会短暂中断。")
-        maintenance_text.set_xalign(0)
-        maintenance_text.set_line_wrap(True)
-        maintenance_text.get_style_context().add_class("dialog-text")
-        maintenance.pack_start(maintenance_text, False, False, 0)
-        self.cache_status = Gtk.Label()
-        self.cache_status.set_xalign(0)
-        self.cache_status.set_line_wrap(True)
-        self.cache_status.get_style_context().add_class("dialog-text")
-        maintenance.pack_start(self.cache_status, False, False, 0)
-        self.clear_cache_button = Gtk.Button(label="清理网页缓存并重新加载")
-        self.clear_cache_button.get_style_context().add_class("secondary-button")
-        self.clear_cache_button.set_halign(Gtk.Align.START)
-        self.clear_cache_button.connect("clicked", self.clear_cache)
-        maintenance.pack_start(self.clear_cache_button, False, False, 0)
-        panel.pack_start(maintenance, False, False, 0)
-        if parent is not None:
-            application = parent.get_application()
-            result_id = getattr(application, "cache_result_id", "")
-            if result_id:
-                self.show_cache_result(result_id)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
@@ -1469,11 +1867,55 @@ class UrlEditor(Gtk.Window):
             self.destroy()
 
 
+class BrowserMaintenancePage(UrlEditor):
+    def __init__(self, parent):
+        SettingsPage.__init__(self)
+        self.set_transient_for(parent)
+        self.parent_window = self.host or parent
+        self.set_title("浏览器维护")
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        panel.get_style_context().add_class('dialog-panel'); self.add(panel)
+        maintenance = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        maintenance.set_margin_top(18)
+        maintenance.get_style_context().add_class("browser-maintenance")
+        maintenance_title = Gtk.Label(label="浏览器维护")
+        maintenance_title.set_xalign(0)
+        maintenance_title.get_style_context().add_class("form-label")
+        maintenance.pack_start(maintenance_title, False, False, 0)
+        maintenance_text = Gtk.Label(label="清理缓存的网页资源，保留登录状态和网站本地配置。画面会短暂中断。")
+        maintenance_text.set_xalign(0)
+        maintenance_text.set_line_wrap(True)
+        maintenance_text.get_style_context().add_class("dialog-text")
+        maintenance.pack_start(maintenance_text, False, False, 0)
+        self.cache_status = Gtk.Label()
+        self.cache_status.set_xalign(0)
+        self.cache_status.set_line_wrap(True)
+        self.cache_status.get_style_context().add_class("dialog-text")
+        maintenance.pack_start(self.cache_status, False, False, 0)
+        self.clear_cache_button = Gtk.Button(label="清理网页缓存并重新加载")
+        self.clear_cache_button.get_style_context().add_class("secondary-button")
+        self.clear_cache_button.set_halign(Gtk.Align.START)
+        self.clear_cache_button.connect("clicked", self.clear_cache)
+        maintenance.pack_start(self.clear_cache_button, False, False, 0)
+        panel.pack_start(maintenance, False, False, 0)
+        if parent is not None:
+            application = parent.get_application()
+            result_id = getattr(application, "cache_result_id", "")
+            if result_id:
+                self.show_cache_result(result_id)
+
+        back = Gtk.Button(label='返回')
+        back.get_style_context().add_class('secondary-button')
+        back.connect('clicked', lambda *_: self.destroy())
+        panel.pack_end(back, False, False, 0)
+
+
 def wifi_device():
     result = subprocess.run(
         ["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"],
         capture_output=True,
         text=True,
+        timeout=8,
     )
     for line in result.stdout.splitlines():
         device, _, kind = line.partition(":")
@@ -1482,10 +1924,59 @@ def wifi_device():
     return ""
 
 
-class PasswordEditor(Gtk.Window):
-    def __init__(self, parent, ssid, device):
+def _split_nmcli_fields(line):
+    """Split nmcli's colon-separated output while honoring backslash escapes."""
+    fields, value = [], []
+    escaped = False
+    for char in line:
+        if escaped:
+            value.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("".join(value))
+            value = []
+        else:
+            value.append(char)
+    if escaped:
+        value.append("\\")
+    fields.append("".join(value))
+    return fields
+
+
+def _is_infrastructure_wifi_mode(mode):
+    """Accept standard infrastructure profiles, whose default mode is empty."""
+    return mode in ("", "infrastructure")
+
+
+def parse_wifi_scan(output):
+    networks = {}
+    for line in output.splitlines():
+        fields = _split_nmcli_fields(line)
+        if len(fields) < 4 or not fields[1]:
+            continue
+        active, ssid, signal, security = fields[:4]
+        try:
+            signal = max(0, min(100, int(signal)))
+        except ValueError:
+            signal = 0
+        current = active.strip() == '*'
+        previous = networks.get(ssid)
+        item = {'ssid': ssid, 'signal': signal, 'security': '' if security.strip() == '--' else security.strip(), 'active': current}
+        if previous:
+            strongest = item if signal > previous['signal'] else dict(previous)
+            strongest['active'] = current or previous['active']
+            item = strongest
+        networks[ssid] = item
+    return sorted(networks.values(), key=lambda item: (not item['active'], -item['signal'], item['ssid']))
+
+
+class PasswordEditor(SettingsPage):
+    def __init__(self, parent, ssid, device, manual=False, secured=True):
         super().__init__()
         self.ssid, self.device, self.parent_window = ssid, device, parent
+        self.manual, self.secured = manual, secured
         self.set_title("连接 Wi‑Fi")
         self.set_default_size(530, 300)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1493,27 +1984,56 @@ class PasswordEditor(Gtk.Window):
         self.set_decorated(False)
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.set_transient_for(parent)
+        self.set_destroy_with_parent(True)
         self.set_modal(False)
         self.get_style_context().add_class("dialog-window")
         make_rounded_window(self, radius=20, inset=0)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("dialog-panel")
         self.add(panel)
-        title = Gtk.Label(label="连接 Wi‑Fi")
+        title = Gtk.Label(label="添加其他网络" if manual else "连接 Wi‑Fi")
         title.set_xalign(0)
         title.get_style_context().add_class("dialog-title")
         panel.pack_start(title, False, False, 0)
-        text = Gtk.Label(label="请输入“%s”的密码（开放网络可留空）" % ssid)
+        text = Gtk.Label(label="输入网络名称，支持未广播的隐藏网络。" if manual else "连接到“%s”" % ssid)
         text.set_xalign(0)
         text.set_margin_top(8)
         text.get_style_context().add_class("dialog-text")
         panel.pack_start(text, False, False, 0)
+        ssid_label = Gtk.Label(label='网络名称（SSID）'); ssid_label.set_xalign(0)
+        ssid_label.set_margin_top(16); ssid_label.get_style_context().add_class('form-label')
+        ssid_label.set_no_show_all(not manual); ssid_label.set_visible(manual)
+        panel.pack_start(ssid_label, False, False, 0)
+        self.ssid_entry = Gtk.Entry()
+        self.ssid_entry.set_placeholder_text("网络名称（SSID）")
+        self.ssid_entry.get_style_context().add_class("form-entry")
+        self.ssid_entry.set_margin_top(6)
+        self.ssid_entry.set_no_show_all(not manual)
+        self.ssid_entry.set_visible(manual)
+        panel.pack_start(self.ssid_entry, False, False, 0)
+        self.security_box = Gtk.Box(spacing=16)
+        self.security_box.set_margin_top(14)
+        self.secured_button = Gtk.RadioButton.new_with_label_from_widget(None, "需要密码")
+        self.open_button = Gtk.RadioButton.new_with_label_from_widget(self.secured_button, "开放网络")
+        self.security_box.pack_start(self.secured_button, False, False, 0)
+        self.security_box.pack_start(self.open_button, False, False, 0)
+        self.security_box.set_no_show_all(not manual)
+        self.security_box.set_visible(manual)
+        panel.pack_start(self.security_box, False, False, 0)
+        self.password_label = Gtk.Label(label='Wi-Fi 密码'); self.password_label.set_xalign(0)
+        self.password_label.set_margin_top(16); self.password_label.get_style_context().add_class('form-label')
+        panel.pack_start(self.password_label, False, False, 0)
         self.entry = Gtk.Entry()
+        self.entry.set_placeholder_text('输入 Wi-Fi 密码')
         self.entry.set_visibility(False)
         self.entry.set_activates_default(True)
-        self.entry.set_margin_top(20)
+        self.entry.set_margin_top(6)
         self.entry.get_style_context().add_class("form-entry")
         panel.pack_start(self.entry, False, False, 0)
+        self.secured_button.set_active(secured)
+        self.open_button.set_active(not secured)
+        self.secured_button.connect("toggled", self.security_changed)
+        self.security_changed()
         self.error = Gtk.Label()
         self.error.set_xalign(0)
         self.error.set_margin_top(7)
@@ -1526,8 +2046,10 @@ class PasswordEditor(Gtk.Window):
         cancel.get_style_context().add_class("secondary-button")
         cancel.connect("clicked", lambda *_: self.destroy())
         connect = Gtk.Button(label="连接")
+        connect.set_can_default(True)
         connect.get_style_context().add_class("primary-button")
         connect.connect("clicked", self.connect_wifi)
+        self.connect_button = connect
         footer.pack_start(cancel, False, False, 0)
         footer.pack_start(connect, False, False, 0)
         panel.pack_end(footer, False, False, 0)
@@ -1540,27 +2062,91 @@ class PasswordEditor(Gtk.Window):
             return close_window(self)
         return False
 
+    def security_changed(self, *_args):
+        self.secured = self.secured_button.get_active()
+        self.entry.set_no_show_all(not self.secured)
+        self.entry.set_visible(self.secured)
+        self.password_label.set_no_show_all(not self.secured)
+        self.password_label.set_visible(self.secured)
+        if not self.secured:
+            self.entry.set_text("")
+        self.resize(530, 1)
+
     def connect_wifi(self, _button):
+        if self.manual:
+            self.ssid = self.ssid_entry.get_text()
+        if not self.ssid or len(self.ssid.encode('utf-8')) > 32 or any(char in self.ssid for char in '\r\n\0'):
+            self.error.set_text("网络名称不能为空，且不能超过 32 字节")
+            return
         args = ["nmcli", "device", "wifi", "connect", self.ssid, "ifname", self.device]
-        password = self.entry.get_text()
+        if self.manual:
+            args += ["hidden", "yes"]
+        password = self.entry.get_text() if self.secured else ""
+        if self.secured and not (8 <= len(password.encode('utf-8')) <= 63 or re.fullmatch(r'[0-9a-fA-F]{64}', password)):
+            self.error.set_text("密码应为 8–63 个字符，或 64 位十六进制密钥")
+            return
         if password:
             args += ["password", password]
-        result = subprocess.run(args, capture_output=True, text=True)
-        if result.returncode != 0:
-            self.error.set_text("连接失败，请检查密码后重试")
-            return
+        self.connect_button.set_sensitive(False)
+        self.error.set_text("正在连接…")
+        def worker():
+            stage = "连接"
+            try:
+                result = subprocess.run(args, capture_output=True, text=True, timeout=25, check=False)
+                message = "" if result.returncode == 0 else "连接失败，请检查密码后重试"
+                if not message:
+                    stage = "保存自动连接设置"
+                    active = subprocess.run(
+                        ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", self.device],
+                        capture_output=True, text=True, timeout=5, check=False,
+                    )
+                    profile_uuid = active.stdout.strip()
+                    if not profile_uuid:
+                        message = "已连接，但无法确认并保存自动连接设置"
+                    else:
+                        saved = subprocess.run(
+                            ["nmcli", "connection", "modify", "uuid", profile_uuid,
+                             "connection.autoconnect", "yes"],
+                            capture_output=True, text=True, timeout=8, check=False,
+                        )
+                        if saved.returncode != 0:
+                            message = "已连接，但无法保存自动连接设置"
+            except (OSError, subprocess.TimeoutExpired):
+                message = stage + "超时，请检查网络状态后重试"
+            GLib.idle_add(self._connect_finished, message)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _connect_finished(self, message):
+        if not self.get_visible():
+            return False
+        if message:
+            self.error.set_text(message)
+            self.connect_button.set_sensitive(True)
+            return False
         self.destroy()
         self.info_window = InfoWindow(self.parent_window, "Wi‑Fi 已连接", "已连接到“%s”。" % self.ssid)
         self.info_window.show_all()
+        return False
 
 
-class WifiChooser(Gtk.Window):
+class WifiChooser(SettingsPage):
+    def active_window(self):
+        password = getattr(self, 'password_window', None)
+        if password is not None and password.get_visible():
+            return password
+        if self.saved_window.get_visible():
+            return self.saved_window
+        return self
+
     def __init__(self, parent):
         super().__init__()
         self.parent_window = parent
         self._closed = False
-        self.set_title("选择 Wi‑Fi")
-        self.set_default_size(620, 470)
+        self.scan_busy = False
+        self.scan_queued = False
+        self.action_busy = False
+        self.set_title("Wi-Fi")
+        self.set_default_size(520, 520)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_resizable(False)
         self.set_decorated(False)
@@ -1572,36 +2158,96 @@ class WifiChooser(Gtk.Window):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("dialog-panel")
         self.add(panel)
-        title = Gtk.Label(label="选择 Wi‑Fi")
+        heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title = Gtk.Label(label="Wi-Fi")
         title.set_xalign(0)
         title.get_style_context().add_class("dialog-title")
-        panel.pack_start(title, False, False, 0)
+        heading.pack_start(title, True, True, 0)
+        self.saved_button = Gtk.Button(label="已保存网络（0）")
+        self.saved_button.get_style_context().add_class("wifi-action")
+        self.saved_button.connect("clicked", self.open_saved_networks)
+        heading.pack_end(self.saved_button, False, False, 0)
+        panel.pack_start(heading, False, False, 0)
+        self.current_connection_label = Gtk.Label(label="尚未连接Wi-Fi")
+        self.current_connection_label.set_xalign(0)
+        self.current_connection_label.set_ellipsize(3)
+        self.current_connection_label.set_max_width_chars(48)
+        self.current_connection_label.set_margin_top(14)
+        self.current_connection_label.get_style_context().add_class("wifi-current")
+        panel.pack_start(self.current_connection_label, False, False, 0)
+        nearby_title = Gtk.Label(label="附近的网络")
+        nearby_title.set_xalign(0)
+        nearby_title.set_margin_top(16)
+        nearby_title.get_style_context().add_class("form-label")
+        panel.pack_start(nearby_title, False, False, 0)
         self.status = Gtk.Label(label="正在扫描附近的 Wi‑Fi…")
         self.status.set_xalign(0)
-        self.status.set_margin_top(7)
-        self.status.get_style_context().add_class("dialog-text")
+        self.status.set_margin_top(5)
+        self.status.get_style_context().add_class("hint")
         panel.pack_start(self.status, False, False, 0)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(270)
-        scroll.set_margin_top(16)
-        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        scroll.add(self.list_box)
-        panel.pack_start(scroll, True, True, 0)
+        self.nearby_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.saved_ssids = {}
+        self.network_details = {}
+        self.device = ''
+        nearby_scroll = Gtk.ScrolledWindow()
+        nearby_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
+        nearby_scroll.set_min_content_height(230)
+        nearby_scroll.set_margin_top(10)
+        nearby_scroll.get_style_context().add_class("network-scroll")
+        nearby_scroll.add(self.nearby_box)
+        panel.pack_start(nearby_scroll, True, True, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         footer.set_halign(Gtk.Align.END)
         footer.set_margin_top(16)
-        close = Gtk.Button(label="取消")
-        close.get_style_context().add_class("secondary-button")
+        self.scan_button = Gtk.Button(label="重新扫描")
+        self.scan_button.get_style_context().add_class("wifi-action")
+        self.scan_button.connect("clicked", lambda *_: self.load_networks())
+        footer.set_spacing(10)
+        self.manual_button = Gtk.Button(label="其他网络…")
+        self.manual_button.get_style_context().add_class("wifi-action")
+        self.manual_button.connect("clicked", lambda *_: self.select_network(None, '', self.device, manual=True))
+        self.manual_button.set_sensitive(False)
+        footer.pack_start(self.manual_button, False, False, 0)
+        footer.pack_start(self.scan_button, False, False, 0)
+        close = Gtk.Button(label="返回")
+        close.get_style_context().add_class("wifi-action")
         close.connect("clicked", lambda *_: self.destroy())
         footer.pack_start(close, False, False, 0)
         panel.pack_end(footer, False, False, 0)
+        self.saved_window = SavedWifiWindow(self)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.on_destroy)
         GLib.idle_add(self.load_networks)
 
+    def open_saved_networks(self, *_args):
+        if self._closed or self.action_busy:
+            return
+        self.saved_window.set_modal(True)
+        self.saved_window.show_all()
+        self.saved_window.present()
+
+    def close_saved_networks(self):
+        if self.saved_window.get_visible():
+            self.saved_window.hide_manager()
+        elif not self._closed and self.get_visible():
+            self.present()
+
     def load_networks(self):
+        if self._closed:
+            return False
+        if self.scan_busy:
+            self.scan_queued = True
+            return False
+        self.scan_busy = True
+        self.scan_button.set_sensitive(False)
+        self.saved_window.refresh_button.set_sensitive(False)
+        self._set_saved_actions_sensitive(False)
         self.status.set_text("正在扫描附近的 Wi‑Fi…")
+        self.saved_ssids.clear()
+        for container in (self.nearby_box,):
+            for child in container.get_children():
+                container.remove(child)
+                child.destroy()
         # `nmcli ... --rescan yes` may take several seconds. Run it away from
         # GTK's main loop so the chooser appears immediately and remains
         # clickable while the scan is in progress.
@@ -1609,57 +2255,279 @@ class WifiChooser(Gtk.Window):
         return False
 
     def scan_networks(self):
-        device = wifi_device()
+        saved = []
+        device = ""
+        active_uuid = ""
+        try:
+            device = wifi_device()
+            profiles = subprocess.run(
+                ["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show"],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            for line in profiles.stdout.splitlines():
+                fields = _split_nmcli_fields(line)
+                if len(fields) >= 3 and fields[1] == "802-11-wireless":
+                    mode_result = subprocess.run(
+                        ["nmcli", "--escape", "no", "-g", "802-11-wireless.mode",
+                         "connection", "show", "uuid", fields[0]],
+                        capture_output=True, text=True, timeout=3, check=False,
+                    )
+                    if mode_result.returncode != 0:
+                        continue
+                    mode = mode_result.stdout.strip()
+                    # Empty mode is NetworkManager's infrastructure default.
+                    if not _is_infrastructure_wifi_mode(mode):
+                        continue
+                    ssid_result = subprocess.run(
+                        ["nmcli", "--escape", "no", "-g", "802-11-wireless.ssid",
+                         "connection", "show", "uuid", fields[0]],
+                        capture_output=True, text=True, timeout=3, check=False,
+                    )
+                    ssid = ssid_result.stdout.rstrip('\n') if ssid_result.returncode == 0 else ""
+                    saved.append((fields[0], ssid or fields[2]))
+            if device:
+                active = subprocess.run(
+                    ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", device],
+                    capture_output=True, text=True, timeout=5, check=False,
+                )
+                active_uuid = active.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        GLib.idle_add(self.show_saved_networks, device, saved, active_uuid)
         if not device:
-            GLib.idle_add(self.finish_scan, "", [], "未检测到可用的 Wi‑Fi 设备")
+            GLib.idle_add(self.finish_scan, "", [], saved, active_uuid, "未检测到可用的 Wi‑Fi 设备")
             return
         try:
             result = subprocess.run(
-                ["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes"],
+                ["nmcli", "--escape", "yes", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", device, "--rescan", "yes"],
                 capture_output=True,
                 text=True,
                 timeout=20,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            GLib.idle_add(self.finish_scan, device, [], "Wi‑Fi 扫描超时，请稍后重试")
+            GLib.idle_add(self.finish_scan, device, [], saved, active_uuid, "Wi‑Fi 扫描超时，请稍后重试")
             return
-        names = sorted({line.strip() for line in result.stdout.splitlines() if line.strip()})
-        message = "" if names else "没有扫描到 Wi‑Fi，请稍后重试"
-        GLib.idle_add(self.finish_scan, device, names, message)
+        names = parse_wifi_scan(result.stdout)
+        message = ("Wi‑Fi 扫描失败，请重新扫描" if result.returncode else "" if names else "没有扫描到 Wi‑Fi，请稍后重试")
+        GLib.idle_add(self.finish_scan, device, names, saved, active_uuid, message)
 
-    def finish_scan(self, device, names, message):
+    def show_saved_networks(self, device, saved, active_uuid):
         if self._closed:
             return False
+        self.device = device
+        self.manual_button.set_sensitive(bool(device) and not self.action_busy)
+        self.saved_button.set_label("已保存网络（%d）" % len(saved))
+        active_name = next((name for profile_uuid, name in saved if profile_uuid == active_uuid and name), "")
+        self.current_connection_label.set_text("已连接：%s" % active_name if active_uuid and active_name else "尚未连接Wi-Fi")
+        self.saved_ssids.clear()
+        list_box = self.saved_window.list_box
+        for child in list_box.get_children():
+            list_box.remove(child)
+            child.destroy()
+        for profile_uuid, name in saved:
+            if name:
+                self.saved_ssids.setdefault(name, profile_uuid)
+            self._add_saved_row(profile_uuid, name, device, active_uuid)
+        list_box.show_all()
+        if not saved:
+            empty = Gtk.Label(label="没有已保存的 Wi‑Fi 网络")
+            empty.set_xalign(0)
+            empty.get_style_context().add_class("option-text")
+            list_box.pack_start(empty, False, False, 4)
+            empty.show()
+        return False
+
+    def finish_scan(self, device, names, saved, active_uuid, message):
+        if self._closed:
+            return False
+        self.scan_busy = False
+        self.scan_button.set_sensitive(True)
+        self.saved_window.refresh_button.set_sensitive(not self.action_busy)
+        self.show_saved_networks(device, saved, active_uuid)
         if message:
             self.status.set_text(message)
-            return False
-        self.status.set_text("请选择要连接的网络")
-        for name in names:
+        else:
+            self.status.set_text("选择附近网络进行连接；已连接的网络会自动保存")
+        self.saved_window.status.set_text(message or "网络列表已更新")
+        self.network_details = {}
+        for item in names:
+            item = {'ssid': item, 'signal': None, 'security': None, 'active': False} if isinstance(item, str) else item
+            name = item['ssid']
+            self.network_details[name] = item
             button = Gtk.Button()
             button.set_halign(Gtk.Align.FILL)
-            button.get_style_context().add_class("network-row")
+            button.get_style_context().add_class("wifi-nearby-row")
             content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
             content.get_style_context().add_class("option-content")
             label = Gtk.Label(label=name)
             label.set_xalign(0)
+            label.set_ellipsize(3)
             label.get_style_context().add_class("option-title")
-            content.pack_start(label, True, True, 0)
-            arrow = Gtk.Label(label="›")
-            arrow.get_style_context().add_class("option-text")
-            content.pack_end(arrow, False, False, 0)
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            text_box.pack_start(label, False, False, 0)
+            tags = []
+            if item.get('signal') is not None:
+                tags.append('信号 %s%%' % item['signal'])
+            tags.append(item.get('security') or '开放网络')
+            if name in self.saved_ssids:
+                tags.append('已保存')
+            if item.get('active'):
+                tags.append('当前连接')
+            meta = Gtk.Label(label=' · '.join(tags))
+            meta.set_xalign(0)
+            meta.get_style_context().add_class('hint')
+            meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            security = str(item.get('security') or '').strip()
+            if security and security.lower() not in ('open', 'none', '无', '开放') and not re.fullmatch(r'[-–—]+', security):
+                lock = Gtk.Image.new_from_pixbuf(wifi_lock_pixbuf())
+                lock.set_tooltip_text('加密网络')
+                meta_row.pack_start(lock, False, False, 0)
+            meta_row.pack_start(meta, False, False, 0)
+            text_box.pack_start(meta_row, False, False, 0)
+            content.pack_start(text_box, True, True, 0)
             button.add(content)
-            button.connect("clicked", self.select_network, name, device)
-            self.list_box.pack_start(button, False, False, 0)
-        self.list_box.show_all()
+            saved_uuid = self.saved_ssids.get(name)
+            if saved_uuid:
+                button.connect("clicked", self.activate_saved, saved_uuid, device)
+            else:
+                button.connect("clicked", self.select_network, name, device)
+            self.nearby_box.pack_start(button, False, False, 0)
+        self.nearby_box.show_all()
+        if self.scan_queued:
+            self.scan_queued = False
+            GLib.idle_add(self.load_networks)
+        return False
+
+    def _add_saved_row(self, profile_uuid, name, device, active_uuid):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.get_style_context().add_class("wifi-row")
+        label = Gtk.Label(label=(name + ("  ·  已连接" if profile_uuid == active_uuid else "")))
+        label.set_xalign(0)
+        label.set_ellipsize(3)
+        label.get_style_context().add_class("option-title")
+        row.pack_start(label, True, True, 8)
+        connect = Gtk.Button(label="已连接" if profile_uuid == active_uuid else "连接")
+        connect.get_style_context().add_class("wifi-action")
+        connect._wifi_available = bool(device) and profile_uuid != active_uuid
+        connect.set_sensitive(connect._wifi_available and not self.scan_busy and not self.action_busy)
+        connect.connect("clicked", self.activate_saved, profile_uuid, device)
+        row.pack_start(connect, False, False, 0)
+        forget = Gtk.Button(label="忘记")
+        forget.get_style_context().add_class("wifi-action")
+        forget._wifi_available = True
+        forget.set_sensitive(not self.scan_busy and not self.action_busy)
+        forget.connect("clicked", self.confirm_forget, profile_uuid, name)
+        row.pack_start(forget, False, False, 0)
+        self.saved_window.list_box.pack_start(row, False, False, 0)
+
+    def confirm_forget(self, _button, profile_uuid, name):
+        page = InfoWindow(self.saved_window, "忘记已保存的网络？", "“%s”将从此设备移除，之后需要重新输入密码才能连接。" % name)
+        panel = page.get_children()[0]
+        confirm = Gtk.Button(label="忘记网络")
+        def accepted(*_args):
+            page.destroy()
+            self._run_profile_action("忘记", ["nmcli", "connection", "delete", "uuid", profile_uuid])
+        confirm.connect('clicked', accepted)
+        panel.pack_end(confirm, False, False, 0)
+        page.show_all()
+
+    def activate_saved(self, button, profile_uuid, device):
+        args = ["nmcli", "connection", "up", "uuid", profile_uuid]
+        if device:
+            args += ["ifname", device]
+        self._run_profile_action("连接", args)
+
+    def _run_profile_action(self, action, args):
+        if self._closed or self.action_busy:
+            return
+        self.action_busy = True
+        self.manual_button.set_sensitive(False)
+        self.status.set_text(action + "中…")
+        self.scan_button.set_sensitive(False)
+        self.saved_window.refresh_button.set_sensitive(False)
+        self.saved_button.set_sensitive(False)
+        self.saved_window.status.set_text(action + "中…")
+        for row in self.nearby_box.get_children():
+            row.set_sensitive(False)
+        self._set_saved_actions_sensitive(False)
+        if action == "连接" and self.saved_window.get_visible():
+            self.close_saved_networks()
+        def worker():
+            stage = action
+            try:
+                result = subprocess.run(args, capture_output=True, text=True, timeout=25, check=False)
+                message = "" if result.returncode == 0 else action + "失败，请检查网络状态后重试"
+                if not message and action == "连接":
+                    stage = "保存自动连接设置"
+                    device = args[args.index("ifname") + 1] if "ifname" in args else wifi_device()
+                    active = subprocess.run(
+                        ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", device],
+                        capture_output=True, text=True, timeout=5, check=False,
+                    ) if device else None
+                    profile_uuid = active.stdout.strip() if active else ""
+                    if not profile_uuid:
+                        message = "已连接，但无法确认并保存自动连接设置"
+                    else:
+                        autoconnect = subprocess.run(
+                            ["nmcli", "connection", "modify", "uuid", profile_uuid,
+                             "connection.autoconnect", "yes"],
+                            capture_output=True, text=True, timeout=8, check=False,
+                        )
+                        if autoconnect.returncode != 0:
+                            message = "已连接，但无法保存自动连接设置"
+            except (OSError, subprocess.TimeoutExpired):
+                message = stage + "超时，请稍后重试"
+            GLib.idle_add(self._profile_action_done, action, message)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _profile_action_done(self, action, message):
+        if self._closed:
+            return False
+        self.action_busy = False
+        self.manual_button.set_sensitive(bool(self.device))
+        self.scan_button.set_sensitive(True)
+        self.saved_window.refresh_button.set_sensitive(True)
+        self.saved_button.set_sensitive(True)
+        for row in self.nearby_box.get_children():
+            row.set_sensitive(True)
+        self._set_saved_actions_sensitive(True)
+        if message:
+            self.status.set_text(message)
+            if action == "忘记":
+                self.saved_window.status.set_text(message)
+        else:
+            self.status.set_text("网络已忘记" if action == "忘记" else "Wi‑Fi 已连接")
+            if action == "忘记":
+                self.saved_window.status.set_text("正在刷新网络列表…")
+            self.load_networks()
         return False
 
     def on_destroy(self, *_args):
         self._closed = True
+        if self.saved_window and not self.saved_window._closed:
+            self.saved_window.destroy()
 
-    def select_network(self, _button, ssid, device):
+    def _set_saved_actions_sensitive(self, sensitive):
+        if not self.saved_window or self.saved_window._closed:
+            return
+        for child in self.saved_window.list_box.get_children():
+            if isinstance(child, Gtk.Box):
+                for action in child.get_children()[1:]:
+                    action.set_sensitive(
+                        sensitive and not self.scan_busy and not self.action_busy
+                        and getattr(action, "_wifi_available", True)
+                    )
+
+    def select_network(self, _button, ssid, device, manual=False, secured=None):
+        if self.action_busy or not device:
+            return
+        if secured is None:
+            security = self.network_details.get(ssid, {}).get('security')
+            secured = security is None or bool(security and security != '--')
+        self.close_saved_networks()
         self.set_sensitive(False)
-        self.password_window = PasswordEditor(self, ssid, device)
+        self.password_window = PasswordEditor(self, ssid, device, manual=manual, secured=secured)
         self.password_window.connect("destroy", self.password_finished)
         self.password_window.show_all()
 
@@ -1667,10 +2535,83 @@ class WifiChooser(Gtk.Window):
         if not self._closed:
             self.set_sensitive(True)
             self.present()
+            self.load_networks()
 
 
-class NetworkConfigWindow(Gtk.Window):
+class SavedWifiWindow(SettingsPage):
+    """Reusable saved-network manager owned by one WifiChooser."""
+
+    def __init__(self, chooser):
+        super().__init__()
+        self.chooser = chooser
+        self._closed = False
+        self.set_title("已保存网络")
+        self.set_default_size(500, 340)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self.set_resizable(False)
+        self.set_decorated(False)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        self.set_transient_for(chooser)
+        self.set_modal(True)
+        self.set_destroy_with_parent(True)
+        self.get_style_context().add_class("dialog-window")
+        make_rounded_window(self, radius=20, inset=0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.get_style_context().add_class("dialog-panel")
+        self.add(panel)
+        title = Gtk.Label(label="已保存网络")
+        title.set_xalign(0)
+        title.get_style_context().add_class("dialog-title")
+        panel.pack_start(title, False, False, 0)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.status = Gtk.Label(label="")
+        self.status.set_xalign(0)
+        self.status.get_style_context().add_class("wifi-status")
+        panel.pack_start(self.status, False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
+        scroll.set_min_content_height(120)
+        scroll.set_margin_top(16)
+        scroll.get_style_context().add_class("network-scroll")
+        scroll.add(self.list_box)
+        panel.pack_start(scroll, True, True, 0)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.set_halign(Gtk.Align.END)
+        footer.set_margin_top(16)
+        self.refresh_button = Gtk.Button(label="刷新")
+        self.refresh_button.get_style_context().add_class("wifi-action")
+        self.refresh_button.connect("clicked", lambda *_: chooser.load_networks())
+        footer.pack_start(self.refresh_button, False, False, 0)
+        close = Gtk.Button(label="关闭")
+        close.get_style_context().add_class("wifi-action")
+        close.connect("clicked", lambda *_: self.hide_manager())
+        footer.pack_start(close, False, False, 0)
+        panel.pack_end(footer, False, False, 0)
+        self.connect("delete-event", self.on_delete)
+        self.connect("destroy", self.on_destroy)
+
+    def on_delete(self, *_args):
+        self.hide_manager()
+        return True
+
+    def hide_manager(self):
+        if self._closed:
+            return
+        self.hide()
+        self.set_modal(False)
+        if not self.chooser._closed:
+            self.chooser.present()
+
+    def on_destroy(self, *_args):
+        self._closed = True
+
+
+class NetworkConfigWindow(SettingsPage):
     """Small DHCP/static editor for one NetworkManager device."""
+
+    def active_window(self):
+        window = getattr(self, 'confirm_window', None)
+        return window if window is not None and window.get_visible() else self
 
     def __init__(self, parent, device):
         super().__init__()
@@ -1678,7 +2619,8 @@ class NetworkConfigWindow(Gtk.Window):
         self.device = device
         self.connection = self._connection_name()
         self.set_title("网络参数设置")
-        self.set_default_size(620, 520)
+        self.set_default_size(620, 1)
+        self.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
         self.set_resizable(False)
         self.set_decorated(False)
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
@@ -1716,6 +2658,8 @@ class NetworkConfigWindow(Gtk.Window):
         panel.pack_start(method_box, False, False, 0)
 
         self.fields = {}
+        self.static_fields = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel.pack_start(self.static_fields, False, False, 0)
         for key, text in (("address", "IP 地址"), ("prefix", "子网掩码"), ("gateway", "网关"), ("dns", "DNS")):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             row.set_margin_top(12)
@@ -1729,7 +2673,9 @@ class NetworkConfigWindow(Gtk.Window):
             entry.set_placeholder_text("自动获取" if key != "dns" else "例如 223.5.5.5、1.1.1.1")
             row.pack_start(entry, True, True, 0)
             self.fields[key] = entry
-            panel.pack_start(row, False, False, 0)
+            self.static_fields.pack_start(row, False, False, 0)
+        self.static_fields.show_all()
+        self.static_fields.set_no_show_all(True)
         self.error = Gtk.Label()
         self.error.set_xalign(0)
         self.error.set_margin_top(10)
@@ -1751,6 +2697,7 @@ class NetworkConfigWindow(Gtk.Window):
         self.connect("delete-event", close_window)
         self.connect("key-press-event", self.on_key_press)
         self._load_values()
+        self._method_changed()
 
     def _is_wifi(self):
         return subprocess.run(["nmcli", "-g", "GENERAL.TYPE", "device", "show", self.device], capture_output=True, text=True, check=False).stdout.strip() == "wifi"
@@ -1776,16 +2723,26 @@ class NetworkConfigWindow(Gtk.Window):
 
     def _method_changed(self, *_args):
         active = self.method.get_active_id() == "manual"
+        self.static_fields.set_visible(active)
         for entry in self.fields.values():
             entry.set_sensitive(active)
+        self.resize(620, 1)
 
     def save(self, _button):
         if not self.connection or self.connection == "--":
             self.error.set_text("当前网卡没有活动连接，请先连接网络")
             return
-        args = ["nmcli", "connection", "modify", self.connection]
+        wifi = self._is_wifi()
+        body = {'device': self.device, 'type': 'wifi' if wifi else 'ethernet', 'mode': 'dhcp'}
+        if wifi:
+            try:
+                body['ssid'] = subprocess.run(['nmcli', '--escape', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', self.connection], capture_output=True, text=True, timeout=5, check=False).stdout.rstrip('\n')
+            except (OSError, subprocess.TimeoutExpired):
+                self.error.set_text('无法读取当前 Wi-Fi，请检查网络状态后重试')
+                return
+            body['password'] = ''
         if self.method.get_active_id() == "auto":
-            args += ["ipv4.method", "auto", "ipv4.addresses", "", "ipv4.gateway", "", "ipv4.dns", ""]
+            body.update(prefix=24, dns=[])
         else:
             address = self.fields["address"].get_text().strip()
             prefix = self.fields["prefix"].get_text().strip() or "24"
@@ -1802,16 +2759,28 @@ class NetworkConfigWindow(Gtk.Window):
             except ValueError:
                 self.error.set_text("子网掩码格式不正确，例如 255.255.255.0 或 24")
                 return
-            args += ["ipv4.method", "manual", "ipv4.addresses", address + "/" + prefix, "ipv4.gateway", gateway, "ipv4.dns", dns]
-        result = subprocess.run(args, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            self.error.set_text("保存失败，请检查 IP、掩码、网关和 DNS 格式")
-            return
-        activated = subprocess.run(["nmcli", "connection", "up", self.connection], capture_output=True, text=True, check=False)
-        if activated.returncode != 0:
-            self.error.set_text("网络参数已保存，但连接未能启用；请检查网络设置后重试")
-            return
-        self.destroy()
+            body.update(mode='static', address=address, prefix=int(prefix), gateway=gateway, dns=dns.split())
+        self.set_sensitive(False)
+        self.error.set_text('正在应用网络参数…')
+        def worker():
+            try:
+                result, error = terminal_network_request('network/apply', body), ''
+            except Exception as exc:
+                result, error = {}, str(exc)
+            GLib.idle_add(self.applied, result, error)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def applied(self, result, error):
+        if not self.get_visible():
+            return False
+        if error:
+            self.set_sensitive(True)
+            self.error.set_text(error)
+            return False
+        self.confirm_window = NetworkConfirmationWindow(self, result)
+        self.confirm_window.connect('destroy', lambda *_: self.set_sensitive(True) if self.get_visible() else None)
+        self.confirm_window.show_all()
+        return False
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -1819,10 +2788,176 @@ class NetworkConfigWindow(Gtk.Window):
         return False
 
 
-class NetworkMenu(Gtk.Window):
+class NetworkConfirmationWindow(SettingsPage):
+    def __init__(self, owner, operation):
+        super().__init__()
+        self.owner, self.operation = owner, operation
+        self._closed, self.busy = False, False
+        self.deadline = time.monotonic() + operation.get('expiresInSeconds', 60)
+        self.set_title('确认网络更改'); self.set_default_size(540, 320)
+        self.set_transient_for(owner); self.set_destroy_with_parent(True)
+        self.set_position(Gtk.WindowPosition.CENTER_ALWAYS); self.set_resizable(False); self.set_decorated(False)
+        self.get_style_context().add_class('dialog-window'); make_rounded_window(self, 20, 0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        panel.get_style_context().add_class('dialog-panel'); self.add(panel)
+        title = Gtk.Label(label='确认网络更改'); title.set_xalign(0); title.get_style_context().add_class('dialog-title')
+        panel.pack_start(title, False, False, 0)
+        hint = Gtk.Label(label='请确认新网络可用后保存。关闭此窗口或不确认，将自动恢复原配置。')
+        hint.set_xalign(0); hint.set_line_wrap(True); hint.set_max_width_chars(38)
+        panel.pack_start(hint, False, False, 0)
+        self.status = Gtk.Label(); self.status.set_xalign(0); self.status.set_line_wrap(True)
+        panel.pack_start(self.status, False, False, 0)
+        footer = Gtk.Box(spacing=10); self.buttons = []
+        for label, confirmed in [('恢复原配置', False), ('确认保存', True)]:
+            button = Gtk.Button(label=label); button.get_style_context().add_class('primary-button' if confirmed else 'secondary-button')
+            button.connect('clicked', lambda _button, choice=confirmed: self.submit(choice))
+            footer.pack_start(button, False, False, 0); self.buttons.append(button)
+        close = Gtk.Button(label='返回'); close.connect('clicked', lambda *_: self.destroy()); close.get_style_context().add_class('wifi-action')
+        footer.pack_start(close, False, False, 0); panel.pack_end(footer, False, False, 0)
+        self.connect('destroy', lambda *_: setattr(self, '_closed', True))
+        self.connect('delete-event', close_window)
+        self.tick(); self.timer = GLib.timeout_add_seconds(1, self.tick)
+        self.connect('destroy', lambda *_: GLib.source_remove(self.timer) if self.timer else None)
+
+    def tick(self):
+        if self._closed:
+            self.timer = 0
+            return False
+        remaining = max(0, int(self.deadline - time.monotonic() + 0.999))
+        if not self.busy:
+            self.status.set_text('剩余 %s 秒，请确认或恢复配置' % remaining if remaining else '确认期限已到，正在恢复原配置。')
+        if not remaining:
+            for button in self.buttons:
+                button.set_sensitive(False)
+            self.timer = 0
+        return bool(remaining)
+
+    def submit(self, confirmed):
+        if self.busy:
+            return
+        self.busy = True
+        for button in self.buttons:
+            button.set_sensitive(False)
+        def worker():
+            try:
+                terminal_network_request('network/confirm', {'token': self.operation['token'], 'confirmed': confirmed})
+                error = ''
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self.finished, error)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finished(self, error):
+        if self._closed:
+            return False
+        self.busy = False
+        if error:
+            self.status.set_text(error)
+            for button in self.buttons:
+                button.set_sensitive(time.monotonic() < self.deadline)
+        else:
+            self.owner.destroy()
+        return False
+
+
+def terminal_network_request(endpoint, body=None):
+    """Use the same local API/rollback policy as the web settings."""
+    data = None if body is None else json.dumps(body).encode('utf-8')
+    request = Request('http://127.0.0.1/api/v1/terminal/' + endpoint, data=data,
+                      headers={'Content-Type': 'application/json', 'Origin': 'http://127.0.0.1'})
+    try:
+        with urlopen(request, timeout=65) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise RuntimeError(error.read(1024).decode('utf-8', errors='replace').strip() or '网络操作失败') from None
+
+
+class HotspotWindow(SettingsPage):
+    def __init__(self, parent):
+        super().__init__()
+        self._closed = False
+        self.value = {}
+        self.busy = False
+        self.set_title('维护热点')
+        self.set_default_size(560, 350)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self.set_resizable(False)
+        self.set_decorated(False)
+        self.set_transient_for(parent)
+        self.set_destroy_with_parent(True)
+        self.get_style_context().add_class('dialog-window')
+        make_rounded_window(self, radius=20, inset=0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        panel.get_style_context().add_class('dialog-panel')
+        self.add(panel)
+        title = Gtk.Label(label='维护热点'); title.set_xalign(0)
+        title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
+        hint = Gtk.Label(label='用于手机临时连接配置。开启热点会替换同一网卡的 Wi-Fi 连接。')
+        hint.set_line_wrap(True); hint.set_max_width_chars(42); hint.set_xalign(0)
+        hint.get_style_context().add_class('hint'); panel.pack_start(hint, False, False, 0)
+        self.status = Gtk.Label(label='正在读取…'); self.status.set_xalign(0); self.status.set_line_wrap(True)
+        panel.pack_start(self.status, False, False, 0)
+        self.credentials = Gtk.Label(); self.credentials.set_xalign(0); self.credentials.set_selectable(True)
+        self.credentials.set_no_show_all(True); panel.pack_start(self.credentials, False, False, 0)
+        actions = Gtk.Box(spacing=8)
+        self.buttons = {}
+        for action, label in [('start', '开启热点'), ('stop', '关闭热点'), ('credentials', '显示热点凭据')]:
+            button = Gtk.Button(label=label); button.get_style_context().add_class('wifi-action')
+            button.connect('clicked', lambda _button, task=action: self.request(task))
+            self.buttons[action] = button; actions.pack_start(button, False, False, 0)
+        panel.pack_start(actions, False, False, 0)
+        footer = Gtk.Box(spacing=10); footer.set_halign(Gtk.Align.END)
+        refresh = Gtk.Button(label='刷新'); refresh.connect('clicked', lambda *_: self.request())
+        refresh.get_style_context().add_class('secondary-button'); footer.pack_start(refresh, False, False, 0)
+        close = Gtk.Button(label='返回'); close.connect('clicked', lambda *_: self.destroy())
+        close.get_style_context().add_class('primary-button'); footer.pack_start(close, False, False, 0)
+        panel.pack_end(footer, False, False, 0)
+        self.connect('destroy', lambda *_: setattr(self, '_closed', True))
+        self.connect('delete-event', close_window)
+        self.connect('key-press-event', lambda _widget, event: close_window(self) if event.keyval == Gdk.KEY_Escape else False)
+        GLib.idle_add(self.request)
+
+    def request(self, action=None):
+        if self.busy or self._closed:
+            return False
+        self.busy = True
+        self.credentials.hide()
+        for button in self.buttons.values():
+            button.set_sensitive(False)
+        self.status.set_text('正在处理…')
+        interface = self.value.get('interface') or next((item['name'] for item in self.value.get('interfaces', []) if item.get('ap')), '')
+        body = {'action': action, 'interface': interface} if action else None
+        def worker():
+            try:
+                value = terminal_network_request('network/hotspot', body)
+                error = value.get('error', '')
+            except Exception as exc:
+                value, error = self.value, str(exc)
+            GLib.idle_add(self.finished, action, value, error)
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def finished(self, action, value, error):
+        if self._closed:
+            return False
+        self.busy = False
+        self.value = value
+        active, supported = bool(value.get('active')), bool(value.get('supported'))
+        self.status.set_text(error or ('已开启 · %s' % value.get('ssid', '') if active else '热点未开启' if supported else '此设备没有支持热点的无线网卡'))
+        self.buttons['start'].set_sensitive(supported and not active)
+        self.buttons['stop'].set_sensitive(active)
+        self.buttons['credentials'].set_sensitive(active)
+        self.credentials.hide()
+        if action == 'credentials' and active and value.get('password') and not error:
+            self.credentials.set_text('热点：%s\n密码：%s' % (value.get('ssid', ''), value['password']))
+            self.credentials.show()
+        return False
+
+
+class NetworkMenu(SettingsPage):
     def __init__(self, parent=None):
         super().__init__()
-        self.wifi_window = self.config_window = self.server_window = self.info_window = None
+        self.wifi_window = self.config_window = self.server_window = self.info_window = self.hotspot_window = self.web_window = None
         self.set_title("网络设置")
         self.set_default_size(760, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -1839,7 +2974,7 @@ class NetworkMenu(Gtk.Window):
         self.add(panel)
         title = Gtk.Label(label="网络设置")
         title.set_xalign(0)
-        title.get_style_context().add_class("title")
+        title.get_style_context().add_class("dialog-title")
         panel.pack_start(title, False, False, 0)
         subtitle = Gtk.Label(label="选择要进行的网络操作")
         subtitle.set_xalign(0)
@@ -1850,10 +2985,11 @@ class NetworkMenu(Gtk.Window):
         grid = Gtk.Grid(column_spacing=12, row_spacing=12)
         panel.pack_start(grid, True, True, 0)
         options = [
+            ("↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
             ("⌁", "连接 Wi‑Fi", "扫描并选择附近的无线网络", self.open_wifi, "green"),
             ("◌", "无线网络参数", "设置无线网的 DHCP、IP、网关和 DNS", self.open_wifi_config, "amber"),
             ("⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
-            ("⇄", "运维服务端", "设置服务端地址并查看 Gateway 状态", self.open_server_config, "violet"),
+            ("⌁", "维护热点", "查看热点状态、开关和连接凭据", lambda: self.show_child('hotspot_window', lambda: HotspotWindow(self)), "green"),
         ]
         for i, (glyph_text, name, text, callback, color) in enumerate(options):
             button = Gtk.Button()
@@ -1882,34 +3018,28 @@ class NetworkMenu(Gtk.Window):
             heading.get_style_context().add_class("option-title")
             detail = Gtk.Label(label=text)
             detail.set_xalign(0)
+            detail.set_line_wrap(True)
+            detail.set_max_width_chars(16)
             detail.get_style_context().add_class("option-text")
             text_box.pack_start(heading, False, False, 0)
             text_box.pack_start(detail, False, False, 0)
             content.pack_start(text_box, True, True, 0)
             button.add(content)
             button.connect("clicked", lambda _b, fn=callback: fn())
-            grid.attach(button, i % 2, i // 2, 1, 1)
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(22)
-        close = Gtk.Button(label="关闭")
-        close.get_style_context().add_class("close-button")
-        close.connect("clicked", lambda *_: self.destroy())
-        footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+            grid.attach(button, i % 2, i // 2, 2 if i == len(options) - 1 and len(options) % 2 else 1, 1)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.destroy_children)
 
     def destroy_children(self, *_args):
-        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window):
+        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window, self.hotspot_window, self.web_window):
             if child is not None:
                 child.destroy()
 
     def active_window(self):
-        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window):
+        for child in (self.wifi_window, self.config_window, self.server_window, self.info_window, self.hotspot_window, self.web_window):
             if child is not None and child.get_visible():
-                return child
+                return child.active_window() if hasattr(child, 'active_window') else child
         return self
 
     def show_child(self, name, factory):
@@ -1964,7 +3094,7 @@ class NetworkMenu(Gtk.Window):
         self.show_child("server_window", lambda: ServerConfigWindow(self))
 
 
-class ServerConfigWindow(Gtk.Window):
+class ServerConfigWindow(SettingsPage):
     """Configure the central server URL without requiring a local backend."""
     CONFIG_DIR = "/home/screen/.config/canteen-agent"
     CONFIG_FILE = CONFIG_DIR + "/server-url"
@@ -2019,7 +3149,7 @@ class ServerConfigWindow(Gtk.Window):
         self.status.get_style_context().add_class("network-note"); panel.pack_start(self.status, False, False, 0)
         self.refresh_status()
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10); footer.set_halign(Gtk.Align.END); footer.set_margin_top(22)
-        cancel = Gtk.Button(label="关闭"); cancel.get_style_context().add_class("secondary-button"); cancel.connect("clicked", lambda *_: self.destroy())
+        cancel = Gtk.Button(label="返回"); cancel.get_style_context().add_class("secondary-button"); cancel.connect("clicked", lambda *_: self.destroy())
         save = Gtk.Button(label="保存并连接"); save.get_style_context().add_class("primary-button"); save.connect("clicked", self.save)
         footer.pack_end(save, False, False, 0); footer.pack_end(cancel, False, False, 0); panel.pack_end(footer, False, False, 0)
         self.connect("key-press-event", self.on_key_press); self.connect("delete-event", close_window)
@@ -2136,6 +3266,9 @@ class SettingsApplication(Gtk.Application):
             if argument == "--cache-result" and index + 1 < len(args):
                 self.cache_result_id = args[index + 1]
         self.open(mode)
+        if self.cache_result_id and self.window is not None:
+            self.window.activate(None, 'maintenance')
+            BrowserMaintenancePage(self.window.active_page()).show_all()
         self.activate()
         return 0
 

@@ -19,6 +19,29 @@ chmod 0755 /usr/local/bin/screen-kiosk-session \
 ln -sf /etc/systemd/system/screen-installer-live.service /etc/systemd/system/multi-user.target.wants/screen-installer-live.service
 systemctl set-default multi-user.target
 
+# Keep wall-clock time correct on offline kiosk installations too. The RTC is
+# stored in UTC; the system displays China Standard Time through its timezone.
+ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+printf '%s\n' Asia/Shanghai > /etc/timezone
+printf '0.0 0 0\n0\nUTC\n' > /etc/adjtime
+install -d -m 0755 /etc/systemd
+cat > /etc/systemd/timesyncd.conf <<'EOF'
+[Time]
+NTP=ntp.aliyun.com
+EOF
+systemctl enable systemd-timesyncd.service
+
+# Debian's standard host mapping, including the image's default hostname.
+printf '%s\n' localhost.localdomain > /etc/hostname
+cat > /etc/hosts <<'EOF'
+127.0.0.1 localhost
+127.0.1.1 localhost.localdomain localhost
+
+::1     localhost ip6-localhost ip6-loopback
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
+EOF
+
 # 大屏不依赖网络已经就绪才启动；否则未连接 Wi-Fi 时会无意义地等待约一分钟。
 # 屏幕、NetworkManager 和 SSH 仍照常启动，网络连通后会自行恢复。
 ln -sf /dev/null /etc/systemd/system/NetworkManager-wait-online.service

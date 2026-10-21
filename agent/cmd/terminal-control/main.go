@@ -52,6 +52,9 @@ func main() {
 		log.Fatal("terminal-control must run as the screen user")
 	}
 	s := &service{jobs: map[string]job{}}
+	networkState.Lock()
+	loadNetworkPendingLocked()
+	networkState.Unlock()
 	go s.recoverCacheJobs()
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0750); err != nil {
 		log.Fatal(err)

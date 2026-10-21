@@ -1,5 +1,6 @@
 """GTK/Xvfb lifecycle coverage; it never calls NetworkManager."""
 import importlib.util
+import io
 import builtins
 import os
 from pathlib import Path
@@ -19,9 +20,182 @@ spec.loader.exec_module(settings)
 
 
 class SettingsWindowLifecycleTests(unittest.TestCase):
+    def test_single_real_window_across_nested_routes_and_confirmation(self):
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings(); owner.show_all()
+            def one_window(page):
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+                self.assertEqual([route for route in owner.pages if route.get_mapped()], [page])
+                self.assertIsInstance(page, Gtk.Box)
+                self.assertNotIsInstance(page, Gtk.Window)
+                self.assertIs(owner.active_page(), page)
+                self.assertEqual([w for w in Gtk.Window.list_toplevels() if w.get_visible()], [owner])
+            one_window(owner.url_window)
+            owner.activate(None, 'network')
+            menu = owner.network_window; one_window(menu)
+            menu.open_wifi(); chooser = menu.wifi_window; one_window(chooser)
+            chooser.open_saved_networks(); one_window(chooser.saved_window)
+            chooser.confirm_forget(None, 'uuid', 'Home'); one_window(owner.active_page())
+            owner.go_back(); one_window(chooser.saved_window)
+            owner.go_back(); one_window(chooser)
+            chooser.select_network(None, '', 'wlan0', manual=True)
+            one_window(chooser.password_window)
+            owner.go_back(); one_window(chooser)
+            owner.go_back(); one_window(menu)
+            with patch.object(settings.NetworkConfigWindow, '_connection_name', return_value='Wired'), patch.object(settings.NetworkConfigWindow, '_is_wifi', return_value=False), patch.object(settings.NetworkConfigWindow, '_load_values'):
+                menu._open_config('eth0'); config = menu.config_window; one_window(config)
+                config.applied({'token': 'a' * 32, 'expiresInSeconds': 60}, '')
+                one_window(config.confirm_window)
+                owner.activate(None, 'maintenance')
+                self.assertIs(owner.active_page(), config.confirm_window)
+                owner.go_back(); one_window(config)
+            owner.activate(None, 'maintenance'); one_window(owner.active_page())
+            owner.destroy()
+            self.assertFalse(any(w.get_visible() for w in Gtk.Window.list_toplevels()))
+
+    def test_maintenance_cache_request_reaches_owner_application(self):
+        app = settings.SettingsApplication(); app.open('maintenance')
+        root = app.window
+        maintenance = root.active_page()
+        page = settings.BrowserMaintenancePage(maintenance); page.show_all()
+        self.assertIs(page.get_application(), root.get_application())
+        with patch.object(app, 'request_cache_clear') as request:
+            # Unit-created Gtk.Application has not registered the window yet.
+            with patch.object(root, 'get_application', return_value=app):
+                page._restart_for_cache_request('a-request')
+            request.assert_called_once_with('a-request')
+        self.assertIsNone(app.window)
+        self.assertFalse(page.get_visible())
+
+    def test_hidden_async_page_does_not_take_over_navigation(self):
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings(); owner.show_all(); owner.activate(None, 'network')
+            menu = owner.network_window
+            with patch.object(settings.NetworkConfigWindow, '_connection_name', return_value='Wired'), patch.object(settings.NetworkConfigWindow, '_is_wifi', return_value=False), patch.object(settings.NetworkConfigWindow, '_load_values'):
+                menu._open_config('eth0'); config = menu.config_window
+                other = settings.InfoWindow(menu, '其他页面', 'test'); other.show_all()
+                self.assertFalse(config.get_visible())
+                config.applied({'token': 'a' * 32, 'expiresInSeconds': 60}, '')
+                self.assertIs(owner.active_page(), other)
+            owner.destroy()
+
+    def test_wifi_host_buttons_stay_mapped_with_twelve_networks(self):
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings(); owner.show_all(); owner.activate(None, 'network')
+            owner.network_window.open_wifi(); chooser = owner.network_window.wifi_window
+            networks = [{'ssid': 'Network-%02d' % i, 'signal': 95 - i * 5, 'security': 'WPA2', 'active': i == 0} for i in range(12)]
+            chooser.finish_scan('wlan0', networks, [('home', 'Network-00')], 'home', '')
+            for button in (chooser.saved_button, chooser.manual_button, chooser.scan_button):
+                self.assertTrue(button.get_mapped(), button.get_label())
+            self.assertEqual(len(chooser.nearby_box.get_children()), 12)
+            with patch.object(settings, '_load_x11') as load:
+                settings.apply_rounded_shape(chooser, 20, 0)
+                load.assert_not_called()
+            owner.destroy()
+
+    def test_manual_wifi_security_and_nearby_metadata(self):
+        parent = Gtk.Window(); parent.show_all()
+        with patch.object(settings.GLib, 'idle_add'):
+            chooser = settings.WifiChooser(parent)
+        chooser.show_all()
+        chooser.load_networks = lambda: False
+        with patch.object(settings.GdkPixbuf.PixbufLoader, 'new_with_type', side_effect=RuntimeError('SVG loader unavailable')):
+            chooser.finish_scan('wlan0', [{'ssid': 'Guest', 'signal': 78, 'security': 'WPA2', 'active': False}], [], '', '')
+        content = chooser.nearby_box.get_children()[0].get_child().get_children()[0]
+        self.assertIsInstance(content.get_children()[1].get_children()[0], Gtk.Image)
+        self.assertIn('信号 78%', content.get_children()[1].get_children()[-1].get_text())
+        self.assertIn('WPA2', content.get_children()[1].get_children()[-1].get_text())
+        self.assertNotIn('当前连接', content.get_children()[1].get_children()[-1].get_text())
+        chooser.manual_button.clicked()
+        editor = chooser.password_window
+        self.assertTrue(editor.ssid_entry.get_visible())
+        self.assertTrue(editor.entry.get_visible())
+        editor.open_button.set_active(True)
+        editor.show_all()
+        self.assertFalse(editor.entry.get_visible())
+        editor.ssid_entry.set_text('Hidden Guest')
+        with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), patch.object(settings.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = 'profile-id\n'
+            editor.connect_wifi(None)
+            thread.call_args.kwargs['target']()
+        first = run.call_args_list[0].args[0]
+        self.assertEqual(first, ['nmcli', 'device', 'wifi', 'connect', 'Hidden Guest', 'ifname', 'wlan0', 'hidden', 'yes'])
+        editor.destroy(); chooser.destroy(); parent.destroy()
+
+    def test_hotspot_credentials_only_appear_after_explicit_request(self):
+        parent = Gtk.Window(); parent.show_all()
+        with patch.object(settings.GLib, 'idle_add'):
+            window = settings.HotspotWindow(parent)
+        window.show_all()
+        value = {'supported': True, 'active': True, 'ssid': 'Screen-test', 'password': 'secret', 'address': 'http://192.168.50.1/'}
+        window.finished(None, value, '')
+        self.assertFalse(window.credentials.get_visible())
+        self.assertFalse(window.buttons['start'].get_sensitive())
+        self.assertTrue(window.buttons['stop'].get_sensitive())
+        self.assertNotIn('192.168.50.1', window.status.get_text())
+        window.finished('credentials', value, '')
+        self.assertTrue(window.credentials.get_visible())
+        window.finished(None, {'supported': True, 'active': False}, '')
+        self.assertTrue(window.buttons['start'].get_sensitive())
+        self.assertFalse(window.buttons['stop'].get_sensitive())
+        self.assertFalse(window.buttons['credentials'].get_sensitive())
+        window.destroy(); parent.destroy()
+
+    def test_network_confirmation_uses_shared_rollback_api(self):
+        parent = Gtk.Window(); parent.show_all()
+        window = settings.NetworkConfirmationWindow(parent, {'token': 'a' * 32, 'expiresInSeconds': 60})
+        window.show_all()
+        with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), patch.object(settings, 'terminal_network_request') as request:
+            window.submit(False)
+            thread.call_args.kwargs['target']()
+            request.assert_called_once_with('network/confirm', {'token': 'a' * 32, 'confirmed': False})
+        window.destroy(); parent.destroy()
+
+    def test_local_ip_parameters_apply_through_checkpoint_api(self):
+        parent = Gtk.Window(); parent.show_all()
+        with patch.object(settings.NetworkConfigWindow, '_connection_name', return_value='Wired'), patch.object(settings.NetworkConfigWindow, '_is_wifi', return_value=False), patch.object(settings.NetworkConfigWindow, '_load_values'):
+            window = settings.NetworkConfigWindow(parent, 'eth0'); window.show_all()
+            window.method.set_active_id('manual')
+            for key, value in {'address': '192.168.1.20', 'prefix': '255.255.255.0', 'gateway': '192.168.1.1', 'dns': '223.5.5.5,1.1.1.1'}.items():
+                window.fields[key].set_text(value)
+            with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), patch.object(settings, 'terminal_network_request') as request, patch.object(settings.subprocess, 'run') as run:
+                window.save(None)
+                thread.call_args.kwargs['target']()
+                request.assert_called_once_with('network/apply', {'device': 'eth0', 'type': 'ethernet', 'mode': 'static', 'address': '192.168.1.20', 'prefix': 24, 'gateway': '192.168.1.1', 'dns': ['223.5.5.5', '1.1.1.1']})
+                run.assert_not_called()
+            window.destroy(); parent.destroy()
+
+    def test_local_version_only_displays_the_shared_terminal_version(self):
+        owner = settings.Settings()
+        with patch.object(builtins, 'open', return_value=io.StringIO('v1.1.1\nagent=1.1.1\ninstall-mode=offline-or-pxe\n')), patch.object(settings, 'InfoWindow') as info:
+            owner.show_info('version')
+            self.assertEqual(info.call_args.args[2], 'v1.1.1')
+        owner.destroy()
+
     def tearDown(self):
         for window in Gtk.Window.list_toplevels():
             window.destroy()
+
+    def test_network_parameters_collapse_for_dhcp_and_preserve_static_draft(self):
+        for wifi in (False, True):
+            with self.subTest(wifi=wifi), patch.object(settings.NetworkConfigWindow, '_connection_name', return_value='Test'), patch.object(settings.NetworkConfigWindow, '_is_wifi', return_value=wifi), patch.object(settings.NetworkConfigWindow, '_load_values'):
+                parent = Gtk.Window()
+                window = settings.NetworkConfigWindow(parent, 'wlan0' if wifi else 'eth0')
+                window.show_all()
+                self.assertFalse(window.static_fields.get_visible())
+                window.fields['address'].set_text('192.168.1.20')
+                window.method.set_active_id('manual')
+                self.assertTrue(window.static_fields.get_visible())
+                self.assertTrue(window.fields['address'].get_sensitive())
+                window.method.set_active_id('auto')
+                window.show_all()
+                self.assertFalse(window.static_fields.get_visible())
+                window.method.set_active_id('manual')
+                self.assertEqual(window.fields['address'].get_text(), '192.168.1.20')
+                window.destroy()
+                parent.destroy()
 
     def test_repeated_network_card_reuses_one_child(self):
         parent = settings.Settings(); parent.show_all()
@@ -29,7 +203,8 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         child = parent.network_window
         parent.activate(None, "network")
         self.assertIs(parent.network_window, child)
-        self.assertFalse(parent.get_sensitive())
+        self.assertTrue(parent.get_sensitive())
+        self.assertIs(parent.active_page(), child)
         child.destroy()
         self.assertTrue(parent.get_sensitive())
 
@@ -40,6 +215,68 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertFalse(child.get_visible())
         replacement = settings.Settings(); replacement.show_all(); replacement.activate(None, "network")
         self.assertIsNot(replacement.network_window, child)
+
+    def test_wifi_saved_manager_is_separate_reusable_and_refresh_replaces_rows(self):
+        parent = Gtk.Window(); parent.show_all()
+        with patch.object(settings.GLib, 'idle_add'):
+            chooser = settings.WifiChooser(parent)
+        chooser.show_all()
+        chooser.show_saved_networks('wlan0', [('home', 'Home')], 'home')
+        manager = chooser.saved_window
+        self.assertEqual(chooser.get_title(), 'Wi-Fi')
+        self.assertEqual(chooser.saved_button.get_label(), '已保存网络（1）')
+        self.assertEqual(chooser.current_connection_label.get_text(), '已连接：Home')
+        self.assertIsInstance(manager, Gtk.Box)
+        self.assertNotIsInstance(manager, Gtk.Window)
+        self.assertNotIn(manager.list_box, chooser.get_children())
+        self.assertEqual(len(manager.list_box.get_children()), 1)
+
+        chooser.open_saved_networks()
+        self.assertTrue(manager.get_visible())
+        self.assertFalse(isinstance(manager, Gtk.Window))
+        manager.hide_manager()
+        self.assertFalse(manager.get_visible())
+        self.assertFalse(isinstance(manager, Gtk.Window))
+        chooser.open_saved_networks()
+        self.assertIs(chooser.saved_window, manager)
+        self.assertTrue(manager.get_visible())
+
+        chooser.load_networks = lambda: False
+        chooser.finish_scan('wlan0', ['Guest'], [('home', 'Home'), ('work', 'Work')], 'home', '')
+        self.assertEqual(len(manager.list_box.get_children()), 2)
+        chooser.show_saved_networks('wlan0', [('home', 'Home'), ('work', 'Work')], 'home')
+        self.assertEqual(len(manager.list_box.get_children()), 2)
+        self.assertEqual(chooser.saved_button.get_label(), '已保存网络（2）')
+        chooser.destroy()
+        self.assertTrue(manager._closed)
+        parent.destroy()
+
+    def test_wifi_saved_action_busy_protects_rows_and_parent_close_is_safe(self):
+        parent = Gtk.Window(); parent.show_all()
+        with patch.object(settings.GLib, 'idle_add'):
+            chooser = settings.WifiChooser(parent)
+        chooser.show_all()
+        chooser.show_saved_networks('wlan0', [('home', 'Home')], 'home')
+        chooser.open_saved_networks()
+        row = chooser.saved_window.list_box.get_children()[0]
+        self.assertFalse(row.get_children()[1].get_sensitive())
+        with patch.object(settings.threading, 'Thread') as thread:
+            chooser._run_profile_action('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'home'])
+            self.assertTrue(chooser.action_busy)
+            self.assertFalse(row.get_children()[1].get_sensitive())
+            self.assertFalse(row.get_children()[2].get_sensitive())
+            self.assertFalse(chooser.saved_window.refresh_button.get_sensitive())
+            chooser._run_profile_action('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'home'])
+            self.assertEqual(thread.call_count, 1)
+        chooser._profile_action_done('忘记', '移除失败')
+        self.assertFalse(chooser.action_busy)
+        self.assertFalse(row.get_children()[1].get_sensitive())
+        self.assertTrue(row.get_children()[2].get_sensitive())
+        self.assertTrue(chooser.saved_window.refresh_button.get_sensitive())
+        manager = chooser.saved_window
+        chooser.destroy()
+        self.assertTrue(manager._closed)
+        parent.destroy()
 
     def test_display_specific_application_id(self):
         with patch.dict(settings.os.environ, {"DISPLAY": ":0"}, clear=False):
@@ -74,10 +311,13 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertIsNone(app.window)
         self.assertFalse(child.get_visible())
 
-    def test_url_editor_has_browser_maintenance_area_without_changing_home_menu(self):
+    def test_browser_maintenance_is_in_device_maintenance(self):
         parent = settings.Settings(); parent.show_all(); parent.activate(None, "url")
         child = parent.url_window
         self.assertEqual(child.get_title(), "大屏设置")
+        self.assertFalse(hasattr(child, 'clear_cache_button'))
+        parent.activate(None, 'maintenance')
+        child = settings.BrowserMaintenancePage(parent.active_page()); child.show_all()
         self.assertEqual(child.clear_cache_button.get_label(), "清理网页缓存并重新加载")
         def labels(widget):
             values = [widget.get_text()] if isinstance(widget, Gtk.Label) else []
@@ -200,7 +440,7 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                                 entries[0].set_text('https://example.test/screen')
                                 saves[0].emit('clicked')
                                 if mode == 'failure':
-                                    GLib.timeout_add(150, lambda: (original_open(result, 'w').write(str(window.get_visible())), window.get_transient_for().destroy(), False)[-1])
+                                    GLib.timeout_add(150, lambda: (original_open(result, 'w').write(str(window.get_visible())), window.destroy(), False)[-1])
                                 return False
                     for window in windows: window.destroy()
                     return False

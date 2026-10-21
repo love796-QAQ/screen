@@ -25,7 +25,14 @@ PAIRS += [
     ('agent/screen-maintenance.service', 'etc/systemd/system/screen-maintenance.service'),
     ('agent/49-screen-agent.rules', 'etc/polkit-1/rules.d/49-screen-agent.rules'),
     ('agent/49-screen-network.rules', 'etc/polkit-1/rules.d/49-screen-network.rules'),
+    ('agent/49-screen-time.rules', 'etc/polkit-1/rules.d/49-screen-time.rules'),
 ]
+PAIRS += [('agent/' + name, 'etc/systemd/system/' + name) for name in
+          ('screen-update.service', 'screen-update-recover.service', 'screen-update-check.service', 'screen-update-check.timer')]
+PAIRS += [('agent/dist/screen-update-linux-amd64', 'usr/local/bin/screen-update'),
+          ('agent/update-public-key', 'etc/screen-kiosk/update-public-key'),
+          ('agent/VERSION', 'usr/local/share/screen-kiosk/version'),
+          ('agent/49-screen-update.rules', 'etc/polkit-1/rules.d/49-screen-update.rules')]
 
 
 def verify(source, root):
@@ -34,7 +41,8 @@ def verify(source, root):
         raise ValueError('ISO/source mismatch: screen version; rebuild final ISO before PXE')
     for local, installed in PAIRS:
         override = {'agent/dist/canteen-agent-linux-amd64': 'CANTEEN_AGENT_BINARY',
-                    'agent/dist/screen-terminal-control-linux-amd64': 'SCREEN_TERMINAL_CONTROL_BINARY'}.get(local)
+                    'agent/dist/screen-terminal-control-linux-amd64': 'SCREEN_TERMINAL_CONTROL_BINARY',
+                    'agent/dist/screen-update-linux-amd64': 'SCREEN_UPDATE_BINARY'}.get(local)
         expected_path = Path(os.environ[override]) if override and os.environ.get(override) else source / local
         expected = expected_path.read_bytes()
         actual = (root / installed).read_bytes()

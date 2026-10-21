@@ -161,6 +161,35 @@ if ! { printf '%s\n' "$url" > /mnt/var/lib/screen-kiosk/kiosk-url &&
   echo 'FAILED'; fail 'cannot write system configuration'
 fi
 cp -a /etc/NetworkManager/system-connections/. /mnt/etc/NetworkManager/system-connections/ 2>/dev/null || true
+# Keep the installed hostname's loopback mapping while preserving custom hosts
+# entries supplied with the image or by a previous configuration.
+target_hostname=$(tr -d '\r\n' < /mnt/etc/hostname 2>/dev/null || true)
+case "$target_hostname" in
+  ''|*[!A-Za-z0-9.-]*) target_hostname=localhost.localdomain ;;
+esac
+printf '%s\n' "$target_hostname" > /mnt/etc/hostname
+hosts_tmp=/mnt/etc/hosts.screen-kiosk-tmp
+if [ -f /mnt/etc/hosts ]; then
+  awk '$1 == "127.0.0.1" {
+         for (i = 2; i <= NF; i++) {
+           if ($i == "#") break
+           if ($i != "localhost") aliases = aliases " " $i
+         }
+         next
+       }
+       $1 != "127.0.1.1" { print }
+       END { print "127.0.0.1 localhost" aliases }' /mnt/etc/hosts > "$hosts_tmp"
+else
+  printf '127.0.0.1 localhost\n' > "$hosts_tmp"
+fi
+if ! grep -Eq '^[[:space:]]*::1[[:space:]]' "$hosts_tmp"; then
+  printf '::1 localhost ip6-localhost ip6-loopback\n' >> "$hosts_tmp"
+fi
+{
+  printf '127.0.1.1 %s localhost.localdomain localhost\n' "$target_hostname"
+  cat "$hosts_tmp"
+} > /mnt/etc/hosts
+rm -f "$hosts_tmp"
 root_uuid=$(blkid -s UUID -o value "$root")
 efi_uuid=$(blkid -s UUID -o value "$efi")
 printf 'UUID=%s / ext4 defaults,noatime 0 1\nUUID=%s /boot/efi vfat umask=0077 0 1\n' "$root_uuid" "$efi_uuid" > /mnt/etc/fstab

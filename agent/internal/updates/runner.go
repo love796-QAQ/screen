@@ -1,0 +1,631 @@
+package updates
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const StateDir = "/var/lib/screen-kiosk/update"
+
+var PrivateDir = "/var/lib/screen-update"
+var targetRoot = "/"
+var commandHook func(...string) error
+var healthHook func() error
+var spaceCheck = checkSpace
+var lookupPath = exec.LookPath
+
+func rootPath(p string) string { return filepath.Join(targetRoot, p) }
+
+type Request struct {
+	ID      string `json:"id"`
+	Action  string `json:"action"`
+	Version string `json:"version"`
+}
+type Status struct {
+	ID               string `json:"id"`
+	Action           string `json:"action"`
+	Status           string `json:"status"`
+	Phase            string `json:"phase"`
+	Message          string `json:"message"`
+	CurrentVersion   string `json:"currentVersion"`
+	AvailableVersion string `json:"availableVersion"`
+	Available        bool   `json:"available"`
+	Downloaded       bool   `json:"downloaded"`
+	Progress         int    `json:"progress"`
+	DownloadedBytes  int64  `json:"downloadedBytes"`
+	TotalBytes       int64  `json:"totalBytes"`
+	PackageSize      int64  `json:"packageSize"`
+	Notes            string `json:"notes"`
+	RequiresReboot   bool   `json:"requiresReboot"`
+	UpdatedAt        string `json:"updatedAt"`
+}
+type Envelope struct {
+	ManifestJSON string `json:"manifestJSON"`
+	Signature    string `json:"signature"`
+	PackageURL   string `json:"packageUrl"`
+	PackageSize  int64  `json:"packageSize"`
+}
+
+func atomic(p string, b []byte, mode os.FileMode) error {
+	_ = os.Remove(p + ".tmp")
+	f, e := os.OpenFile(p+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if e != nil {
+		return e
+	}
+	if _, e = f.Write(b); e == nil {
+		e = f.Sync()
+	}
+	f.Close()
+	if e != nil {
+		return e
+	}
+	if e = os.Rename(p+".tmp", p); e != nil {
+		return e
+	}
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	d, e := os.Open(filepath.Dir(p))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func writeJSON(p string, v any) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	return atomic(p, b, 0644)
+}
+
+var lastStatusLog string
+
+func (s *Status) save() {
+	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	_ = writeJSON(PrivateDir+"/status.json", s)
+	k := s.ID + "/" + s.Status + "/" + s.Phase
+	if k != lastStatusLog {
+		lastStatusLog = k
+		b, _ := json.Marshal(s)
+		if f, e := os.OpenFile(PrivateDir+"/events.jsonl", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {
+			f.Write(append(b, '\n'))
+			f.Sync()
+			f.Close()
+		}
+	}
+}
+func command(args ...string) error {
+	if commandHook != nil {
+		return commandHook(args...)
+	}
+	c := exec.Command(args[0], args[1:]...)
+	b, e := c.CombinedOutput()
+	if e != nil {
+		return fmt.Errorf("%s: %w: %s", args[0], e, b)
+	}
+	return nil
+}
+func installed() string {
+	b, e := readLimited(rootPath("/usr/local/share/screen-kiosk/version"), 4096, false)
+	if e != nil {
+		b, e = readLimited(rootPath("/var/lib/screen-kiosk/version"), 4096, false)
+		if e != nil {
+			return "0.0.0"
+		}
+	}
+	return strings.TrimPrefix(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]), "v")
+}
+func manager() (*url.URL, error) {
+	b, e := readLimited("/home/screen/.config/canteen-agent/server-url", 4096, false)
+	s := strings.TrimSpace(string(b))
+	if os.IsNotExist(e) {
+		var c struct {
+			Server struct {
+				URL string `json:"url"`
+			} `json:"server"`
+		}
+		b, e = readLimited("/etc/canteen-agent/config.json", 65536, false)
+		if e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal(b, &c); e != nil {
+			return nil, e
+		}
+		s = c.Server.URL
+	}
+	if strings.TrimSpace(s) == "" {
+		return nil, fmt.Errorf("尚未配置管理端地址，请先设置运维平台")
+	}
+	u, e := url.Parse(s)
+	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return nil, fmt.Errorf("invalid manager URL")
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u, nil
+}
+func sameSource(base *url.URL, p string) (*url.URL, error) {
+	u, e := url.Parse(p)
+	if e != nil {
+		return nil, e
+	}
+	u = base.ResolveReference(u)
+	if u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil {
+		return nil, fmt.Errorf("download source differs from manager")
+	}
+	return u, nil
+}
+func client(base *url.URL) *http.Client {
+	return &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) > 3 || r.URL.Scheme != base.Scheme || r.URL.Host != base.Host {
+			return fmt.Errorf("redirect outside manager")
+		}
+		return nil
+	}}
+}
+func get(c *http.Client, u string) (*http.Response, error) {
+	r, e := c.Get(u)
+	if e != nil {
+		return nil, e
+	}
+	if r.StatusCode != 200 {
+		r.Body.Close()
+		return nil, fmt.Errorf("manager HTTP %d", r.StatusCode)
+	}
+	return r, nil
+}
+
+// Runner is a root oneshot. Only the small request is read from the unprivileged
+// directory; archives, transaction journals and backup data remain root-owned.
+func Run(recoverOnly bool) error { return run(recoverOnly, nil) }
+func Check() error {
+	if _, e := manager(); e != nil {
+		return nil
+	}
+	return run(false, &Request{ID: "scheduled", Action: "check"})
+}
+func run(recoverOnly bool, supplied *Request) (err error) {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("root required")
+	}
+	if err = ensureRootDir(PrivateDir); err != nil {
+		return err
+	}
+	unlock, e := acquireLock(PrivateDir + "/lock")
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	if err = recoverTransaction(); err != nil {
+		return err
+	}
+	if recoverOnly {
+		return nil
+	}
+	var req Request
+	if supplied != nil {
+		req = *supplied
+	} else {
+		b, e := readLimited(StateDir+"/request.json", 4096, false)
+		if e != nil {
+			return e
+		}
+		if len(b) > 4096 {
+			return fmt.Errorf("request too large")
+		}
+		if e = json.Unmarshal(b, &req); e != nil {
+			return e
+		}
+	}
+	s := Status{ID: req.ID, Action: req.Action, Status: "running", Phase: "checking", CurrentVersion: installed()}
+	s.save()
+	defer func() {
+		if err != nil {
+			s.Status = "failed"
+			s.Phase = "failed"
+			if strings.Contains(err.Error(), "rolled back:") {
+				s.Status = "rolled_back"
+				s.Phase = "complete"
+			}
+			s.Message = err.Error()
+		}
+		s.save()
+	}()
+	if req.Action == "cancel" {
+		s.Message = "下载已取消"
+		s.Status = "cancelled"
+		s.Phase = "cancelled"
+		return nil
+	}
+	if req.Action != "check" && req.Action != "download" && req.Action != "install" && req.Action != "start" {
+		return fmt.Errorf("unknown action")
+	}
+	base, e := manager()
+	if e != nil {
+		return e
+	}
+	c := client(base)
+	var env Envelope
+	var r *http.Response
+	var cached struct {
+		Source   string   `json:"source"`
+		Envelope Envelope `json:"envelope"`
+	}
+	if b, e := readLimited(PrivateDir+"/download.json", 1<<20, true); e == nil {
+		_ = json.Unmarshal(b, &cached)
+	}
+	reuse := req.Action == "install" && cached.Source == base.String() && cached.Envelope.ManifestJSON != ""
+	if reuse {
+		env = cached.Envelope
+	} else {
+		u, _ := sameSource(base, "/api/v1/terminal-updates/latest")
+		q := u.Query()
+		q.Set("arch", runtime.GOARCH)
+		q.Set("version", s.CurrentVersion)
+		u.RawQuery = q.Encode()
+		r, e = get(c, u.String())
+		if e != nil {
+			return e
+		}
+		e = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&env)
+		r.Body.Close()
+		if e != nil {
+			return e
+		}
+	}
+	if env.ManifestJSON == "" {
+		s.Message = "当前已是最新版本，或管理端暂无可用更新"
+		s.Status = "up-to-date"
+		s.Phase = "complete"
+		return nil
+	}
+	raw, e := base64.StdEncoding.DecodeString(env.ManifestJSON)
+	if e != nil {
+		return e
+	}
+	kb, e := readLimited("/etc/screen-kiosk/update-public-key", 256, true)
+	if e != nil {
+		return e
+	}
+	key, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(kb)))
+	if e != nil {
+		return e
+	}
+	m, e := Verify(raw, env.Signature, key, s.CurrentVersion, runtime.GOARCH)
+	if e != nil {
+		return e
+	}
+	if req.Version != "" && req.Version != m.Version {
+		return fmt.Errorf("release changed; check again")
+	}
+	s.Available = true
+	s.AvailableVersion = m.Version
+	s.Notes = m.Notes
+	if m.RequiresReboot {
+		return fmt.Errorf("release requires reboot; unsupported by application updater")
+	}
+	s.RequiresReboot = m.RequiresReboot
+	s.PackageSize = env.PackageSize
+	s.TotalBytes = env.PackageSize
+	if cached.Source == base.String() && cached.Envelope.ManifestJSON == env.ManifestJSON && cached.Envelope.Signature == env.Signature {
+		if i, e := os.Stat(PrivateDir + "/package.tmp"); e == nil && i.Size() > 0 && (env.PackageSize <= 0 || i.Size() == env.PackageSize) {
+			s.Downloaded = true
+			s.DownloadedBytes = i.Size()
+			s.Progress = 100
+			reuse = true
+		}
+	}
+	s.save()
+	if req.Action == "check" {
+		s.Message = "发现可用更新"
+		s.Status = "available"
+		s.Phase = "complete"
+		return nil
+	}
+	var f *os.File
+	if !reuse {
+		if e = spaceCheck(PrivateDir, 768<<20); e != nil {
+			return e
+		}
+		pu, e := sameSource(base, env.PackageURL)
+		if e != nil {
+			return e
+		}
+		if e = download(c, pu, env, &s); e != nil {
+			return e
+		}
+		if s.Status == "cancelled" {
+			return nil
+		}
+	}
+	stage := PrivateDir + "/stage"
+	os.RemoveAll(stage)
+	if e = os.MkdirAll(stage, 0700); e != nil {
+		return e
+	}
+	f, e = os.Open(PrivateDir + "/package.tmp")
+	if e != nil {
+		return e
+	}
+	e = Extract(f, stage, m, raw, env.Signature)
+	f.Close()
+	if e != nil {
+		_ = os.Remove(PrivateDir + "/partial.json")
+		_ = os.Remove(PrivateDir + "/package.tmp")
+		_ = os.Remove(PrivateDir + "/download.json")
+		return e
+	}
+	cached.Source = base.String()
+	cached.Envelope = env
+	if e = writeJSON(PrivateDir+"/download.json", cached); e != nil {
+		return e
+	}
+	s.Downloaded = true
+	s.Progress = 100
+	s.Message = "更新包已下载并通过签名校验，可安装"
+	s.Status = "downloaded"
+	s.Phase = "complete"
+	s.save()
+	if req.Action == "download" {
+		return nil
+	}
+	s.Status = "running"
+	s.Phase = "installing"
+	s.save()
+	if e = install(stage, m); e != nil {
+		return e
+	}
+	s.CurrentVersion = m.Version
+	s.Message = "应用更新成功，本地服务与桌面已通过健康检查"
+	s.Status = "succeeded"
+	s.Phase = "complete"
+	return nil
+}
+
+type backupFile struct {
+	Path    string      `json:"path"`
+	Existed bool        `json:"existed"`
+	Mode    os.FileMode `json:"mode"`
+}
+type journal struct {
+	Files      []backupFile `json:"files"`
+	OldVersion string       `json:"oldVersion"`
+	OldDisplay []byte       `json:"oldDisplay"`
+	HadDisplay bool         `json:"hadDisplay"`
+}
+
+var services = []string{"canteen-agent.service", "screen-terminal-control.service", "screen-maintenance.service", "screen-kiosk.service"}
+
+func servicesDo(action string) error {
+	for _, s := range services {
+		if e := command("systemctl", action, s); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func safeTarget(p string) error { return safeTargetAt(targetRoot, p) }
+func safeTargetAt(root, p string) error {
+	target := filepath.Join(root, p)
+	for d := filepath.Dir(target); d != filepath.Clean(root); d = filepath.Dir(d) {
+		i, e := os.Lstat(d)
+		if e != nil {
+			return e
+		}
+		if i.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink parent forbidden: %s", d)
+		}
+	}
+	if i, e := os.Lstat(target); e == nil && !i.Mode().IsRegular() {
+		return fmt.Errorf("nonregular target")
+	}
+	return nil
+}
+func copyFile(src, dst string, mode os.FileMode) error {
+	b, e := os.ReadFile(src)
+	if e != nil {
+		return e
+	}
+	return atomic(dst, b, mode)
+}
+func install(stage string, m Manifest) error {
+	if _, e := os.Stat(rootPath("/var/lib/screen-kiosk/network-pending.json")); e == nil {
+		return fmt.Errorf("network change pending")
+	}
+	for _, dep := range []string{"systemctl", "python3", "chromium"} {
+		if _, e := lookupPath(dep); e != nil {
+			return fmt.Errorf("missing runtime dependency %s", dep)
+		}
+	}
+	// Require ample space for payload, persistent backup and rollback writes.
+	if e := spaceCheck(PrivateDir, 768<<20); e != nil {
+		return e
+	}
+	j := journal{OldVersion: installed()}
+	if b, e := readLimited(rootPath("/var/lib/screen-kiosk/version"), 4096, false); e == nil {
+		j.OldDisplay = b
+		j.HadDisplay = true
+	}
+	backup := PrivateDir + "/backup"
+	os.RemoveAll(backup)
+	if e := os.MkdirAll(backup, 0700); e != nil {
+		return e
+	}
+	for _, f := range m.Files {
+		if e := safeTarget(f.Path); e != nil {
+			return e
+		}
+		v := backupFile{Path: f.Path}
+		if i, e := os.Stat(rootPath(f.Path)); e == nil {
+			v.Existed = true
+			v.Mode = i.Mode().Perm()
+			dst := backup + "/" + f.Path
+			os.MkdirAll(filepath.Dir(dst), 0700)
+			if e = copyFile(rootPath(f.Path), dst, v.Mode); e != nil {
+				return e
+			}
+		}
+		j.Files = append(j.Files, v)
+	}
+	if e := writeJSON(PrivateDir+"/transaction.json", j); e != nil {
+		return e
+	}
+	failed := func(e error) error {
+		re := recoverTransaction()
+		if re != nil {
+			return fmt.Errorf("%v; rollback: %w", e, re)
+		}
+		return fmt.Errorf("rolled back: %w", e)
+	}
+	if e := servicesDo("stop"); e != nil {
+		return failed(e)
+	}
+	for _, f := range m.Files {
+		if e := copyFile(stage+"/"+f.Path, rootPath(f.Path), os.FileMode(f.Mode)); e != nil {
+			return failed(e)
+		}
+	}
+	if e := atomic(rootPath("/usr/local/share/screen-kiosk/version"), []byte(m.Version+"\n"), 0644); e != nil {
+		return failed(e)
+	}
+	if e := atomic(rootPath("/var/lib/screen-kiosk/version"), displayVersion(j.OldDisplay, m.Version), 0644); e != nil {
+		return failed(e)
+	}
+	if e := servicesDo("start"); e != nil {
+		return failed(e)
+	}
+	if e := health(); e != nil {
+		return failed(e)
+	}
+	return durableRemove(PrivateDir + "/transaction.json")
+}
+func health() error {
+	if healthHook != nil {
+		return healthHook()
+	}
+	var last error
+	for i := 0; i < 20; i++ {
+		last = nil
+		for _, s := range services {
+			if e := command("systemctl", "is-active", "--quiet", s); e != nil {
+				last = e
+				break
+			}
+		}
+		if last == nil {
+			c := &http.Client{Timeout: 2 * time.Second}
+			r, e := c.Get("http://127.0.0.1/api/v1/terminal/info")
+			if e == nil {
+				r.Body.Close()
+				if r.StatusCode == 200 {
+					if e := command("runuser", "-u", "screen", "--", "env", "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority", "xdotool", "getdisplaygeometry"); e == nil {
+						if e = command("pgrep", "-u", "screen", "-f", "chromium"); e == nil {
+							return nil
+						}
+					}
+				}
+			}
+			last = fmt.Errorf("local terminal health failed")
+		}
+		time.Sleep(time.Second)
+	}
+	return last
+}
+func recoverTransaction() error {
+	b, e := readLimited(PrivateDir+"/transaction.json", 1<<20, true)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var j journal
+	if e = json.Unmarshal(b, &j); e != nil {
+		return e
+	}
+	_ = servicesDo("stop")
+	if e = restoreFiles(targetRoot, PrivateDir+"/backup", j.Files); e != nil {
+		return e
+	}
+	if e = atomic(rootPath("/usr/local/share/screen-kiosk/version"), []byte(j.OldVersion+"\n"), 0644); e != nil {
+		return e
+	}
+	if j.HadDisplay {
+		if e = atomic(rootPath("/var/lib/screen-kiosk/version"), j.OldDisplay, 0644); e != nil {
+			return e
+		}
+	} else {
+		_ = os.Remove(rootPath("/var/lib/screen-kiosk/version"))
+	}
+	for _, service := range services {
+		if e = command("systemctl", "--no-block", "start", service); e != nil {
+			return e
+		}
+	}
+	if e = durableRemove(PrivateDir + "/transaction.json"); e != nil {
+		return e
+	}
+	return writeJSON(PrivateDir+"/status.json", Status{Status: "rolled_back", Phase: "complete", CurrentVersion: j.OldVersion, Message: "Recovered interrupted or failed installation"})
+}
+
+func restoreFiles(root, backup string, files []backupFile) error {
+	for _, f := range files {
+		if !Allowed[f.Path] {
+			return fmt.Errorf("invalid recovery path")
+		}
+		if e := safeTargetAt(root, f.Path); e != nil {
+			return e
+		}
+		target := filepath.Join(root, f.Path)
+		var e error
+		if f.Existed {
+			e = copyFile(filepath.Join(backup, f.Path), target, f.Mode)
+		} else {
+			e = os.Remove(target)
+			if os.IsNotExist(e) {
+				e = nil
+			}
+		}
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+func displayVersion(old []byte, version string) []byte {
+	lines := []string{"v" + version, "agent=" + version}
+	for _, line := range strings.Split(string(old), "\n")[1:] {
+		if strings.HasPrefix(line, "install-mode=") {
+			lines = append(lines, line)
+		}
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+func durableRemove(p string) error {
+	if e := os.Remove(p); e != nil {
+		return e
+	}
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	d, e := os.Open(filepath.Dir(p))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}

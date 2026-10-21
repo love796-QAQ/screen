@@ -18,6 +18,8 @@ ISO 启动后进入安装器：
 
 已装系统默认 DHCP 联网；需要静态 IP 或 Wi-Fi 时，装好后在屏上按 `Ctrl+Alt+S` 配置。若 ISO 内网址无效或未发现内置硬盘，安装器会停在错误提示界面等待人工处理。
 
+系统时区固定为 `Asia/Shanghai`，硬件时钟按 UTC 保存；`systemd-timesyncd` 使用 `ntp.aliyun.com` 校时。镜像默认 `/etc/hosts` 含 IPv4/IPv6 localhost 映射，安装时会按目标系统主机名更新 `127.0.1.1` 项并保留自定义地址。
+
 安装期间不会从网络下载任何软件。网络连接配置会复制到安装后的系统。
 
 ## 构建
@@ -58,7 +60,7 @@ Agent 会随 ISO 和 PXE 文件系统一起安装。镜像仅包含空地址模�
 
 `live-image-amd64.hybrid.iso` 只是中间产物，不能直接改名交付；最终交付是 `screen-kiosk-offline-installer-amd64.iso` 及 `.sha256`。ISO 内必须存在 `boot/grub/grub.cfg`、`EFI/BOOT/grub.cfg`、`live/vmlinuz`、`live/initrd.img`、`live/filesystem.squashfs` 和根目录 `screen-kiosk-url.txt`。ISO 与 PXE 必须由同一版本最终 ISO 生成。
 
-`manual-package.sh` 在临时位置完成封装并运行 `verify-iso.sh`，通过后再替换最终 ISO/校验文件；发布失败会恢复旧文件。只有显示 `ISO_RELEASE_CHECK=PASS` 的 ISO 才允许发布或复制到 U 盘；校验包括 SHA-256、关键文件、UEFI El Torito、MBR/GPT，以及最终 squashfs 内的必需脚本、解释器、服务和二进制。结构和静态校验不能替代开启 Secure Boot 的启动安装验收。复制到另一台机器后可再次执行：
+`manual-package.sh` 在临时位置完成封装并运行 `verify-iso.sh`，通过后再替换最终 ISO/校验文件；发布失败会恢复旧文件。只有显示 `ISO_RELEASE_CHECK=PASS` 的 ISO 才允许发布或复制到 U 盘；校验包括 SHA-256、关键文件、UEFI El Torito、MBR/GPT，以及最终 squashfs 内的必需脚本、解释器、服务、二进制、时钟/时区和 hosts 默认配置。结构和静态校验不能替代开启 Secure Boot 的启动安装验收。复制到另一台机器后可再次执行：
 
 ```sh
 ./verify-iso.sh /path/to/screen-kiosk-offline-installer-amd64.iso

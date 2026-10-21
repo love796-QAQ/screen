@@ -17,12 +17,16 @@ UNIT_COMMANDS = {
     'screen-kiosk.service': '/usr/bin/startx /usr/local/bin/screen-kiosk-session -- :0 vt1 -keeptty -nolisten tcp',
     'canteen-agent.service': '/usr/local/bin/canteen-agent --config /etc/canteen-agent/config.json',
     'screen-terminal-control.service': '/usr/local/bin/screen-terminal-control',
+    'screen-update.service': '/usr/local/bin/screen-update',
+    'screen-update-recover.service': '/usr/local/bin/screen-update --recover',
+    'screen-update-check.service': '/usr/local/bin/screen-update --check',
     'screen-maintenance.service': '/usr/bin/python3 /usr/local/lib/screen-maintenance.py',
 }
 REQUIRED_UNITS = tuple(UNIT_COMMANDS)
 
 
 def verify(root, normalize=False):
+    verify_image_defaults(root)
     if not (root / 'usr/local/lib/screen-maintenance.py').is_file():
         raise ValueError('missing maintenance helper')
     for name in REQUIRED_SCRIPTS:
@@ -44,11 +48,29 @@ def verify(root, normalize=False):
         if (len(re.findall(r'^\s*ExecStart\s*=', unit_text, re.MULTILINE)) != 1
                 or shlex.split(parser.get('Service', 'ExecStart', fallback='')) != shlex.split(UNIT_COMMANDS[name])):
             raise ValueError(f'unexpected service command: {name}')
-    for name in ('canteen-agent', 'screen-terminal-control'):
+    for name in ('canteen-agent', 'screen-terminal-control', 'screen-update'):
         path = root / 'usr/local/bin' / name
         data = path.read_bytes()
         if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\x3e\x00' or not path.stat().st_mode & 0o111:
             raise ValueError(f'invalid Linux amd64 executable: {name}')
+    import base64
+    key = root / 'etc/screen-kiosk/update-public-key'
+    try:
+        if len(base64.b64decode(key.read_text().strip(), validate=True)) != 32:
+            raise ValueError('invalid update trust root')
+    except (OSError, ValueError) as exc:
+        raise ValueError('missing or invalid update trust root') from exc
+    version = root / 'usr/local/share/screen-kiosk/version'
+    if not version.is_file() or not re.fullmatch(r'\d+\.\d+\.\d+', version.read_text().strip()):
+        raise ValueError('missing application version')
+    for relative in ('etc/systemd/system/screen-update-check.timer', 'etc/polkit-1/rules.d/49-screen-update.rules'):
+        path = root / relative
+        if not path.is_file() or b'\r' in path.read_bytes() or path.read_bytes().startswith(b'\xef\xbb\xbf'):
+            raise ValueError('missing or non-LF update asset: ' + relative)
+    for name in ('screen-update.service', 'screen-update-recover.service', 'screen-update-check.service'):
+        data = (root / 'etc/systemd/system' / name).read_bytes()
+        if b'\r' in data or data.startswith(b'\xef\xbb\xbf'):
+            raise ValueError('non-LF update unit: ' + name)
     checked = 0
     for directory in ('usr/local/bin', 'usr/local/lib'):
         for path in sorted((root / directory).rglob('*')):
@@ -89,6 +111,62 @@ def verify(root, normalize=False):
     if 'ExecStart=/usr/local/bin/auto-install' not in unit.read_text():
         raise ValueError('installer service has unexpected ExecStart')
     print(f'RUNTIME_SCRIPT_CHECK=PASS scripts={checked}')
+
+
+def verify_image_defaults(root):
+    status = root / 'var/lib/dpkg/status'
+    if not status.is_file() or not re.search(
+            r'(?ms)^Package: systemd-timesyncd\n(?:(?!\n\n).)*^Status: install ok installed$',
+            status.read_text(errors='replace')):
+        raise ValueError('systemd-timesyncd package is not installed')
+    enabled = root / 'etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service'
+    if not enabled.is_symlink() or str(enabled.readlink()).replace('\\', '/') not in (
+            '/lib/systemd/system/systemd-timesyncd.service',
+            '/usr/lib/systemd/system/systemd-timesyncd.service'):
+        raise ValueError('systemd-timesyncd is not enabled')
+    timesyncd = root / 'etc/systemd/timesyncd.conf'
+    if not timesyncd.is_file() or not re.search(
+            r'(?ms)^\[Time\]\s*\n(?:[^\[]*\n)*NTP=ntp\.aliyun\.com\s*$',
+            timesyncd.read_text()):
+        raise ValueError('timesyncd NTP server is not configured')
+    timezone = root / 'etc/localtime'
+    if not (root / 'usr/share/zoneinfo/Asia/Shanghai').is_file():
+        raise ValueError('Asia/Shanghai timezone data is missing')
+    if (not timezone.is_symlink() or
+            str(timezone.readlink()).replace('\\', '/') != '/usr/share/zoneinfo/Asia/Shanghai'):
+        raise ValueError('timezone is not Asia/Shanghai')
+    if (root / 'etc/timezone').read_text().strip() != 'Asia/Shanghai':
+        raise ValueError('timezone name is not Asia/Shanghai')
+    if (root / 'etc/adjtime').read_text().splitlines()[-1:] != ['UTC']:
+        raise ValueError('RTC is not configured for UTC')
+    hosts = root / 'etc/hosts'
+    if not hosts.is_file():
+        raise ValueError('missing /etc/hosts')
+    hostname_file = root / 'etc/hostname'
+    if not hostname_file.is_file() or not hostname_file.read_text().strip():
+        raise ValueError('missing target hostname')
+    hostname = hostname_file.read_text().strip()
+    lines = hosts.read_text().splitlines()
+    loopback = [line.split('#', 1)[0].split() for line in lines if line.strip()]
+    if not any(fields[:2] == ['127.0.0.1', 'localhost'] for fields in loopback) or not any(
+            fields[0] == '127.0.1.1' and hostname in fields[1:] for fields in loopback if fields):
+        raise ValueError('/etc/hosts is missing localhost mappings')
+    if not any(line.startswith('::1 ') and 'localhost' in line for line in lines):
+        raise ValueError('/etc/hosts is missing IPv6 localhost mapping')
+    time_rule = root / 'etc/polkit-1/rules.d/49-screen-time.rules'
+    if not time_rule.is_file():
+        raise ValueError('missing screen time Polkit rule')
+    expected_rule = (
+        'polkit.addRule(function(action, subject) {\n'
+        '    if (subject.user == "screen" && (\n'
+        '        action.id == "org.freedesktop.timedate1.set-time" ||\n'
+        '        action.id == "org.freedesktop.timedate1.set-ntp"\n'
+        '    )) {\n'
+        '        return polkit.Result.YES;\n'
+        '    }\n'
+        '});\n')
+    if time_rule.read_text().replace('\r\n', '\n') != expected_rule:
+        raise ValueError('screen time Polkit rule does not match the approved policy')
 
 
 if __name__ == '__main__':

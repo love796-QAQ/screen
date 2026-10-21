@@ -11,22 +11,38 @@
 
   let caps = { read: true, manage: true, input: true };
   let activePage = 'screen';
+  let updateState = {};
+  let updateTimer = null;
+  let updateRequestBusy = false;
+  let pendingInstallVersion = '';
   let agentStatusTimer = null;
   let agentStatusGeneration = 0;
   let agentStatusInFlight = false;
   let agentStatusAbortController = null;
   const pageInfo = {
     screen: { title: '大屏设置', description: '管理当前大屏启动页面与设备信息。' },
-    maintenance: { title: '设备维护', description: '维护浏览器资源缓存与运维平台连接。' },
+    maintenance: { title: '设备维护', description: '管理运维平台连接、设备时间与浏览器维护。' },
     network: { title: '网络设置', description: '查看网络状态，配置以太网、Wi-Fi 与临时维护热点。' },
     remote: { title: '远程大屏', description: '查看大屏画面并发送点击、滚动、按键和文字。' },
   };
   let networkDevices = [];
   let networkTimer = null;
   let networkBusy = false;
+  let clockBusy = false;
+  let clockGeneration = 0;
   let networkGeneration = 0;
   let checkpointTimer = null;
+  let wifiAutoPollTimer = null;
+  let wifiAutoPollGeneration = 0;
+  let wifiAutoFinished = false;
   let hotspotBusy = false;
+  let hotspotGeneration = 0;
+  let wifiScanResults = [];
+  let wifiSelection = null;
+  let wifiUseSaved = false;
+  let knownWifiNetworks = [];
+  let knownWifiBusy = false;
+  let knownWifiLoading = false;
   let screenshotController = null;
   const networkDrafts = new Map();
   let screenshotTimer = null;
@@ -93,6 +109,68 @@
     if (node) node.hidden = !visible;
   }
 
+  function enhanceNetworkChoices() {
+    const descriptions = {
+      wifiNetMode: ['DHCP 自动分配地址', '填写 IP、网关和 DNS'],
+      netMode: ['DHCP 自动分配地址', '填写 IP、网关和 DNS'],
+      manualWifiSecurity: ['使用无线网络密码', '无需密码即可连接'],
+    };
+    for (const [id, hints] of Object.entries(descriptions)) {
+      const select = $(id);
+      const label = document.querySelector(`label[for="${id}"]`);
+      label.id = `${id}Label`;
+      const group = document.createElement('div');
+      group.className = 'choice-group'; group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-labelledby', label.id);
+      const buttons = Array.from(select.options, (option, index) => {
+        const button = document.createElement('button'); button.type = 'button';
+        button.className = 'choice-option'; button.setAttribute('role', 'radio');
+        button.dataset.value = option.value;
+        const title = document.createElement('strong');
+        title.textContent = id === 'manualWifiSecurity' ? option.textContent : option.value === 'dhcp' ? '自动获取' : '手动设置';
+        const hint = document.createElement('span'); hint.textContent = hints[index];
+        button.append(title, hint); group.append(button);
+        button.addEventListener('click', () => {
+          if (select.matches(':disabled')) return;
+          select.value = option.value; select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        return button;
+      });
+      const sync = () => buttons.forEach((button) => {
+        const selected = button.dataset.value === select.value;
+        button.setAttribute('aria-checked', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        button.disabled = select.disabled;
+      });
+      group.addEventListener('keydown', (event) => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || select.matches(':disabled')) return;
+        event.preventDefault();
+        let index = buttons.indexOf(document.activeElement);
+        index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1) + buttons.length) % buttons.length;
+        buttons[index].click(); buttons[index].focus();
+      });
+      select.classList.add('choice-native'); select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
+      label.addEventListener('click', (event) => { event.preventDefault(); buttons.find(button => button.tabIndex === 0)?.focus(); });
+      select.after(group); select.addEventListener('change', sync);
+      select.syncChoice = sync;
+      new MutationObserver(sync).observe(select, { attributes: true, attributeFilter: ['disabled'] });
+      sync();
+    }
+  }
+
+  function confirmNetworkForget(text) {
+    const dialog = $('confirmWifiDialog');
+    if (dialog.open) return Promise.resolve(false);
+    $('confirmWifiMessage').textContent = text;
+    dialog.returnValue = 'cancel';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'forget'), { once: true });
+      dialog.showModal();
+    });
+  }
+
+  enhanceNetworkChoices();
+
   function configurePermissions() {
     document.documentElement.dataset.canManage = String(caps.manage);
     setVisible($('kioskSection'), caps.manage);
@@ -101,7 +179,11 @@
     setVisible($('cacheSection'), caps.manage);
     setVisible($('inputSection'), caps.input);
     setVisible($('networkManage'), caps.manage);
+    setVisible($('wifiConnectTools'), caps.manage);
     setVisible($('hotspotCard'), caps.manage);
+    setVisible($('wifiParameters'), caps.manage);
+    setVisible($('ethernetConfig'), caps.manage);
+    $('syncClock').disabled = !caps.manage || clockBusy;
     document.querySelectorAll('[data-key], [data-scroll]').forEach((button) => { button.disabled = !caps.input; });
 
     for (const button of document.querySelectorAll('.nav-item')) {
@@ -121,6 +203,7 @@
       (name === 'remote' && caps.input);
     if (!section || !pageInfo[name] || !allowed) return;
     activePage = name;
+    if (name !== 'network' && $('knownWifiDialog').open) $('knownWifiDialog').close();
     try { sessionStorage.setItem(pageKey, name); } catch (_) { /* storage may be disabled */ }
     window.scrollTo(0, 0);
     if (name !== 'network') { $('hotspotCredentials').textContent = ''; $('hotspotCredentials').hidden = true; }
@@ -133,8 +216,10 @@
     $('pageTitle').textContent = pageInfo[name].title;
     $('pageDescription').textContent = pageInfo[name].description;
     syncAgentStatusPolling(name === 'maintenance');
+    if (name === 'maintenance') void refreshClock();
     syncNetworkPolling(name === 'network');
     syncRemoteDisplay(name === 'remote');
+    syncUpdatePolling();
     return true;
   }
 
@@ -174,6 +259,7 @@
     const ip = deviceAddress(info.addresses);
     const hostname = info.hostname || '未提供';
     const terminalVersion = info.terminalVersion || info.version || '终端版本未提供';
+    if ($('systemVersion')) $('systemVersion').textContent = terminalVersion;
     $('mobileIp').textContent = ip;
     $('topIp').textContent = ip;
     $('mobileHostname').textContent = hostname;
@@ -428,11 +514,17 @@
   }
   async function refreshNetwork() {
     if (!networkPageVisible() || networkBusy) return;
+    void refreshClock();
     networkBusy = true;
     try {
       const result = await request('network', { signal: AbortSignal.timeout(8000) });
-      networkDevices = Array.isArray(result.devices) ? result.devices : [];
+      networkDevices = (Array.isArray(result.devices) ? result.devices : []).filter((device) => {
+        const type = String(device.type || device.deviceType || '').toLowerCase();
+        return device.device !== 'lo' && !String(device.device || '').startsWith('p2p-dev-') && type !== 'loopback' && type !== 'wifi-p2p';
+      });
       const host = $('networkDevices'); host.replaceChildren();
+      $('networkConnectionSummary').textContent = networkDevices.filter(device => device.state === 'connected').map(device => `${device.type === 'wifi' ? 'Wi-Fi' : device.type === 'ethernet' ? '有线' : device.device} · ${device.ipv4 || device.connection || '已连接'}`).join(' / ') || '当前没有已连接的网络';
+      $('networkDeviceCount').textContent = `${networkDevices.length} 个接口`;
       if (!networkDevices.length) host.textContent = '没有可用网络接口。';
       for (const dev of networkDevices) {
         const card = document.createElement('div'); card.className = 'network-device';
@@ -454,11 +546,11 @@
         $(type + 'Unavailable').hidden = available;
         if (!available) { const option = document.createElement('option'); option.value = ''; option.textContent = '没有可用接口'; select.append(option); }
         const device = networkDevices.find((dev) => dev.device === select.value);
-        networkField(type, 'connectionSummary').textContent = device ? `设备：${device.device}    连接：${device.connection || '未连接'}` : '';
+        networkField(type, 'connectionSummary').textContent = device ? `接口 ${device.device}` : '';
         if (type === 'wifi') {
-          $('wifiConnectFields').disabled = !available || !caps.manage;
-          $('wifiConnectFields').hidden = !available;
           $('wifiConnectUnavailable').hidden = available;
+          $('scanWifi').disabled = !available || !caps.manage;
+          $('wifiSelection').hidden = !wifiSelection || !available || !caps.manage;
           const connected = device?.state?.startsWith('connected') && device.wifiMode !== 'ap';
           $('wifiFields').disabled = !connected || !caps.manage;
           $('wifiUnavailable').hidden = !!connected;
@@ -466,15 +558,232 @@
         }
         populateNetworkConfig(type);
       }
-      message('networkStatus', '网络状态已更新。'); await refreshHotspot();
+      renderWifiConnection();
+      message('networkStatus', '网络状态已更新。'); await Promise.allSettled([refreshHotspot(), loadKnownWifi()]);
     } catch (error) { message('networkStatus', error.message || '读取网络状态失败。', true); }
     finally { networkBusy = false; if (networkPageVisible()) networkTimer = setTimeout(refreshNetwork, 12000); }
   }
+  function formatClock(unixMillis, timezone) {
+    const date = new Date(Number(unixMillis));
+    if (!Number.isFinite(date.getTime())) return '时间不可用';
+    try { return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium', ...(timezone ? { timeZone: timezone } : {}) }).format(date); }
+    catch (_) { return date.toLocaleString(); }
+  }
+  function showClockState(state) {
+    $('deviceClock').textContent = formatClock(state.unixMillis, state.timezone);
+    $('deviceTimezone').textContent = state.timezone ? `时区：${state.timezone}` : '时区：未提供';
+    $('browserClock').textContent = formatClock(Date.now());
+    $('clockNtpEnabled').textContent = `NTP：${state.ntpEnabled ? '已启用' : '未启用'}`;
+    $('clockNtpSync').textContent = `同步状态：${state.ntpSynchronized ? '已与 NTP 同步' : '尚未与 NTP 同步'}`;
+    $('clockNtpServer').textContent = `默认 NTP 服务器：${state.ntpServer || '未提供'}`;
+    const badge = $('clockNtpState');
+    badge.textContent = state.ntpSynchronized ? 'NTP 已同步' : (state.ntpEnabled ? 'NTP 已启用，等待同步' : 'NTP 未启用');
+    badge.classList.toggle('is-synced', !!state.ntpSynchronized);
+  }
+  async function refreshClock() {
+    if (!['network', 'maintenance'].includes(activePage) || document.visibilityState !== 'visible' || clockBusy) return;
+    const generation = ++clockGeneration;
+    try {
+      const state = await request('time', { signal: AbortSignal.timeout(8000) });
+      if (generation === clockGeneration && !clockBusy) showClockState(state);
+    }
+    catch (error) { if (generation === clockGeneration && !clockBusy) message('clockStatus', error.message || '读取设备时间失败，请重试。', true); }
+  }
+  $('syncClock').addEventListener('click', async () => {
+    const button = $('syncClock');
+    if (button.disabled || !caps.manage || clockBusy) return;
+    clockGeneration += 1;
+    clockBusy = true; button.disabled = true; button.textContent = '正在同步…'; message('clockStatus', '');
+    try {
+      const state = await request('time', { method: 'POST', body: JSON.stringify({ unixMillis: Date.now() }), signal: AbortSignal.timeout(35000) });
+      showClockState(state);
+      message('clockStatus', '设备时间已按当前手机/电脑时间设置；此结果不代表 NTP 已同步。');
+    } catch (error) { message('clockStatus', error.message || '同步设备时间失败，请重试。', true); }
+    finally { clockBusy = false; button.textContent = '与当前手机/电脑时间同步'; button.disabled = !caps.manage; }
+  });
   function networkDeviceType(dev) {
     const kind = String(dev.type || dev.deviceType || '').toLowerCase();
     if (kind.includes('wifi') || kind.includes('wireless') || kind.includes('802-11')) return 'wifi';
     if (kind.includes('ethernet') || kind.includes('802-3')) return 'ethernet';
     return kind;
+  }
+  function wifiSecure(security) { return !!String(security || '').trim() && !/^(open|none|[-–—]+|无|开放)$/i.test(String(security).trim()); }
+  function wifiInUse(value) { return value === true || ['*', 'yes', 'true'].includes(String(value || '').trim().toLowerCase()); }
+  function savedWifiFor(ssid) { return knownWifiNetworks.find((item) => item.ssid === ssid && item.uuid); }
+  function networkChangePending() { return !$('networkCheckpoint').hidden && !wifiAutoFinished; }
+  function checkpointDeadline(data, fallback = null) {
+    if (Number.isFinite(data?.expiresInSeconds) && data.expiresInSeconds >= 0) return Date.now() + data.expiresInSeconds * 1000;
+    if (data?.expiresAt) {
+      const absolute = new Date(data.expiresAt).getTime();
+      if (Number.isFinite(absolute)) return absolute;
+    }
+    return fallback;
+  }
+  function renderWifiScan() {
+    const list = $('wifiChoices'); list.replaceChildren();
+    if (!wifiScanResults.length) return;
+    const strongestBySSID = new Map();
+    for (const item of wifiScanResults) {
+      const previous = strongestBySSID.get(item.ssid);
+      const strongest = !previous || Number(item.signal || 0) > Number(previous.signal || 0) ? item : previous;
+      strongestBySSID.set(item.ssid, { ...strongest, inUse: wifiInUse(item.inUse) || wifiInUse(previous?.inUse) });
+    }
+    for (const item of strongestBySSID.values()) {
+      if (!item.ssid) continue;
+      const row = document.createElement('button'); row.type = 'button'; row.className = 'wifi-row'; row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(wifiSelection?.ssid === item.ssid));
+      const title = document.createElement('strong'); title.textContent = item.ssid;
+      const isSaved = !!savedWifiFor(item.ssid);
+      const meta = document.createElement('span'); meta.textContent = `${item.signal == null ? '信号未知' : `信号 ${item.signal}%`}${item.security ? ` · ${item.security}` : ' · 开放网络'}${isSaved ? ' · 已保存' : ''}${item.inUse ? ' · 当前连接' : ''}`;
+      if (wifiSecure(item.security)) { const lock = document.createElement('span'); lock.className = 'wifi-lock'; lock.setAttribute('aria-label', '加密网络'); lock.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#748195" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>'; meta.prepend(lock); }
+      row.append(title, meta); row.addEventListener('click', () => { if (wifiSelection?.ssid !== item.ssid) $('wifiPassword').value = ''; wifiSelection = item; wifiUseSaved = isSaved; renderWifiScan(); renderWifiSelection(); }); list.append(row);
+    }
+  }
+  function renderWifiSelection() {
+    const selection = $('wifiSelection'); selection.hidden = !wifiSelection;
+    if (!wifiSelection) return;
+    $('wifiSelectedName').textContent = wifiSelection.ssid;
+    $('wifiSelectedMeta').textContent = `${wifiSelection.security || '开放网络'}${wifiSelection.signal == null ? '' : ` · 信号 ${wifiSelection.signal}%`}`;
+    const secured = wifiSecure(wifiSelection.security);
+    const saved = savedWifiFor(wifiSelection.ssid);
+    $('wifiSavedNotice').hidden = !saved || !wifiUseSaved;
+    $('wifiPasswordLabel').hidden = !secured || (!!saved && wifiUseSaved);
+    $('wifiPassword').hidden = !secured || (!!saved && wifiUseSaved);
+    if (!secured) $('wifiPassword').value = '';
+      $('connectWifi').textContent = saved && wifiUseSaved ? '连接已保存网络' : wifiInUse(wifiSelection.inUse) ? '重新连接' : '连接此网络';
+    syncWifiCheckpointControls();
+  }
+  function updateIsBusy(state) {
+    return ['queued','running','checking','downloading','installing','verifying','recovering','applying','rolling_back'].includes(state.status) || ['checking','downloading','verifying','installing','applying','health_check','rolling_back','recovering'].includes(state.phase);
+  }
+  function renderUpdateState(state) {
+    updateState = state;
+    const busy = updateRequestBusy || updateIsBusy(state);
+    const available = state.available === true && !!state.availableVersion;
+    $('updateCurrent').textContent = state.currentVersion || '未提供';
+    $('updateAvailable').textContent = available ? state.availableVersion : (state.status === 'idle' ? '尚未检查' : state.status === 'failed' ? '尚未确认' : busy ? '检查中…' : '暂无新版本');
+    $('updateBadge').textContent = busy ? '处理中' : state.status === 'rolled_back' ? '已回滚' : state.status === 'failed' ? '检查或更新未完成' : available ? '发现新版本' : '应用更新';
+    $('updateBadge').classList.toggle('update-badge-error', ['failed','rolled_back'].includes(state.status));
+    $('updateNotes').textContent = state.notes || ''; $('updateNotes').hidden = !state.notes;
+    const bytes = Number(state.totalBytes || state.packageSize || 0);
+    $('updateSummary').textContent = [bytes ? `更新包 ${(bytes / 1048576).toFixed(1)} MiB` : '', state.requiresReboot ? '此更新需要重启设备' : '安装时重启相关应用服务'].filter(Boolean).join(' · ');
+    $('updateSummary').hidden = !available && !busy;
+    $('updateMessage').textContent = state.message || '点击检查更新，获取管理端已发布的新版本。';
+    $('updateProgress').hidden = !busy;
+    if (busy && state.progress == null) $('updateProgress').removeAttribute('value');
+    else $('updateProgress').value = Math.max(0, Math.min(100, Number(state.progress || 0)));
+    $('checkUpdate').disabled = busy || !caps.manage;
+    $('downloadUpdate').disabled = busy || !available || !!state.downloaded || !caps.manage;
+    $('installUpdate').disabled = busy || !available || !state.downloaded || !caps.manage;
+    $('cancelUpdate').hidden = !(state.status === 'downloading' || state.phase === 'downloading');
+    $('cancelUpdate').disabled = updateRequestBusy || !caps.manage;
+  }
+  async function refreshUpdateState() {
+    try { renderUpdateState(await request('updates', {signal: AbortSignal.timeout(8000)})); }
+    catch (error) { $('updateMessage').textContent = error.message || '无法读取更新状态'; }
+  }
+  function syncUpdatePolling() {
+    if (updateTimer) clearTimeout(updateTimer);
+    updateTimer = null;
+    if (activePage !== 'maintenance' || document.visibilityState !== 'visible') return;
+    void refreshUpdateState();
+    updateTimer = setTimeout(syncUpdatePolling, 5000);
+  }
+  async function requestUpdateAction(action) {
+    if (updateRequestBusy || !caps.manage) return;
+    const version = updateState.availableVersion;
+    if (['download','install'].includes(action) && (!updateState.available || !version)) return;
+    updateRequestBusy = true; renderUpdateState(updateState);
+    try {
+      await request(`updates/${action}`, {method: 'POST', body: JSON.stringify({version: version || ''}), signal: AbortSignal.timeout(12000)});
+      await refreshUpdateState();
+    } catch (error) { $('updateMessage').textContent = error.message || '更新请求失败'; }
+    finally { updateRequestBusy = false; renderUpdateState({...updateState, message: $('updateMessage').textContent}); }
+  }
+  $('checkUpdate').addEventListener('click', () => requestUpdateAction('check'));
+  $('downloadUpdate').addEventListener('click', () => requestUpdateAction('download'));
+  $('cancelUpdate').addEventListener('click', () => requestUpdateAction('cancel'));
+  $('installUpdate').addEventListener('click', () => {
+    if ($('installUpdate').disabled) return;
+    pendingInstallVersion = updateState.availableVersion;
+    $('installUpdateDescription').textContent = `将从 ${updateState.currentVersion || '当前版本'} 更新至 ${updateState.availableVersion}。${updateState.requiresReboot ? '此更新需要重启设备。' : ''}`;
+    $('installUpdateDialog').showModal();
+  });
+  $('dismissInstallUpdate').addEventListener('click', () => $('installUpdateDialog').close());
+  $('confirmInstallUpdate').addEventListener('click', () => { $('installUpdateDialog').close(); if (pendingInstallVersion !== updateState.availableVersion) { $('updateMessage').textContent = '可用版本已变化，请重新确认安装。'; return; } void requestUpdateAction('install'); });
+
+  async function loadKnownWifi() {
+    if (knownWifiBusy || knownWifiLoading || !(caps.manage || caps.read)) return;
+    knownWifiLoading = true;
+    try {
+      const result = await request('network/known-wifi', { signal: AbortSignal.timeout(10000) });
+      if (!knownWifiBusy) renderKnownWifi(Array.isArray(result.networks) ? result.networks : []);
+    } catch (error) { message('knownWifiStatus', error.message || '读取已保存网络失败。', true); }
+    finally { knownWifiLoading = false; }
+  }
+  function renderWifiConnection() {
+    const device = networkDevices.find((dev) => networkDeviceType(dev) === 'wifi');
+    const active = knownWifiNetworks.find((item) => item.active);
+    const connected = device?.state?.startsWith('connected') && device.wifiMode !== 'ap';
+    $('currentWifiStatus').textContent = !device ? '未检测到无线网卡' : device.wifiMode === 'ap' ? '维护热点已开启' : connected ? `已连接 · ${active?.ssid || device.connection || 'Wi-Fi'}${device.ipv4 ? ' · ' + device.ipv4 : ''}` : '尚未连接 Wi-Fi';
+    $('openKnownWifi').textContent = `已保存网络${knownWifiNetworks.length ? '（' + knownWifiNetworks.length + '）' : ''}`;
+  }
+  function renderKnownWifi(networks) {
+    knownWifiNetworks = networks;
+    renderWifiConnection();
+    if (wifiScanResults.length) renderWifiScan();
+    if (wifiSelection) renderWifiSelection();
+    const list = $('knownWifiList'); list.replaceChildren();
+    if (!networks.length) { list.textContent = '还没有保存的 Wi-Fi 网络。'; return; }
+    for (const item of networks) {
+      const row = document.createElement('div'); row.className = 'wifi-row known-wifi-row';
+      const details = document.createElement('div'); details.className = 'wifi-row-details';
+      const name = document.createElement('strong'); name.textContent = item.ssid || '未命名网络';
+      const meta = document.createElement('span'); meta.textContent = [item.active ? '已连接' : '已保存', item.autoconnect ? '自动连接' : '手动连接'].join(' · ');
+      details.append(name, meta);
+      const actions = document.createElement('div'); actions.className = 'wifi-row-actions';
+      const connect = document.createElement('button'); connect.type = 'button'; connect.className = 'secondary'; connect.textContent = item.active ? '已连接' : '连接'; connect.disabled = !!item.active || !caps.manage || networkChangePending(); connect.dataset.fixedDisabled = String(!!item.active || !caps.manage);
+      connect.addEventListener('click', () => connectKnownWifi(item));
+      const forget = document.createElement('button'); forget.type = 'button'; forget.className = 'secondary danger-button'; forget.textContent = '忘记'; forget.disabled = !caps.manage || networkChangePending(); forget.dataset.fixedDisabled = String(!caps.manage);
+      forget.addEventListener('click', () => forgetKnownWifi(item));
+      actions.append(connect, forget); row.append(details, actions); list.append(row);
+    }
+  }
+  async function connectKnownWifi(item) {
+    if (networkChangePending()) { message('knownWifiStatus', '请先确认或恢复上方待确认的网络更改。', true); return; }
+    if (knownWifiBusy || !item.uuid) return;
+    knownWifiBusy = true; setKnownWifiButtons(true);
+    try {
+      const result = await request('network/known-wifi', { method: 'POST', body: JSON.stringify({ action: 'connect', uuid: item.uuid }), signal: AbortSignal.timeout(15000) });
+      $('knownWifiDialog').close();
+      beginWifiAutoProgress(result, item.ssid);
+      message('knownWifiStatus', `正在连接“${item.ssid}”，成功后会自动保存，无需确认。`);
+    } catch (error) {
+      const target = $('knownWifiDialog').open ? 'knownWifiStatus' : 'wifiConnectStatus';
+      message(target, error.message || '连接已保存网络失败。', true);
+    }
+    finally { knownWifiBusy = false; setKnownWifiButtons(false); loadKnownWifi(); }
+  }
+  async function forgetKnownWifi(item) {
+    if (networkChangePending()) { message('knownWifiStatus', '请先确认或恢复上方待确认的网络更改。', true); return; }
+    const warning = item.active ? `Wi-Fi“${item.ssid}”当前正在连接，忘记后会立即断开终端网络。仍要忘记吗？` : `忘记 Wi-Fi“${item.ssid}”？终端将不再自动连接此网络。`;
+    if (knownWifiBusy || !item.uuid || !await confirmNetworkForget(warning)) return;
+    if (knownWifiBusy || networkChangePending()) return;
+    knownWifiBusy = true; setKnownWifiButtons(true);
+    let forgotten = false;
+    try {
+      await request('network/known-wifi', { method: 'POST', body: JSON.stringify({ action: 'forget', uuid: item.uuid }), signal: AbortSignal.timeout(15000) });
+      forgotten = true; message('knownWifiStatus', `已忘记“${item.ssid}”。`);
+    } catch (error) { message('knownWifiStatus', error.message || '忘记网络失败。', true); }
+    finally { knownWifiBusy = false; setKnownWifiButtons(false); if (forgotten) loadKnownWifi(); }
+  }
+  function setKnownWifiButtons(busy) { $('knownWifiList').querySelectorAll('button').forEach((button) => { button.disabled = busy || networkChangePending() || button.dataset.fixedDisabled === 'true'; }); }
+  function syncWifiCheckpointControls() {
+    const pending = networkChangePending();
+    $('connectWifi').disabled = pending || !caps.manage || !wifiSelection;
+    $('wifiApplyNetwork').disabled = pending || !caps.manage || !$('wifiNetDevice').value;
+    $('applyNetwork').disabled = pending || !caps.manage || !$('netDevice').value;
+    setKnownWifiButtons(knownWifiBusy);
   }
   function networkField(type, id) { return $(type === 'wifi' ? 'wifi' + id[0].toUpperCase() + id.slice(1) : id); }
   function populateNetworkConfig(type) {
@@ -493,7 +802,11 @@
     syncNetworkFields(type);
   }
   function syncNetworkFields(type) {
-    for (const input of networkField(type, 'staticFields').querySelectorAll('input')) input.disabled = networkField(type, 'netMode').value !== 'static';
+    networkField(type, 'netMode').syncChoice?.();
+    const fields = networkField(type, 'staticFields');
+    const isStatic = networkField(type, 'netMode').value === 'static';
+    fields.hidden = !isStatic;
+    for (const input of fields.querySelectorAll('input')) input.disabled = !isStatic;
   }
   function networkPrefix(value) {
     if (!value.includes('.')) { const prefix = Number(value || 24); if (Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) return prefix; }
@@ -507,21 +820,86 @@
     throw new Error('子网掩码格式不正确，例如 255.255.255.0 或 24');
   }
   function showCheckpoint(data) {
+    wifiAutoFinished = false;
+    $('networkCheckpoint').classList.remove('is-auto', 'is-auto-failed');
     $('networkCheckpoint').hidden = false;
+    $('checkpointKicker').textContent = '需要确认的网络更改';
+    $('checkpointTitle').textContent = '网络更改正在应用，请确认连接';
+    $('checkpointMessage').hidden = false;
+    $('checkpointMessage').textContent = '网络更改正在应用。终端可能断开并使用新的 IP 地址；请连接回同一网络，在新的终端地址打开此页面，再点击“连接正常，确认保存”。如果无法确认，系统会在倒计时结束后自动恢复原设置。';
+    $('checkpointManualActions').hidden = false;
+    $('confirmNetwork').hidden = false; $('restoreNetwork').hidden = false;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000));
       $('checkpointClock').textContent = remaining ? `剩余 ${remaining} 秒` : '确认时间已到，请等待系统恢复';
-      if (!remaining) { clearInterval(checkpointTimer); localStorage.removeItem(checkpointKey); $('networkCheckpoint').hidden = true; message('networkStatus', '网络确认期限已到，系统正在自动恢复此前配置。', true); }
+      if (!remaining) { clearInterval(checkpointTimer); localStorage.removeItem(checkpointKey); $('networkCheckpoint').hidden = true; syncWifiCheckpointControls(); message('networkStatus', '网络确认期限已到，系统正在自动恢复此前配置。', true); }
     };
-    clearInterval(checkpointTimer); tick(); checkpointTimer = setInterval(tick, 1000);
+    clearInterval(checkpointTimer); tick(); checkpointTimer = setInterval(tick, 1000); syncWifiCheckpointControls();
   }
   async function restoreNetworkCheckpoint() {
     try {
-      const saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null'); if (!saved?.token) return;
-      const state = await request(`network/confirm?token=${encodeURIComponent(saved.token)}`, { signal: AbortSignal.timeout(6000) });
-      if (state.pending) { if (state.expiresAt) saved.expiresAt = new Date(state.expiresAt).getTime(); localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); activatePage('network'); }
-      else localStorage.removeItem(checkpointKey);
+      let saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null');
+      const query = saved?.token ? `?token=${encodeURIComponent(saved.token)}` : '';
+      const state = await request(`network/confirm${query}`, { signal: AbortSignal.timeout(6000) });
+      const savedAuto = saved?.mode === 'auto' && saved.token;
+      const discoverPendingAuto = state.confirmationRequired === false && state.pending && state.token;
+      if ((savedAuto || discoverPendingAuto) && (saved?.token || state.token)) {
+        saved = { ...(saved || {}), token: state.token || saved?.token, mode: 'auto', ssid: state.ssid || saved?.ssid || '', expiresAt: checkpointDeadline(state, saved?.expiresAt || Date.now() + 90000) };
+        localStorage.setItem(checkpointKey, JSON.stringify(saved)); activatePage('network');
+        if (['connected', 'failed', 'expired'].includes(state.result)) finishWifiAuto(saved, state.result, state);
+        else if (state.pending === false) finishWifiAuto(saved, 'unknown', state);
+        else { showWifiAutoProgress(saved); pollWifiAuto(saved); }
+        return;
+      }
+      if (state.pending && (saved?.token || state.token)) {
+        saved = { ...(saved || {}), token: state.token || saved?.token, expiresAt: checkpointDeadline(state, saved?.expiresAt), address: state.address || saved?.address || '' };
+        localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); activatePage('network');
+      } else if (saved?.token) localStorage.removeItem(checkpointKey);
     } catch (_) { /* Keep the saved token for an explicit retry after reconnect. */ }
+  }
+  function showWifiAutoProgress(saved) {
+    clearInterval(checkpointTimer); clearTimeout(wifiAutoPollTimer); wifiAutoFinished = false;
+    $('networkCheckpoint').classList.add('is-auto'); $('networkCheckpoint').hidden = false;
+    $('checkpointKicker').textContent = 'Wi-Fi 自动连接'; $('checkpointTitle').textContent = '正在连接 Wi-Fi';
+    $('checkpointMessage').hidden = false;
+    $('checkpointClock').textContent = '';
+    $('checkpointMessage').textContent = `正在连接“${saved.ssid || 'Wi-Fi 网络'}”，成功后会自动保存，无需确认。关闭页面不会中断后台连接；如果终端地址改变，请通过新地址重新打开页面查看结果。`;
+    $('checkpointManualActions').hidden = true; $('confirmNetwork').hidden = true; $('restoreNetwork').hidden = true; syncWifiCheckpointControls();
+  }
+  function finishWifiAuto(saved, result, state = {}) {
+    clearTimeout(wifiAutoPollTimer); wifiAutoPollGeneration += 1; wifiAutoFinished = true;
+    localStorage.removeItem(checkpointKey); clearInterval(checkpointTimer);
+    $('networkCheckpoint').classList.add('is-auto'); $('networkCheckpoint').classList.toggle('is-auto-failed', result !== 'connected'); $('networkCheckpoint').hidden = false;
+    $('checkpointKicker').textContent = 'Wi-Fi 自动连接结果'; $('checkpointTitle').textContent = result === 'connected' ? 'Wi-Fi 已连接' : result === 'unknown' ? '无法获取连接结果' : result === 'expired' ? 'Wi-Fi 连接已超时' : 'Wi-Fi 连接失败';
+    $('checkpointManualActions').hidden = true; $('checkpointClock').textContent = '';
+    $('confirmNetwork').hidden = true; $('restoreNetwork').hidden = true;
+    $('checkpointMessage').hidden = false;
+    if (result === 'connected') $('checkpointMessage').textContent = `已连接并保存“${saved.ssid || state.ssid || 'Wi-Fi 网络'}”。`;
+    else if (result === 'unknown') $('checkpointMessage').textContent = '无法获取结果，请查看当前网络状态。关闭页面不会中断后台连接操作。';
+    else $('checkpointMessage').textContent = 'Wi-Fi 连接失败，系统正在恢复原有网络；如果没有可用 Wi-Fi，维护热点会自动恢复。请稍后重新连接终端。';
+    message('networkStatus', $('checkpointMessage').textContent, result !== 'connected');
+    syncWifiCheckpointControls();
+    refreshNetwork();
+  }
+  function pollWifiAuto(saved) {
+    const generation = ++wifiAutoPollGeneration;
+    const check = async () => {
+      if (generation !== wifiAutoPollGeneration || wifiAutoFinished) return;
+      try {
+        const state = await request(`network/confirm?token=${encodeURIComponent(saved.token)}`, { signal: AbortSignal.timeout(7000) });
+        if (generation !== wifiAutoPollGeneration || wifiAutoFinished) return;
+        if (['connected', 'failed', 'expired'].includes(state.result)) { finishWifiAuto({ ...saved, ssid: state.ssid || saved.ssid }, state.result, state); return; }
+        if (state.pending === false) { finishWifiAuto(saved, 'unknown', state); return; }
+        if (state.ssid && !saved.ssid) saved.ssid = state.ssid;
+        localStorage.setItem(checkpointKey, JSON.stringify({ ...saved, expiresAt: checkpointDeadline(state, saved.expiresAt) }));
+        $('checkpointMessage').textContent = `正在连接“${saved.ssid || 'Wi-Fi 网络'}”，成功后会自动保存，无需确认。页面关闭不会中断后台连接；终端地址改变后可从新地址查看结果。`;
+      } catch (_) {
+        $('checkpointMessage').textContent = `正在等待“${saved.ssid || 'Wi-Fi 网络'}”连接结果。页面关闭不会中断后台连接；终端恢复后可再次打开页面查看结果。`;
+      }
+      if (saved.expiresAt && Date.now() > saved.expiresAt + 15000) { finishWifiAuto(saved, 'unknown'); return; }
+      if (generation === wifiAutoPollGeneration && !wifiAutoFinished) wifiAutoPollTimer = setTimeout(check, 2000);
+    };
+    wifiAutoPollTimer = setTimeout(check, 0);
   }
   async function checkpointAction(confirmed) {
     const buttons = [$('confirmNetwork'), $('restoreNetwork')]; if (buttons.some((b) => b.disabled)) return;
@@ -531,19 +909,18 @@
     try {
       await request('network/confirm', { method: 'POST', body: JSON.stringify({ token: saved.token, confirmed }), signal: AbortSignal.timeout(10000) });
       localStorage.removeItem(checkpointKey); clearInterval(checkpointTimer); $('networkCheckpoint').hidden = true;
-      message('networkStatus', confirmed ? '网络配置已确认保存。' : '已请求恢复原网络配置。'); refreshNetwork();
+      syncWifiCheckpointControls(); message('networkStatus', confirmed ? '网络配置已确认保存。' : '已请求恢复原网络配置。'); refreshNetwork();
     } catch (error) { message('networkStatus', error.message || '操作失败，请重试。', true); }
     finally { setBusy(buttons, false); }
   }
-  $('newAddressLink').addEventListener('click', () => {
-    let saved; try { saved = JSON.parse(localStorage.getItem(checkpointKey) || 'null'); } catch (_) { saved = null; }
-    const host = saved?.address || $('netAddress').value.trim();
-    if (!saved?.token || !host) { message('networkStatus', '请先在 IPv4 地址中填写新地址并应用网络更改。', true); return; }
-    const url = platform ? new URL(location.href) : new URL(location.pathname + location.search, `${location.protocol}//${host}${location.port ? `:${location.port}` : ''}`);
-    url.hash = new URLSearchParams({ 'network-token': saved.token }).toString();
-    const link = $('checkpointLink'); link.href = url.href; link.textContent = `打开新地址确认页面：${url.href}`; link.hidden = false;
-    message('networkStatus', '在新终端地址打开下面的链接，即可继续确认或恢复。');
-  });
+  function beginWifiAutoProgress(result, ssid) {
+    if (!result?.token) throw new Error('连接请求已提交，但服务器没有返回连接状态凭据。连接仍可能在后台处理，请检查当前网络状态。');
+    const saved = { token: result.token, mode: 'auto', ssid, expiresAt: checkpointDeadline(result, Date.now() + 90000) };
+    localStorage.setItem(checkpointKey, JSON.stringify(saved)); showWifiAutoProgress(saved); activatePage('network');
+    $('networkCheckpoint').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (['connected', 'failed', 'expired'].includes(result.result)) finishWifiAuto(saved, result.result, result);
+    else pollWifiAuto(saved);
+  }
   $('confirmNetwork').addEventListener('click', () => checkpointAction(true));
   $('restoreNetwork').addEventListener('click', () => checkpointAction(false));
   $('refreshNetwork').addEventListener('click', refreshNetwork);
@@ -558,51 +935,80 @@
         const body = { type, device: networkField(type, 'netDevice').value, mode: networkField(type, 'netMode').value, address: networkField(type, 'netAddress').value.trim(), prefix: networkPrefix(networkField(type, 'netPrefix').value.trim()), gateway: networkField(type, 'netGateway').value.trim(), dns };
         if (type === 'wifi') { const dev = networkDevices.find((item) => item.device === body.device); body.ssid = dev?.ssid || ''; body.password = ''; }
         const result = await request('network/apply', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-        if (result.token && result.expiresAt) { const saved = { token: result.token, expiresAt: new Date(result.expiresAt).getTime(), address: body.mode === 'static' ? body.address : '' }; localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); }
+        const expiresAt = checkpointDeadline(result);
+        if (result.token && expiresAt) { const saved = { token: result.token, expiresAt, address: body.mode === 'static' ? body.address : '' }; localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); $('networkCheckpoint').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
         message(type + 'ApplyStatus', '网络更改已提交，请在重新连通后确认。');
       } catch (error) { message(type + 'ApplyStatus', error.message || '应用网络配置失败。', true); }
-      finally { button.disabled = false; }
+      finally { syncWifiCheckpointControls(); }
     });
   }
   $('connectWifi').addEventListener('click', async () => {
     const button = $('connectWifi');
-    const device = $('wifiNetDevice').value;
-    if (button.disabled || !caps.manage || !device) return;
+    if (networkChangePending()) { message('wifiConnectStatus', '请先确认或恢复上方待确认的网络更改。', true); return; }
+    if (button.disabled || !caps.manage || !wifiSelection) return;
+    const saved = savedWifiFor(wifiSelection.ssid);
+    if (saved && wifiUseSaved) { connectKnownWifi(saved); return; }
     button.disabled = true;
     try {
-      const body = { type: 'wifi', device, mode: 'dhcp', prefix: 24, dns: [], ssid: $('wifiNetwork').value.trim(), password: $('wifiPassword').value };
+      const device = $('wifiNetDevice').value;
+      const body = { type: 'wifi', device, mode: 'dhcp', prefix: 24, dns: [], ssid: wifiSelection.ssid, password: wifiSecure(wifiSelection.security) ? $('wifiPassword').value : '', autoConfirm: true, hidden: !!wifiSelection.manual };
       const result = await request('network/apply', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
       $('wifiPassword').value = '';
-      if (result.token && result.expiresAt) { const saved = { token: result.token, expiresAt: new Date(result.expiresAt).getTime(), address: '' }; localStorage.setItem(checkpointKey, JSON.stringify(saved)); showCheckpoint(saved); }
-      message('wifiConnectStatus', '正在连接，请在重新连通后确认。');
+      beginWifiAutoProgress(result, wifiSelection.ssid);
+      message('wifiConnectStatus', '正在连接；成功后自动保存，无需确认。');
     } catch (error) { message('wifiConnectStatus', error.message || '连接失败。', true); }
-    finally { button.disabled = false; }
+    finally { syncWifiCheckpointControls(); }
   });
   $('scanWifi').addEventListener('click', async () => {
     const button = $('scanWifi'); button.disabled = true;
     try {
-      const result = await request('network/wifi', { signal: AbortSignal.timeout(25000) }); const select = $('wifiChoices'); select.replaceChildren();
-      for (const item of result.networks || []) { if (!item.ssid) continue; const o = document.createElement('option'); o.value = item.ssid; o.label = `${item.ssid} · ${item.signal ?? '—'}%${item.security ? ` · ${item.security}` : ''}${item.inUse ? ' · 当前连接' : ''}`; select.append(o); }
-      message('wifiStatus', result.networks?.length ? `发现 ${result.networks.length} 个网络。` : '没有发现 Wi-Fi 网络。');
+      const device = $('wifiNetDevice').value;
+      const result = await request(`network/wifi${device ? '?device=' + encodeURIComponent(device) : ''}`, { signal: AbortSignal.timeout(25000) }); wifiScanResults = (result.networks || []).filter((item) => item.ssid);
+      if (!wifiScanResults.some((item) => item.ssid === wifiSelection?.ssid)) { wifiSelection = null; $('wifiPassword').value = ''; }
+      renderWifiScan(); renderWifiSelection();
+      const count = $('wifiChoices').children.length;
+      message('wifiStatus', count ? `发现 ${count} 个网络。选择一个网络后再连接。` : '没有发现 Wi-Fi 网络，请重试或确认终端附近有可用网络。');
     } catch (error) { message('wifiStatus', error.message || '扫描失败。', true); }
     finally { button.disabled = false; }
   });
+  $('showManualWifi').addEventListener('click', () => { $('manualWifiForm').hidden = false; $('manualWifiSSID').focus(); });
+  $('cancelManualWifi').addEventListener('click', () => { $('manualWifiForm').hidden = true; });
+  $('useManualWifi').addEventListener('click', () => {
+    const ssid = $('manualWifiSSID').value;
+    if (!ssid) { message('wifiConnectStatus', '请输入 Wi-Fi 网络名称。', true); $('manualWifiSSID').focus(); return; }
+    $('wifiPassword').value = ''; wifiUseSaved = !!savedWifiFor(ssid);
+    wifiSelection = { ssid, security: $('manualWifiSecurity').value === 'open' ? 'open' : 'WPA2', signal: null, inUse: false, manual: true };
+    $('manualWifiForm').hidden = true; renderWifiSelection();
+  });
+  $('openKnownWifi').addEventListener('click', () => { $('knownWifiDialog').showModal(); loadKnownWifi(); });
+  $('closeKnownWifi').addEventListener('click', () => $('knownWifiDialog').close());
+  $('knownWifiDialog').addEventListener('click', (event) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    if (event.target === event.currentTarget && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)) event.currentTarget.close();
+  });
+  $('refreshKnownWifi').addEventListener('click', loadKnownWifi);
   async function hotspotAction(action) {
     const buttons = [$('startHotspot'), $('stopHotspot'), $('revealHotspot')]; if (hotspotBusy) return;
+    if (networkChangePending() && action !== 'credentials') { message('hotspotMessage', 'Wi-Fi 正在切换或等待网络确认，请稍后再操作热点。', true); return; }
     hotspotBusy = true;
+    hotspotGeneration += 1;
+    $('hotspotCredentials').textContent = ''; $('hotspotCredentials').hidden = true;
     setBusy(buttons, true);
     try {
       const timeout = action === 'start' ? 60000 : 15000;
       const result = await request('network/hotspot', { method: 'POST', body: JSON.stringify({ action, interface: $('hotspotInterface').value }), signal: AbortSignal.timeout(timeout) });
-      if (action === 'credentials') { $('hotspotCredentials').textContent = `网络：${result.ssid || '未提供'}　密码：${result.password || '未提供'}`; $('hotspotCredentials').hidden = false; }
+      if (action === 'credentials' && result.active) { $('hotspotCredentials').textContent = `网络：${result.ssid || '未提供'}　密码：${result.password || '未提供'}`; $('hotspotCredentials').hidden = false; }
       else $('hotspotCredentials').hidden = true;
       message('hotspotMessage', action === 'start' ? '热点已开启。' : action === 'stop' ? '热点已关闭。' : '凭据仅在本次操作后显示。');
     } catch (error) { message('hotspotMessage', error.message || '热点操作失败。', true); }
     finally { hotspotBusy = false; setBusy(buttons, false); await refreshHotspot(); }
   }
   async function refreshHotspot() {
-    try { const state = await request('network/hotspot', { signal: AbortSignal.timeout(8000) }); const node = $('hotspotStatus'); node.textContent = state.supported ? `${state.active ? '已开启' : '已关闭'}${state.interface ? ` · ${state.interface}` : ''}${state.ssid ? ` · ${state.ssid}` : ''}${state.address ? ` · ${state.address}` : ''}` : '此设备不支持维护热点。请连接以太网，或使用现有 Wi-Fi 接入设备。'; const select = $('hotspotInterface'); const prior = select.value; select.replaceChildren(); const available = (state.interfaces || []).filter((i) => i.ap); for (const iface of available) { const option = document.createElement('option'); option.value = iface.name; option.textContent = iface.name; select.append(option); } if ([...select.options].some((o) => o.value === prior)) select.value = prior; else if (state.interface) select.value = state.interface; for (const id of ['startHotspot','stopHotspot','revealHotspot']) $(id).disabled = !state.supported || !caps.manage || hotspotBusy; $('startHotspot').disabled ||= !!state.active || !available.length; $('stopHotspot').disabled ||= !state.active; $('revealHotspot').disabled ||= !available.length; }
-    catch (error) { $('hotspotStatus').textContent = error.message || '无法读取热点状态。'; }
+    if (hotspotBusy) return;
+    const generation = ++hotspotGeneration;
+    try { const state = await request('network/hotspot', { signal: AbortSignal.timeout(8000) });
+      if (generation !== hotspotGeneration || hotspotBusy) return; const node = $('hotspotStatus'); node.textContent = state.supported ? `${state.active ? '已开启' : '已关闭'}${state.interface ? ` · ${state.interface}` : ''}${state.ssid ? ` · ${state.ssid}` : ''}` : '此设备不支持维护热点。请连接以太网，或使用现有 Wi-Fi 接入设备。'; const select = $('hotspotInterface'); const prior = select.value; select.replaceChildren(); const available = (state.interfaces || []).filter((i) => i.ap); for (const iface of available) { const option = document.createElement('option'); option.value = iface.name; option.textContent = iface.name; select.append(option); } if ([...select.options].some((o) => o.value === prior)) select.value = prior; else if (state.interface) select.value = state.interface; for (const id of ['startHotspot','stopHotspot','revealHotspot']) $(id).disabled = !state.supported || !caps.manage || hotspotBusy || (networkChangePending() && id !== 'revealHotspot'); $('startHotspot').disabled ||= !!state.active || !available.length; $('stopHotspot').disabled ||= !state.active; $('revealHotspot').disabled ||= !state.active || !available.length; if (!state.active) { $('hotspotCredentials').textContent = ''; $('hotspotCredentials').hidden = true; } }
+    catch (error) { if (generation === hotspotGeneration && !hotspotBusy) $('hotspotStatus').textContent = error.message || '无法读取热点状态。'; }
   }
   $('startHotspot').addEventListener('click', () => hotspotAction('start'));
   $('stopHotspot').addEventListener('click', () => hotspotAction('stop'));
@@ -929,7 +1335,7 @@
     if (remoteQueue.length > 128) { stopScreenshotInput(); return; }
     connectScreenshotInput(); flushRemoteInputQueue();
   }
-  document.addEventListener('visibilitychange', () => { syncAgentStatusPolling(true); syncNetworkPolling(true); syncRemoteDisplay(remotePageVisible()); });
+  document.addEventListener('visibilitychange', () => { syncAgentStatusPolling(true); syncNetworkPolling(true); syncUpdatePolling(); syncRemoteDisplay(remotePageVisible()); });
 
   load();
 })();

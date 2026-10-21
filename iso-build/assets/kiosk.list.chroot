@@ -18,6 +18,8 @@ xinit
 openbox
 chromium
 network-manager
+systemd-timesyncd
+tzdata
 wpasupplicant
 dbus-x11
 polkitd

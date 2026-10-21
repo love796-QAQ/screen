@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 import os
+import shutil
 from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
@@ -13,6 +14,38 @@ spec.loader.exec_module(guard)
 
 
 class InstallerSafetyTests(unittest.TestCase):
+    def test_manual_package_installs_clock_defaults_or_reports_missing_package(self):
+        text = (BASE / 'manual-package.sh').read_text()
+        for required in ('rootfs is missing systemd-timesyncd',
+                         '/etc/systemd/timesyncd.conf', 'NTP=ntp.aliyun.com',
+                         '/usr/share/zoneinfo/Asia/Shanghai', 'localhost.localdomain',
+                         'verify-runtime.py'):
+            self.assertIn(required, text)
+        self.assertLess(text.index('rootfs is missing systemd-timesyncd'),
+                        text.index('verify-runtime.py'))
+
+    @unittest.skipUnless(shutil.which('sh'), 'requires POSIX sh')
+    def test_installed_hosts_uses_target_hostname_and_keeps_custom_entries(self):
+        text = (BASE / 'assets/kiosk-install').read_text()
+        start = text.index('target_hostname=$(tr -d')
+        block = text[start:text.index('\nroot_uuid=', start)]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'etc').mkdir()
+            (root / 'etc/hostname').write_text('screen-floor-2\n')
+            (root / 'etc/hosts').write_text(
+                '127.0.0.1 localhost loopback-alias\n127.0.1.1 old-name localhost\n'
+                '192.0.2.5 service.internal service\n::1 localhost ip6-localhost\n')
+            result = subprocess.run(['sh', '-c', block.replace('/mnt', str(root)) + '\n'],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hosts = (root / 'etc/hosts').read_text()
+            self.assertIn('127.0.1.1 screen-floor-2 localhost.localdomain localhost', hosts)
+            self.assertIn('127.0.0.1 localhost loopback-alias', hosts)
+            self.assertIn('192.0.2.5 service.internal service', hosts)
+            self.assertIn('::1 localhost ip6-localhost', hosts)
+            self.assertNotIn('old-name', hosts)
+
     def test_existing_system_inspection_errors_never_start_installation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

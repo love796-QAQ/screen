@@ -1,154 +1,141 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" media="(max-width: 700px)" content="#f6f8fb">
-  <meta name="theme-color" media="(min-width: 701px)" content="#ffffff">
-  <base href="./">
-  <title>终端设置</title>
-  <link rel="stylesheet" href="style.css">
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport"/>
+<meta content="light" name="color-scheme"/>
+<meta content="#f6f8fb" media="(max-width: 700px)" name="theme-color"/>
+<meta content="#ffffff" media="(min-width: 701px)" name="theme-color"/>
+<base href="./"/>
+<title>终端设置</title>
+<link href="style.css" rel="stylesheet"/>
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar">
-      <a class="brand" href="#" aria-label="大屏终端设置首页">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"></rect><path d="M9 20h6M12 16v4"></path></svg></span>
-        <span><strong>大屏控制</strong><small>终端设置</small></span>
-        <span class="mobile-device-ip">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg>
-          <span>设备 IP</span><strong id="mobileIp">读取中…</strong><small id="mobileHostname"></small>
-        </span>
-      </a>
-      <nav class="primary-nav" aria-label="设置分区">
-        <button class="nav-item" type="button" data-page="screen" aria-controls="page-screen" aria-current="page">
-          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="13" rx="2"></rect><path d="M8 20h8M12 17v3"></path></svg><span>大屏设置</span>
-        </button>
-        <button class="nav-item" type="button" data-page="maintenance" aria-controls="page-maintenance">
-          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"></path><path d="m19 13.5 1.2.9-1.5 2.6-1.4-.6a7.8 7.8 0 0 1-1.4.8l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.8l-1.3.6-1.5-2.6 1.2-.9a7 7 0 0 1 0-1.7l-1.2-.9 1.5-2.6 1.3.6a7.8 7.8 0 0 1 1.5-.8l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.4.8l1.4-.6 1.5 2.6-1.2.9a7 7 0 0 1 0 1.7Z" transform="translate(-1 -1)"></path></svg><span>设备维护</span>
-        </button>
-        <button class="nav-item" type="button" data-page="network" aria-controls="page-network"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="6" rx="1"></rect><path d="M12 9v5M5 14h14M5 14v3M12 14v3M19 14v3"></path><path d="M3 17h4v4H3zM10 17h4v4h-4zM17 17h4v4h-4z"></path></svg><span>网络设置</span></button>
-        <button class="nav-item" type="button" data-page="remote" aria-controls="page-remote"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 17v4M9 8l6 3-6 3z"></path></svg><span>远程大屏</span></button>
-      </nav>
-      <section class="sidebar-device" aria-label="设备身份">
-        <div class="side-version"><span>终端版本</span><b id="sideVersion">读取中</b></div>
-      </section>
-    </aside>
+<div class="app-shell">
+<aside class="sidebar">
+<a aria-label="大屏终端设置首页" class="brand" href="#">
+<span aria-hidden="true" class="brand-mark"><svg viewbox="0 0 24 24"><rect height="12" rx="2" width="16" x="4" y="4"></rect><path d="M9 20h6M12 16v4"></path></svg></span>
+<span><strong>大屏控制</strong><small>终端设置</small></span>
+<span class="mobile-device-ip">
+<svg aria-hidden="true" viewbox="0 0 24 24"><rect height="13" rx="2" width="17" x="3.5" y="4"></rect><path d="M8 20h8M12 17v3"></path></svg>
+<span>设备 IP</span><strong id="mobileIp">读取中…</strong><small id="mobileHostname"></small>
+</span>
+</a>
+<nav aria-label="设置分区" class="primary-nav">
+<button aria-controls="page-screen" aria-current="page" class="nav-item" data-page="screen" type="button">
+<svg aria-hidden="true" class="nav-icon" viewbox="0 0 24 24"><rect height="13" rx="2" width="17" x="3.5" y="4"></rect><path d="M8 20h8M12 17v3"></path></svg><span>大屏设置</span>
+</button>
+<button aria-controls="page-maintenance" class="nav-item" data-page="maintenance" type="button">
+<svg aria-hidden="true" class="nav-icon" viewbox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"></path><path d="m19 13.5 1.2.9-1.5 2.6-1.4-.6a7.8 7.8 0 0 1-1.4.8l-.2 1.5h-3l-.3-1.5a7.8 7.8 0 0 1-1.5-.8l-1.3.6-1.5-2.6 1.2-.9a7 7 0 0 1 0-1.7l-1.2-.9 1.5-2.6 1.3.6a7.8 7.8 0 0 1 1.5-.8l.3-1.5h3l.2 1.5a7.8 7.8 0 0 1 1.4.8l1.4-.6 1.5 2.6-1.2.9a7 7 0 0 1 0 1.7Z" transform="translate(-1 -1)"></path></svg><span>设备维护</span>
+</button>
+<button aria-controls="page-network" class="nav-item" data-page="network" type="button"><svg aria-hidden="true" class="nav-icon" viewbox="0 0 24 24"><rect height="6" rx="1" width="8" x="8" y="3"></rect><path d="M12 9v5M5 14h14M5 14v3M12 14v3M19 14v3"></path><path d="M3 17h4v4H3zM10 17h4v4h-4zM17 17h4v4h-4z"></path></svg><span>网络设置</span></button>
+<button aria-controls="page-remote" class="nav-item" data-page="remote" type="button"><svg aria-hidden="true" class="nav-icon" viewbox="0 0 24 24"><rect height="13" rx="2" width="18" x="3" y="4"></rect><path d="M8 21h8M12 17v4M9 8l6 3-6 3z"></path></svg><span>远程大屏</span></button>
+</nav>
+<section aria-label="设备身份" class="sidebar-device">
+<div class="side-version"><span>终端版本</span><b id="sideVersion">读取中</b></div>
+</section>
+</aside>
+<div class="main-column">
+<header class="topbar">
+<div class="page-heading">
+<div class="eyebrow">SCREEN KIOSK / CONTROL</div>
+<h1 id="pageTitle">大屏设置</h1>
+<p id="pageDescription">管理当前大屏网址与设备信息。</p>
+</div>
+<div aria-label="终端摘要" class="top-device">
+<span class="top-device-label">设备 IP</span>
+<strong id="topIp">读取中…</strong>
+<span id="topHostname">终端信息加载中</span>
+</div>
+</header>
+<div aria-live="polite" class="page-status" hidden="" id="pageStatus" role="status"></div>
+<main class="workspace">
+<section aria-labelledby="pageTitle" class="page-section" id="page-screen">
+<div class="content-grid settings-grid">
+<div class="primary-column">
+<section class="card current-card">
+<div class="section-kicker">当前配置</div>
+<div class="current-heading">
+<div>
+<h2>启动页面</h2>
+<p>设备启动和重新加载时打开的网址。</p>
+</div>
+<span class="state-badge" id="urlState">读取中</span>
+</div>
+<div class="current-url" id="currentUrl">正在读取网址…</div>
+</section>
+<section class="card editor-card" id="kioskSection">
+<div class="card-heading">
+<div><div class="section-kicker">编辑设置</div><h2>启动地址</h2></div>
+</div>
+<label for="kioskUrl">完整网址</label>
+<input autocomplete="url" id="kioskUrl" inputmode="url" placeholder="https://example.org" type="url"/>
+<div class="form-hint">留空保存会显示本地配置提示页。</div>
+<div class="form-actions">
+<button class="primary" id="saveKiosk" type="button">保存并重新加载</button>
+<span aria-live="polite" class="inline-status" id="kioskStatus" role="status"></span>
+</div>
+</section>
+<section class="notice-card" hidden="" id="readonlyNotice">
+<strong>只读访问</strong><span>当前账号可以查看终端与网址信息，没有修改大屏设置的权限。</span>
+</section>
+</div>
+</div>
+</section>
+<section aria-labelledby="pageTitle" class="page-section" hidden="" id="page-maintenance"><div class="cards-grid maintenance-cards"><div class="card-column"><section class="card" id="updatesSection"><div class="card-heading"><div><div class="section-kicker">应用维护</div><h2>系统更新</h2></div><span class="state-badge" id="updateBadge">尚未检查</span></div><p>从已配置的管理端获取应用更新，保留网址、网络和设备身份。不会自动安装。</p><div class="update-versions"><div><span>当前版本</span><strong id="updateCurrent">读取中…</strong></div><div><span>可用版本</span><strong id="updateAvailable">尚未检查</strong></div></div><p class="form-hint" id="updateSummary"></p><p class="update-notes" hidden="" id="updateNotes"></p><progress aria-label="更新进度" hidden="" id="updateProgress" max="100" value="0"></progress><p aria-live="polite" id="updateMessage" role="status">点击检查更新，获取管理端已发布的新版本。</p><div class="form-actions"><button class="secondary" id="checkUpdate" type="button">检查更新</button><button class="secondary" disabled="" id="downloadUpdate" type="button">下载更新</button><button class="primary" disabled="" id="installUpdate" type="button">安装更新</button><button class="secondary" hidden="" id="cancelUpdate" type="button">取消下载</button></div><p class="form-hint">下载可在后台继续。安装会短暂中断大屏与管理连接，完成后重新打开本页查看结果。</p></section><section class="card maintenance-card" id="cacheSection">
+<div class="section-kicker">浏览器维护</div>
+<h2>清理网页缓存</h2>
+<p>清理缓存的网页资源，保留登录状态和网站本地配置。大屏画面会短暂中断后恢复。</p>
+<div class="form-actions">
+<button class="secondary" id="clearCache" type="button">清理缓存并重新打开大屏</button>
+<span aria-live="polite" class="inline-status" id="cacheStatus" role="status"></span>
+</div>
+</section></div><div class="card-column"><section class="card agent-card" id="agentSection">
+<div class="section-kicker">连接配置</div>
+<h2>运维平台地址</h2>
+<p>更新终端连接的运维服务端。保存后终端会重新连接。</p>
+<div aria-live="polite" class="agent-state">
+<div><span>连接状态</span><strong data-state="unknown" id="agentConnectionState">状态未知</strong></div>
+<div><span>绑定状态</span><strong data-state="unknown" id="agentBindingState">暂无法确认</strong></div>
+</div>
+<label for="agentUrl">服务端网址</label>
+<input autocomplete="url" id="agentUrl" inputmode="url" placeholder="https://ops.example.org" type="url"/>
+<div class="form-actions">
+<button class="primary" id="saveAgent" type="button">保存并重新连接</button>
+<span aria-live="polite" class="inline-status" id="agentStatus" role="status"></span>
+</div>
+</section><section aria-labelledby="clockTitle" class="card clock-card" id="clockSection"><h2>系统信息</h2><div class="system-version-line"><span>终端版本</span><strong id="systemVersion">读取中…</strong></div><div class="card-heading"><div><div class="section-kicker">设备时间</div><h2 id="clockTitle">时钟状态</h2></div><span class="clock-state" id="clockNtpState" role="status">正在读取…</span></div><div class="clock-readings"><div class="clock-reading"><span>终端设备时间</span><strong id="deviceClock">读取中…</strong><small id="deviceTimezone"></small></div><div class="clock-reading"><span>当前手机/电脑时间</span><strong id="browserClock">读取中…</strong><small>以此浏览器当前时间为准</small></div></div><details class="clock-extra"><summary>自动校时详情</summary><div class="clock-details"><span id="clockNtpEnabled">NTP：读取中…</span><span id="clockNtpSync">同步状态：读取中…</span><span id="clockNtpServer">默认 NTP 服务器：ntp.aliyun.com</span></div></details><p class="form-hint">设备时间不准确时，可与当前手机或电脑同步。请先确认本机时间正确。</p><div class="form-actions"><button class="primary" id="syncClock" type="button">与当前手机/电脑时间同步</button><span aria-live="polite" class="inline-status" id="clockStatus" role="status"></span></div></section></div></div></section>
 
-    <div class="main-column">
-      <header class="topbar">
-        <div class="page-heading">
-          <div class="eyebrow">SCREEN KIOSK / CONTROL</div>
-          <h1 id="pageTitle">大屏设置</h1>
-          <p id="pageDescription">管理当前大屏网址与设备信息。</p>
-        </div>
-        <div class="top-device" aria-label="终端摘要">
-          <span class="top-device-label">设备 IP</span>
-          <strong id="topIp">读取中…</strong>
-          <span id="topHostname">终端信息加载中</span>
-        </div>
-      </header>
+        <section aria-labelledby="pageTitle" class="page-section" hidden="" id="page-network"><section class="card network-checkpoint-banner" hidden="" id="networkCheckpoint"><div class="section-kicker" id="checkpointKicker">需要确认的网络更改</div><h2 id="checkpointTitle">网络更改正在应用，请确认连接</h2><p id="checkpointMessage">连接恢复后，请打开新的终端地址并点击“连接正常，确认保存”。确认前系统会自动回滚；如果终端无法重新连接，请等待回滚完成。</p><div class="form-actions" id="checkpointManualActions"><button class="primary" id="confirmNetwork" type="button">连接正常，确认保存</button><button class="secondary" id="restoreNetwork" type="button">恢复原配置</button><strong id="checkpointClock"></strong></div></section><section class="card interface-card" id="networkStatusCard"><h2>当前连接</h2><p class="connection-overview" id="networkConnectionSummary">正在读取连接状态…</p><details id="interfaceDetails"><summary><span>完整接口详情</span><span class="detail-count" id="networkDeviceCount"></span></summary><div class="details-toolbar"><button class="secondary" id="refreshNetwork" type="button">刷新</button></div><div aria-live="polite" class="network-devices" id="networkDevices">正在读取网络接口…</div></details></section><div class="cards-grid network-cards"><div class="card-column"><section class="card" id="wifiConnectConfig"><div class="card-heading wifi-heading"><div><div class="section-kicker">无线连接</div><h2>Wi-Fi</h2></div><button aria-controls="knownWifiDialog" aria-haspopup="dialog" class="secondary" id="openKnownWifi" type="button">已保存网络</button></div><p class="wifi-current" id="currentWifiStatus" role="status">正在读取连接状态…</p><div id="wifiConnectTools"><div class="wifi-nearby-heading"><h3>附近网络</h3><button class="secondary" id="scanWifi" type="button">扫描</button></div><p hidden="" id="wifiConnectUnavailable">未检测到无线网卡。</p><p aria-live="polite" class="form-hint" id="wifiStatus" role="status">点击扫描查找附近网络。</p><div aria-label="附近的 Wi-Fi" class="wifi-list" id="wifiChoices" role="listbox"></div><button class="secondary manual-wifi-toggle" id="showManualWifi" type="button">其他网络…</button><div class="wifi-manual-form" hidden="" id="manualWifiForm"><label for="manualWifiSSID">网络名称（SSID）</label><input autocomplete="off" id="manualWifiSSID" placeholder="输入 Wi-Fi 名称（支持隐藏网络）"/><label for="manualWifiSecurity">安全方式</label><select id="manualWifiSecurity"><option value="secured">需要密码</option><option value="open">开放网络</option></select><div class="form-actions"><button class="primary" id="useManualWifi" type="button">继续</button><button class="secondary" id="cancelManualWifi" type="button">取消</button></div></div><div class="wifi-selection" hidden="" id="wifiSelection"><div><strong id="wifiSelectedName"></strong><span class="form-hint" id="wifiSelectedMeta"></span></div><p class="form-hint" hidden="" id="wifiSavedNotice">此网络已保存，可直接使用已保存的密码连接。</p><label for="wifiPassword" id="wifiPasswordLabel">密码</label><input autocomplete="new-password" id="wifiPassword" placeholder="输入 Wi-Fi 密码" type="password"/><div class="form-actions"><button class="primary" id="connectWifi" type="button">连接此网络</button><span aria-live="polite" class="inline-status" id="wifiConnectStatus" role="status"></span></div></div></div><details class="parameter-details" id="wifiParameters"><summary>无线 IP 参数</summary><section class="wireless-parameters" id="wifiConfig"><div class="section-kicker">连接配置</div><h2>无线网络参数</h2><p hidden="" id="wifiUnavailable">未检测到无线网卡，暂时无法配置。</p><fieldset class="network-fields" id="wifiFields"><select aria-hidden="true" hidden="" id="wifiNetDevice"></select><p class="form-hint" id="wifiConnectionSummary"></p><label for="wifiNetMode">地址方式</label><select id="wifiNetMode"><option value="dhcp">自动获取（DHCP）</option><option value="static">手动设置（静态）</option></select><div class="address-fields" hidden="" id="wifiStaticFields"><div class="address-field"><label for="wifiNetAddress">IP 地址</label><input id="wifiNetAddress" inputmode="decimal" placeholder="192.168.1.20"/></div><div class="address-field"><label for="wifiNetPrefix">子网掩码</label><input id="wifiNetPrefix" inputmode="decimal" placeholder="255.255.255.0 或 24" value="24"/></div><div class="address-field"><label for="wifiNetGateway">网关</label><input id="wifiNetGateway" inputmode="decimal" placeholder="192.168.1.1"/></div><div class="address-field"><label for="wifiNetDns">DNS</label><input id="wifiNetDns" inputmode="decimal" placeholder="192.168.1.1, 1.1.1.1"/></div></div><p>应用后请在重新连通时确认；未确认会自动恢复此前设置。</p><div class="form-actions"><button class="primary" id="wifiApplyNetwork" type="button">保存</button><span class="inline-status" id="wifiApplyStatus" role="status"></span></div></fieldset></section></details></section><section class="card" id="hotspotCard"><div class="section-kicker">临时维护网络</div><h2>维护热点</h2><p>热点仅用于临时维护连接。密码不会自动显示。</p><div class="network-devices" id="hotspotStatus">正在读取热点状态…</div><select aria-hidden="true" hidden="" id="hotspotInterface"></select><div class="form-actions"><button class="primary" id="startHotspot" type="button">开启热点</button><button class="secondary" id="stopHotspot" type="button">关闭热点</button><button class="secondary" id="revealHotspot" type="button">显示热点凭据</button></div><p class="credential-box" hidden="" id="hotspotCredentials"></p><span aria-live="polite" class="inline-status" id="hotspotMessage" role="status"></span></section></div><div class="card-column"><section class="card" id="ethernetConfig"><div class="section-kicker">连接配置</div><h2>有线网络参数</h2><p hidden="" id="ethernetUnavailable">未检测到有线网卡，暂时无法配置。</p><fieldset class="network-fields" id="ethernetFields"><select aria-hidden="true" hidden="" id="netDevice"></select><p class="form-hint" id="connectionSummary"></p><label for="netMode">地址方式</label><select id="netMode"><option value="dhcp">自动获取（DHCP）</option><option value="static">手动设置（静态）</option></select><div class="address-fields" hidden="" id="staticFields"><div class="address-field"><label for="netAddress">IP 地址</label><input id="netAddress" inputmode="decimal" placeholder="192.168.1.20"/></div><div class="address-field"><label for="netPrefix">子网掩码</label><input id="netPrefix" inputmode="decimal" placeholder="255.255.255.0 或 24" value="24"/></div><div class="address-field"><label for="netGateway">网关</label><input id="netGateway" inputmode="decimal" placeholder="192.168.1.1"/></div><div class="address-field"><label for="netDns">DNS</label><input id="netDns" inputmode="decimal" placeholder="192.168.1.1, 1.1.1.1"/></div></div><p>应用后请在重新连通时确认；未确认会自动恢复此前设置。</p><div class="form-actions"><button class="primary" id="applyNetwork" type="button">保存</button><span class="inline-status" id="ethernetApplyStatus" role="status"></span></div></fieldset></section></div></div><dialog aria-labelledby="knownWifiTitle" class="wifi-dialog" id="knownWifiDialog"><div id="knownWifiCard"><div class="card-heading"><div><h2 id="knownWifiTitle">已保存网络</h2><p class="form-hint">管理自动连接的 Wi-Fi。</p></div><div class="dialog-heading-actions"><button class="secondary" id="refreshKnownWifi" type="button">刷新</button><button aria-label="关闭已保存网络" class="secondary" id="closeKnownWifi" type="button">关闭</button></div></div><div aria-live="polite" class="wifi-list" id="knownWifiList">正在读取已保存网络…</div><span aria-live="polite" class="inline-status" id="knownWifiStatus" role="status"></span></div></dialog><div hidden="" id="networkManage"></div></section>
 
-      <div id="pageStatus" class="page-status" role="status" aria-live="polite" hidden></div>
-
-      <main class="workspace">
-        <section id="page-screen" class="page-section" aria-labelledby="pageTitle">
-          <div class="content-grid settings-grid">
-            <div class="primary-column">
-              <section class="card current-card">
-                <div class="section-kicker">当前配置</div>
-                <div class="current-heading">
-                  <div>
-                    <h2>启动页面</h2>
-                    <p>设备启动和重新加载时打开的网址。</p>
-                  </div>
-                  <span id="urlState" class="state-badge">读取中</span>
-                </div>
-                <div id="currentUrl" class="current-url">正在读取网址…</div>
-              </section>
-
-              <section id="kioskSection" class="card editor-card">
-                <div class="card-heading">
-                  <div><div class="section-kicker">编辑设置</div><h2>启动地址</h2></div>
-                </div>
-                <label for="kioskUrl">完整网址</label>
-                <input id="kioskUrl" type="url" inputmode="url" placeholder="https://example.org" autocomplete="url">
-                <div class="form-hint">留空保存会显示本地配置提示页。</div>
-                <div class="form-actions">
-                  <button class="primary" id="saveKiosk" type="button">保存并重新加载</button>
-                  <span id="kioskStatus" class="inline-status" role="status" aria-live="polite"></span>
-                </div>
-              </section>
-              <section id="readonlyNotice" class="notice-card" hidden>
-                <strong>只读访问</strong><span>当前账号可以查看终端与网址信息，没有修改大屏设置的权限。</span>
-              </section>
-            </div>
-
-
-          </div>
-        </section>
-
-        <section id="page-maintenance" class="page-section" aria-labelledby="pageTitle" hidden>
-          <div class="content-grid maintenance-grid settings-grid">
-            <div class="primary-column">
-              <section id="cacheSection" class="card maintenance-card">
-                <div class="section-kicker">浏览器维护</div>
-                <h2>清理网页缓存</h2>
-                <p>清理缓存的网页资源，保留登录状态和网站本地配置。大屏画面会短暂中断后恢复。</p>
-                <div class="form-actions">
-                  <button class="secondary" id="clearCache" type="button">清理缓存并重新打开大屏</button>
-                  <span id="cacheStatus" class="inline-status" role="status" aria-live="polite"></span>
-                </div>
-              </section>
-              <section id="agentSection" class="card agent-card">
-                <div class="section-kicker">连接配置</div>
-                <h2>运维平台地址</h2>
-                <p>更新终端连接的运维服务端。保存后 Agent 会重新连接。</p>
-                <div class="agent-state" aria-live="polite">
-                  <div><span>连接状态</span><strong id="agentConnectionState" data-state="unknown">状态未知</strong></div>
-                  <div><span>绑定状态</span><strong id="agentBindingState" data-state="unknown">暂无法确认</strong></div>
-                </div>
-                <label for="agentUrl">服务端网址</label>
-                <input id="agentUrl" type="url" inputmode="url" placeholder="https://ops.example.org" autocomplete="url">
-                <div class="form-actions">
-                  <button class="primary" id="saveAgent" type="button">保存并重新连接</button>
-                  <span id="agentStatus" class="inline-status" role="status" aria-live="polite"></span>
-                </div>
-              </section>
-            </div>
-
-          </div>
-        </section>
-
-        <section id="page-network" class="page-section" aria-labelledby="pageTitle" hidden>
-          <div class="content-grid">
-            <div class="primary-column">
-              <section class="card"><div class="card-heading"><div><div class="section-kicker">网络连接</div><h2>接口状态</h2></div><button class="secondary" id="refreshNetwork" type="button">刷新</button></div><div id="networkDevices" class="network-devices" aria-live="polite">正在读取网络接口…</div></section>
-              <div id="networkManage" class="network-forms"><section class="card" id="wifiConnectConfig"><h2>连接 Wi-Fi</h2><p id="wifiConnectUnavailable" hidden>未检测到无线网卡。</p><fieldset id="wifiConnectFields" class="network-fields"><div class="form-actions"><button class="secondary" id="scanWifi" type="button">扫描 Wi-Fi</button><span id="wifiStatus" class="inline-status" role="status"></span></div><label for="wifiNetwork">无线网络</label><input id="wifiNetwork" list="wifiChoices" placeholder="扫描后选择或手动输入 SSID"><datalist id="wifiChoices"></datalist><label for="wifiPassword">Wi-Fi 密码</label><input id="wifiPassword" type="password" autocomplete="new-password" placeholder="仅在本次连接时使用"><div class="form-actions"><button class="primary" id="connectWifi" type="button">连接</button><span id="wifiConnectStatus" class="inline-status" role="status"></span></div></fieldset></section><section class="card" id="wifiConfig"><div class="section-kicker">连接配置</div><h2>无线网络参数</h2><p id="wifiUnavailable" hidden>未检测到无线网卡，暂时无法配置。</p><fieldset id="wifiFields" class="network-fields"><select id="wifiNetDevice" hidden aria-hidden="true"></select><p id="wifiConnectionSummary" class="form-hint"></p><label for="wifiNetMode">地址方式</label><select id="wifiNetMode"><option value="dhcp">自动获取（DHCP）</option><option value="static">手动设置（静态）</option></select><div id="wifiStaticFields"><label for="wifiNetAddress">IP 地址</label><input id="wifiNetAddress" inputmode="decimal" placeholder="192.168.1.20"><label for="wifiNetPrefix">子网掩码</label><input id="wifiNetPrefix" inputmode="decimal" value="24" placeholder="255.255.255.0 或 24"><label for="wifiNetGateway">网关</label><input id="wifiNetGateway" inputmode="decimal" placeholder="192.168.1.1"><label for="wifiNetDns">DNS</label><input id="wifiNetDns" inputmode="decimal" placeholder="192.168.1.1, 1.1.1.1"></div><p>应用后请在重新连通时确认；未确认会自动恢复此前设置。</p><div class="form-actions"><button class="primary" id="wifiApplyNetwork" type="button">保存</button><span id="wifiApplyStatus" class="inline-status" role="status"></span></div></fieldset></section><section class="card" id="ethernetConfig"><div class="section-kicker">连接配置</div><h2>有线网络参数</h2><p id="ethernetUnavailable" hidden>未检测到有线网卡，暂时无法配置。</p><fieldset id="ethernetFields" class="network-fields"><select id="netDevice" hidden aria-hidden="true"></select><p id="connectionSummary" class="form-hint"></p><label for="netMode">地址方式</label><select id="netMode"><option value="dhcp">自动获取（DHCP）</option><option value="static">手动设置（静态）</option></select><div id="staticFields"><label for="netAddress">IP 地址</label><input id="netAddress" inputmode="decimal" placeholder="192.168.1.20"><label for="netPrefix">子网掩码</label><input id="netPrefix" inputmode="decimal" value="24" placeholder="255.255.255.0 或 24"><label for="netGateway">网关</label><input id="netGateway" inputmode="decimal" placeholder="192.168.1.1"><label for="netDns">DNS</label><input id="netDns" inputmode="decimal" placeholder="192.168.1.1, 1.1.1.1"></div><p>应用后请在重新连通时确认；未确认会自动恢复此前设置。</p><div class="form-actions"><button class="primary" id="applyNetwork" type="button">保存</button><span id="ethernetApplyStatus" class="inline-status" role="status"></span></div></fieldset></section></div><span id="networkStatus" class="inline-status" role="status" aria-live="polite"></span>
-              <section class="card" id="networkCheckpoint" hidden><div class="section-kicker">待确认更改</div><h2>请确认终端仍可访问</h2><p id="checkpointMessage">网络配置正在应用。确认前可随时恢复原配置；系统也会在倒计时结束后自动回滚。</p><div class="form-actions"><button class="primary" id="confirmNetwork" type="button">连接正常，确认保存</button><button class="secondary" id="restoreNetwork" type="button">恢复原配置</button><button class="secondary" id="newAddressLink" type="button">生成新地址确认链接</button><a id="checkpointLink" hidden></a><strong id="checkpointClock"></strong></div></section>
-            </div>
-            <aside class="secondary-column"><section id="hotspotCard" class="card"><div class="section-kicker">临时维护网络</div><h2>维护热点</h2><p>热点仅用于临时维护连接。密码不会自动显示。</p><div id="hotspotStatus" class="network-devices">正在读取热点状态…</div><select id="hotspotInterface" hidden aria-hidden="true"></select><div class="form-actions"><button class="primary" id="startHotspot" type="button">开启热点</button><button class="secondary" id="stopHotspot" type="button">关闭热点</button><button class="secondary" id="revealHotspot" type="button">显示热点凭据</button></div><p id="hotspotCredentials" class="credential-box" hidden></p><span id="hotspotMessage" class="inline-status" role="status" aria-live="polite"></span></section></aside>
-          </div>
-        </section>
-
-        <section id="page-remote" class="page-section" aria-labelledby="pageTitle" hidden>
-          <div class="content-grid remote-grid"><div class="primary-column"><section class="card"><div class="card-heading"><div><div class="section-kicker">远程操作</div><h2>大屏画面</h2></div><div class="form-actions remote-view-actions"><button class="secondary" id="remoteMode" type="button">切换截图模式</button><button class="secondary" id="refreshScreen" type="button" hidden>刷新画面</button><button class="secondary" id="retryDesktop" type="button" hidden>重新连接</button></div></div><p id="remoteHelp">正在连接实时桌面…</p><div class="remote-frame" id="remoteFrame"><img id="remoteImage" alt="大屏当前画面" hidden><div id="remotePlaceholder">正在等待画面…</div><div id="desktopMount" hidden></div></div><span id="remoteStatus" class="inline-status" role="status" aria-live="polite"></span></section></div><aside id="remoteTextMount" class="secondary-column"><section class="card"><div class="section-kicker">方向与按键</div><h2>远程操作</h2><div class="remote-pad"><button type="button" data-scroll="up" aria-label="向上滚动">↑</button><button type="button" data-scroll="down" aria-label="向下滚动">↓</button></div><div class="form-actions remote-keys"><button class="secondary" data-key="Return" type="button">回车</button><button class="secondary" data-key="Escape" type="button">Esc</button><button class="secondary" data-key="Tab" type="button">Tab</button><button class="secondary" data-key="BackSpace" type="button">退格</button><button class="secondary settings-shortcut" data-key="ctrl+alt+s" type="button" title="Ctrl + Alt + S">&#25171;&#24320;&#35774;&#32622;&#33756;&#21333;</button></div><p>点击画面后可直接使用键盘；手机在画面内滑动为拖动，滚动页面请在画面外操作。中文请使用下方文字输入框。</p></section><section id="inputSection" class="card input-card">
-              <div class="section-kicker">键盘辅助</div>
-              <h2>向大屏输入文字</h2>
-              <p>先点击大屏画面中的输入框，再输入并发送文字。</p>
-              <label for="inputText">输入内容</label>
-              <textarea id="inputText" maxlength="4096" placeholder="输入要发送到大屏的文字"></textarea>
-              <div class="form-actions input-actions">
-                <button class="primary" id="sendText" type="button">发送文字</button>
-                <button class="secondary" id="clearInput" type="button">清空输入框</button>
-                <span id="inputStatus" class="inline-status" role="status" aria-live="polite"></span>
-              </div>
-            </section></aside></div>
-        </section>
-      </main>
-    </div>
-  </div>
-  <script src="app.js" defer></script>
+        <section aria-labelledby="pageTitle" class="page-section" hidden="" id="page-remote">
+<div class="content-grid remote-grid"><div class="primary-column"><section class="card"><div class="card-heading"><div><div class="section-kicker">远程操作</div><h2>大屏画面</h2></div><div class="form-actions remote-view-actions"><button class="secondary" id="remoteMode" type="button">切换截图模式</button><button class="secondary" hidden="" id="refreshScreen" type="button">刷新画面</button><button class="secondary" hidden="" id="retryDesktop" type="button">重新连接</button></div></div><p id="remoteHelp">正在连接实时桌面…</p><div class="remote-frame" id="remoteFrame"><img alt="大屏当前画面" hidden="" id="remoteImage"/><div id="remotePlaceholder">正在等待画面…</div><div hidden="" id="desktopMount"></div></div><span aria-live="polite" class="inline-status" id="remoteStatus" role="status"></span></section></div><aside class="secondary-column" id="remoteTextMount"><section class="card"><div class="section-kicker">方向与按键</div><h2>远程操作</h2><div class="remote-pad"><button aria-label="向上滚动" data-scroll="up" type="button">↑</button><button aria-label="向下滚动" data-scroll="down" type="button">↓</button></div><div class="form-actions remote-keys"><button class="secondary" data-key="Return" type="button">回车</button><button class="secondary" data-key="Escape" type="button">Esc</button><button class="secondary" data-key="Tab" type="button">Tab</button><button class="secondary" data-key="BackSpace" type="button">退格</button><button class="secondary settings-shortcut" data-key="ctrl+alt+s" title="Ctrl + Alt + S" type="button">打开设置菜单</button></div><p>点击画面后可直接使用键盘；手机在画面内滑动为拖动，滚动页面请在画面外操作。中文请使用下方文字输入框。</p></section><section class="card input-card" id="inputSection">
+<div class="section-kicker">键盘辅助</div>
+<h2>向大屏输入文字</h2>
+<p>先点击大屏画面中的输入框，再输入并发送文字。</p>
+<label for="inputText">输入内容</label>
+<textarea id="inputText" maxlength="4096" placeholder="输入要发送到大屏的文字"></textarea>
+<div class="form-actions input-actions">
+<button class="primary" id="sendText" type="button">发送文字</button>
+<button class="secondary" id="clearInput" type="button">清空输入框</button>
+<span aria-live="polite" class="inline-status" id="inputStatus" role="status"></span>
+</div>
+</section></aside></div>
+</section>
+</main>
+</div>
+</div>
+<dialog aria-describedby="confirmWifiMessage" aria-labelledby="confirmWifiTitle" class="wifi-dialog confirm-dialog" id="confirmWifiDialog">
+<div aria-hidden="true" class="confirm-symbol">!</div>
+<h2 id="confirmWifiTitle">忘记此网络？</h2>
+<p id="confirmWifiMessage"></p>
+<form class="confirm-actions" method="dialog">
+<button autofocus="" class="secondary" value="cancel">取消</button>
+<button class="danger-solid" value="forget">忘记网络</button>
+</form>
+</dialog>
+<script defer="" src="app.js"></script>
+<dialog aria-labelledby="installUpdateTitle" class="wifi-dialog" id="installUpdateDialog"><div class="card-heading"><h2 id="installUpdateTitle">安装应用更新？</h2></div><p id="installUpdateDescription"></p><p>现有配置会保留。大屏与远程连接将短暂中断，安装失败会尝试恢复上一版本。</p><div class="form-actions"><button class="secondary" id="dismissInstallUpdate" type="button">取消</button><button class="primary" id="confirmInstallUpdate" type="button">确认安装</button></div></dialog>
 </body>
 </html>

@@ -37,6 +37,53 @@ rm -f "$ROOTFS/etc/systemd/system/multi-user.target.wants/apt-daily.service"
 rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily.timer"
 rm -f "$ROOTFS/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer"
 sed -i 's/After=NetworkManager.service graphical.target/After=NetworkManager.service/' "$ROOTFS/etc/systemd/system/screen-installer-live.service"
+# Reinforce clock and host defaults when packaging an already-built rootfs.
+# The time-sync package itself must have been included by live-build; fail with
+# a direct message if this is an old rootfs missing that package.
+timesync_unit=
+for candidate in "$ROOTFS/usr/lib/systemd/system/systemd-timesyncd.service" \
+                "$ROOTFS/lib/systemd/system/systemd-timesyncd.service"; do
+  if [ -f "$candidate" ]; then timesync_unit=$candidate; break; fi
+done
+test -n "$timesync_unit" || {
+  echo 'rootfs is missing systemd-timesyncd; rebuild from the current kiosk package list' >&2
+  exit 1
+}
+ln -snf /lib/systemd/system/systemd-timesyncd.service \
+  "$ROOTFS/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
+ln -snf /usr/share/zoneinfo/Asia/Shanghai "$ROOTFS/etc/localtime"
+printf '%s\n' Asia/Shanghai > "$ROOTFS/etc/timezone"
+printf '0.0 0 0\n0\nUTC\n' > "$ROOTFS/etc/adjtime"
+install -d -m 0755 "$ROOTFS/etc/systemd"
+cat > "$ROOTFS/etc/systemd/timesyncd.conf" <<'EOF'
+[Time]
+NTP=ntp.aliyun.com
+EOF
+target_hostname=$(tr -d '\r\n' < "$ROOTFS/etc/hostname" 2>/dev/null || true)
+case "$target_hostname" in ''|*[!A-Za-z0-9.-]*) target_hostname=localhost.localdomain ;; esac
+printf '%s\n' "$target_hostname" > "$ROOTFS/etc/hostname"
+hosts_tmp="$ROOTFS/etc/hosts.screen-kiosk-tmp"
+if [ -f "$ROOTFS/etc/hosts" ]; then
+  awk '$1 == "127.0.0.1" {
+         for (i = 2; i <= NF; i++) {
+           if ($i == "#") break
+           if ($i != "localhost") aliases = aliases " " $i
+         }
+         next
+       }
+       $1 != "127.0.1.1" { print }
+       END { print "127.0.0.1 localhost" aliases }' "$ROOTFS/etc/hosts" > "$hosts_tmp"
+else
+  printf '127.0.0.1 localhost\n' > "$hosts_tmp"
+fi
+if ! grep -Eq '^[[:space:]]*::1[[:space:]]' "$hosts_tmp"; then
+  printf '::1 localhost ip6-localhost ip6-loopback\n' >> "$hosts_tmp"
+fi
+{
+  printf '127.0.1.1 %s localhost.localdomain localhost\n' "$target_hostname"
+  cat "$hosts_tmp"
+} > "$ROOTFS/etc/hosts"
+rm -f "$hosts_tmp"
 sh "$root_dir/../agent/stage-image.sh" "$ROOTFS"
 python3 "$root_dir/verify-runtime.py" "$ROOTFS" --normalize
 # Select one version; never independently pick unrelated kernel/initrd files.

@@ -46,3 +46,8 @@ iso-build/config/
 /server-go/tests/artifacts*/
 /*-linux-amd64
 *.exe
+
+# Private release signing key (never distribute)
+**/update-signing-private.key
+
+/server-go/tests/version-management-*.png

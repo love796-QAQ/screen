@@ -1,0 +1,7 @@
+[Unit]
+Description=Check signed application updates without installing
+After=network-online.target screen-update-recover.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/screen-update --check
+TimeoutStartSec=12min

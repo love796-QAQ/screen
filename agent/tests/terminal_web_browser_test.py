@@ -29,6 +29,11 @@ def screen_fixture():
 
 class Handler(BaseHTTPRequestHandler):
     input_delay = 0
+    network_pending = False
+    network_auto = False
+    network_result = 'connected'
+    device_time_offset = 7 * 60 * 60 * 1000
+    known_networks = []
     def log_message(self, *_args):
         pass
 
@@ -40,20 +45,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, val)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass  # A browser context may close while its background read finishes.
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
         endpoint = path.split('/api/v1/terminal/')[-1]
         fixtures = {
+            'updates': type(self).update_state,
             'capabilities': CAPS,
             'info': {'hostname': 'test-kiosk', 'terminalVersion': 'v1.1.0', 'agentVersion': '1.1.0', 'addresses': ['eth0: 192.168.1.90']},
             'kiosk': {'url': 'https://example.org'},
             'agent': {'url': 'https://ops.example.org', 'connectionStatus': 'connected', 'bindingStatus': 'bound'},
+            'time': {'unixMillis': int(time.time() * 1000) + type(self).device_time_offset, 'timezone': 'Asia/Shanghai', 'ntpEnabled': True, 'ntpSynchronized': False, 'ntpServer': 'ntp.aliyun.com'},
             'network': {'devices': [{'device': 'eth0', 'type': 'ethernet', 'state': 'connected', 'connection': 'Wired', 'ipv4': '192.168.1.90/24', 'gateway': '192.168.1.1', 'dns': ['1.1.1.1'], 'mode': 'dhcp'}, {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'connection': 'Office', 'ssid': 'Office', 'wifiMode': 'infrastructure', 'ipv4': '', 'dns': [], 'mode': 'dhcp'}]},
             'network/wifi': {'networks': [{'ssid': 'Office <safe>', 'signal': '85', 'security': 'WPA2', 'inUse': ''}]},
-            'network/hotspot': {'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': False, 'ssid': 'Screen-test', 'address': 'http://192.168.50.1/'},
-            'network/confirm': {'pending': True, 'token': 'a' * 32, 'expiresAt': EXPIRY},
+            'network/known-wifi': {'networks': type(self).known_networks},
+            'network/hotspot': {'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': getattr(type(self), 'hotspot_active', False), 'ssid': 'Screen-test', 'address': 'http://192.168.50.1/'},
+            'network/confirm': {'pending': (type(self).network_pending or 'token=' in self.path) and not type(self).network_auto, 'applying': False, 'confirmationRequired': not type(self).network_auto, 'result': type(self).network_result if type(self).network_auto else '', 'token': 'a' * 32, 'expiresAt': EXPIRY},
         }
         if endpoint == 'remote/input-stream':
             self.input_stream()
@@ -124,15 +135,103 @@ class Handler(BaseHTTPRequestHandler):
         POSTS.append((endpoint, body))
         if endpoint == 'remote/input' and self.input_delay:
             time.sleep(self.input_delay)
-        if endpoint == 'network/apply':
-            self.reply({'pending': True, 'confirmationRequired': True, 'token': 'a' * 32, 'expiresAt': EXPIRY})
+        if endpoint.startswith('updates/'):
+            action = endpoint.split('/')[-1]
+            state = type(self).update_state
+            if action == 'check':
+                state.update(status='available', available=True, availableVersion='1.2.0', notes='Signed application update', totalBytes=1048576)
+            elif action == 'download':
+                state.update(status='downloaded', downloaded=True, progress=100)
+            elif action == 'install':
+                state.update(status='succeeded', currentVersion='1.2.0', available=False, downloaded=False)
+            self.reply({'accepted': True})
+        elif endpoint == 'time':
+            type(self).device_time_offset = body['unixMillis'] - int(time.time() * 1000)
+            self.reply({'unixMillis': body['unixMillis'], 'timezone': 'Asia/Shanghai', 'ntpEnabled': True, 'ntpSynchronized': False, 'ntpServer': 'ntp.aliyun.com'})
+        elif endpoint == 'network/apply' or endpoint == 'network/known-wifi' and body.get('action') == 'connect':
+            type(self).network_auto = bool(body.get('autoConfirm')) or endpoint == 'network/known-wifi'
+            type(self).network_pending = True
+            self.reply({'pending': True, 'confirmationRequired': not type(self).network_auto, 'token': 'a' * 32, 'expiresAt': EXPIRY})
+        elif endpoint == 'network/known-wifi':
+            type(self).known_networks = [item for item in type(self).known_networks if item['uuid'] != body.get('uuid')]
+            self.reply({'forgotten': True})
+        elif endpoint == 'network/confirm':
+            type(self).network_pending = False
+            self.reply({'confirmed': body.get('confirmed', False)})
         elif endpoint == 'network/hotspot':
-            self.reply({'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': body.get('action') == 'start', 'ssid': 'Screen-test', 'password': 'test-password'})
+            if body.get('action') in ('start', 'stop'):
+                type(self).hotspot_active = body['action'] == 'start'
+            self.reply({'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': getattr(type(self), 'hotspot_active', False), 'ssid': 'Screen-test', 'password': 'test-password'})
         else:
             self.reply({'sent': True, 'confirmed': body.get('confirmed', False)})
 
 
 class TerminalBrowserTest(unittest.TestCase):
+    def test_desktop_columns_expand_independently_without_arrow_controls(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            page.goto(self.url + '#page=network')
+            page.locator('#currentWifiStatus').filter(has_text='Office').wait_for()
+            hotspot_top = page.locator('#hotspotCard').bounding_box()['y']
+            page.locator('#netMode').select_option('static')
+            page.locator('#netAddress').wait_for(state='visible')
+            self.assertAlmostEqual(page.locator('#hotspotCard').bounding_box()['y'], hotspot_top, delta=1)
+            wired_top = page.locator('#ethernetConfig').bounding_box()['y']
+            page.locator('.parameter-details > summary').click()
+            self.assertAlmostEqual(page.locator('#ethernetConfig').bounding_box()['y'], wired_top, delta=1)
+            self.assertIn('收起详情', page.locator('.parameter-details > summary').evaluate("el => getComputedStyle(el, '::after').content"))
+            browser.close()
+
+    def test_application_update_requires_available_download_and_confirmation(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 900})
+            page.goto(self.url + '#page=maintenance')
+            page.locator('#updateCurrent').filter(has_text='1.1.1').wait_for()
+            self.assertTrue(page.locator('#downloadUpdate').is_disabled())
+            self.assertTrue(page.locator('#installUpdate').is_disabled())
+            page.locator('#checkUpdate').click()
+            page.locator('#updateAvailable').filter(has_text='1.2.0').wait_for()
+            self.assertTrue(page.locator('#installUpdate').is_disabled())
+            page.locator('#downloadUpdate').click()
+            page.wait_for_function("!document.getElementById('installUpdate').disabled")
+            page.locator('#installUpdate').click()
+            self.assertFalse(any(endpoint == 'updates/install' for endpoint, _ in POSTS))
+            page.locator('#dismissInstallUpdate').click()
+            page.locator('#installUpdate').click()
+            page.locator('#confirmInstallUpdate').click()
+            page.locator('#updateCurrent').filter(has_text='1.2.0').wait_for()
+            self.assertTrue(any(endpoint == 'updates/install' and body['version'] == '1.2.0' for endpoint, body in POSTS))
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+            browser.close()
+
+    def select_network_view(self, page, name):
+        targets = {'status': '#networkStatusCard', 'wifi': '#wifiConnectConfig', 'wireless': '#wifiConfig', 'wired': '#ethernetConfig', 'hotspot': '#hotspotCard'}
+        if name == 'wireless' and not page.locator('#wifiParameters').evaluate('(node) => node.open'):
+            page.locator('#wifiParameters > summary').click()
+        page.locator(targets[name]).wait_for(state='visible')
+        page.locator(targets[name]).scroll_into_view_if_needed()
+
+    def select_maintenance_view(self, page, name):
+        targets = {'platform': '#agentSection', 'updates': '#updatesSection', 'system': '#clockSection', 'browser': '#cacheSection'}
+        page.locator(targets[name]).wait_for(state='visible')
+        page.locator(targets[name]).scroll_into_view_if_needed()
+
+    def setUp(self):
+        global EXPIRY
+        Handler.update_state = {'status': 'idle', 'currentVersion': '1.1.1', 'available': False, 'downloaded': False}
+        EXPIRY = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).isoformat()
+        Handler.hotspot_active = False
+        Handler.network_pending = False
+        Handler.network_auto = False
+        Handler.network_result = 'connected'
+        Handler.device_time_offset = 7 * 60 * 60 * 1000
+        Handler.known_networks = [
+            {'uuid': '11111111-1111-4111-8111-111111111111', 'ssid': 'Office', 'active': True, 'autoconnect': True},
+            {'uuid': '22222222-2222-4222-8222-222222222222', 'ssid': 'Lab <safe>', 'active': False, 'autoconnect': True},
+        ]
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -154,7 +253,9 @@ class TerminalBrowserTest(unittest.TestCase):
             page.goto(self.url)
             page.wait_for_function("document.getElementById('topHostname').textContent === 'test-kiosk'")
             page.locator('[data-page="network"]').click()
+            page.locator('#interfaceDetails > summary').click()
             page.locator('#networkDevices').filter(has_text='eth0').wait_for()
+            self.select_network_view(page, 'wired')
             self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
             page.locator('#netMode').select_option('static')
             page.locator('#netAddress').fill('192.168.1.91')
@@ -167,12 +268,17 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#confirmNetwork').click()
             page.locator('#networkCheckpoint').wait_for(state='hidden')
             self.assertTrue(any(endpoint == 'network/confirm' and body['confirmed'] for endpoint, body in POSTS))
-            page.locator('#revealHotspot').click()
-            page.locator('#hotspotCredentials').filter(has_text='test-password').wait_for()
+            self.select_network_view(page, 'hotspot')
+            self.assertTrue(page.locator('#revealHotspot').is_disabled())
             page.locator('#startHotspot').click()
             page.wait_for_function("document.getElementById('hotspotMessage').textContent.includes('已开启')")
             start = next(body for endpoint, body in POSTS if endpoint == 'network/hotspot' and body.get('action') == 'start')
             self.assertEqual(start['interface'], 'wlan0')
+            page.locator('#revealHotspot').click()
+            page.locator('#hotspotCredentials').filter(has_text='test-password').wait_for()
+            page.locator('#stopHotspot').click()
+            page.locator('#hotspotCredentials').wait_for(state='hidden')
+            page.wait_for_function("document.getElementById('revealHotspot').disabled")
             page.locator('[data-page="remote"]').click()
             if page.locator('#remoteMode').text_content() == '切换截图模式':
                 page.locator('#remoteMode').click()
@@ -188,7 +294,39 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertFalse(errors, errors)
             browser.close()
 
-    def test_direct_ip_confirmation_link_and_fragment_recovery(self):
+    def test_delayed_inactive_hotspot_read_cannot_hide_revealed_credentials(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            delayed = []
+            hold_next = [False]
+            def hotspot_route(route):
+                if route.request.method == 'GET' and hold_next[0]:
+                    hold_next[0] = False
+                    delayed.append(route)
+                else:
+                    route.continue_()
+            page.route('**/api/v1/terminal/network/hotspot', hotspot_route)
+            page.goto(self.url + '#page=network')
+            page.locator('#startHotspot').wait_for()
+            page.wait_for_function("!document.getElementById('startHotspot').disabled")
+            hold_next[0] = True
+            page.locator('#interfaceDetails > summary').click()
+            page.locator('#refreshNetwork').click()
+            page.wait_for_timeout(100)
+            self.assertEqual(len(delayed), 1)
+            page.locator('#startHotspot').click()
+            page.wait_for_function("!document.getElementById('revealHotspot').disabled")
+            page.locator('#revealHotspot').click()
+            page.locator('#hotspotCredentials').filter(has_text='test-password').wait_for()
+            delayed.pop().fulfill(status=200, content_type='application/json', body=json.dumps({'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': False, 'ssid': 'Screen-test'}))
+            page.wait_for_timeout(200)
+            self.assertTrue(page.locator('#hotspotCredentials').is_visible())
+            self.assertIn('test-password', page.locator('#hotspotCredentials').inner_text())
+            self.assertIn('已开启', page.locator('#hotspotStatus').inner_text())
+            browser.close()
+
+    def test_direct_ip_confirmation_fragment_recovery_without_link_button(self):
         with sync_playwright() as p:
             browser = p.chromium.launch()
             page = browser.new_page(viewport={'width': 390, 'height': 844})
@@ -197,13 +335,9 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#networkCheckpoint').wait_for(state='visible')
             self.assertTrue(page.locator('#page-network').is_visible())
             self.assertEqual(page.evaluate('location.hash'), '')
-            page.locator('#netMode').select_option('static')
-            page.locator('#netAddress').fill('192.168.1.91')
-            page.locator('#newAddressLink').click()
-            page.locator('#checkpointLink').wait_for(state='visible')
-            link = page.locator('#checkpointLink').get_attribute('href')
-            self.assertTrue(link.startswith('http://192.168.1.91:'), link)
-            self.assertIn('#network-token=', link)
+            self.assertEqual(page.locator('#newAddressLink, #checkpointLink').count(), 0)
+            page.reload()
+            page.locator('#confirmNetwork').wait_for(state='visible')
             browser.close()
 
     def test_readonly_permissions_and_desktop(self):
@@ -216,18 +350,71 @@ class TerminalBrowserTest(unittest.TestCase):
                 page.locator('#readonlyNotice').wait_for(state='visible')
                 self.assertTrue(page.locator('[data-page="remote"]').is_hidden())
                 page.locator('[data-page="network"]').click()
+                page.locator('#interfaceDetails > summary').click()
                 page.locator('#networkDevices').filter(has_text='eth0').wait_for()
                 self.assertTrue(page.locator('#applyNetwork').is_hidden() or page.locator('#applyNetwork').is_disabled())
+                # This read-only capability set hides the whole maintenance
+                # primary tab; the clock controls must not leak into network.
+                self.assertTrue(page.locator('[data-page="maintenance"]').is_hidden())
+                self.assertTrue(page.locator('#syncClock').is_hidden())
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 1366)
                 browser.close()
         finally:
             CAPS.update(manage=True, input=True)
+
+    def test_cards_details_preserve_drafts_and_compact_mobile_header(self):
+        artifacts = Path(__file__).parent / 'artifacts-terminal-cards-20261021'
+        artifacts.mkdir(exist_ok=True)
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for width in [1440, 390, 360]:
+                page = browser.new_page(viewport={'width': width, 'height': 900})
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto(self.url + '#page=network')
+                page.locator('#currentWifiStatus').filter(has_text='Office').wait_for()
+                self.assertEqual(page.locator('.section-nav, [data-network-view], [data-maintenance-view]').count(), 0)
+                self.assertFalse(page.locator('#interfaceDetails').evaluate('(node) => node.open'))
+                self.assertFalse(page.locator('#wifiParameters').evaluate('(node) => node.open'))
+                self.assertTrue(page.locator('#wifiNetMode').is_hidden())
+                self.assertTrue(page.locator('#ethernetConfig').is_visible())
+                self.assertTrue(page.locator('#hotspotCard').is_visible())
+                if width < 701:
+                    self.assertTrue(page.locator('#mobileHostname').is_hidden())
+                    self.assertLess(page.locator('#networkStatusCard').bounding_box()['y'], 125)
+                    brand = page.locator('.brand').bounding_box()
+                    self.assertLess(brand['height'], 45)
+                page.screenshot(path=str(artifacts / f'network-{width}.png'), full_page=True)
+                page.locator('#interfaceDetails > summary').click()
+                self.assertTrue(page.locator('#networkDevices').is_visible())
+                self.select_network_view(page, 'wireless')
+                page.locator('#wifiNetMode').select_option('static')
+                page.locator('#wifiNetAddress').fill('192.168.4.32')
+                page.locator('#wifiParameters > summary').click()
+                self.assertTrue(page.locator('#wifiNetAddress').is_hidden())
+                self.select_network_view(page, 'wired')
+                page.locator('#netMode').select_option('static')
+                page.locator('#netAddress').fill('192.168.4.31')
+                page.locator('[data-page="maintenance"]').click()
+                for target in ['#updatesSection', '#agentSection', '#clockSection', '#cacheSection']:
+                    self.assertTrue(page.locator(target).is_visible())
+                page.screenshot(path=str(artifacts / f'maintenance-{width}.png'), full_page=True)
+                page.locator('[data-page="network"]').click()
+                self.select_network_view(page, 'wireless')
+                self.assertEqual(page.locator('#wifiNetAddress').input_value(), '192.168.4.32')
+                self.assertEqual(page.locator('#netAddress').input_value(), '192.168.4.31')
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+                self.assertFalse(errors, errors)
+                page.close()
+            browser.close()
 
     def test_separate_wired_and_wifi_forms(self):
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for width in [1366, 390]:
                 POSTS.clear()
+                Handler.hotspot_active = False
+                Handler.network_pending = False
                 page = browser.new_page(viewport={'width': width, 'height': 900})
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
@@ -235,50 +422,65 @@ class TerminalBrowserTest(unittest.TestCase):
                 page.locator('[data-page="network"]').click()
                 page.wait_for_function("document.getElementById('wifiNetDevice').value === 'wlan0'")
                 self.assertEqual(page.locator('#netType').count(), 0)
+                self.select_network_view(page, 'wired')
                 self.assertTrue(page.locator('#ethernetConfig').is_visible())
-                self.assertTrue(page.locator('#wifiConfig').is_visible())
+                self.assertTrue(page.locator('#wifiConnectConfig').is_visible())
                 page.locator('#netMode').select_option('static')
                 page.locator('#netAddress').fill('192.168.1.91')
-                page.locator('#wifiNetwork').fill('Office')
+                self.select_network_view(page, 'wifi')
+                self.assertTrue(page.locator('#ethernetConfig').is_visible())
+                self.assertTrue(page.locator('#wifiConnectConfig').is_visible())
+                page.locator('#scanWifi').click()
+                page.locator('#wifiChoices [role="option"]').filter(has_text='Office <safe>').click()
                 page.locator('#wifiPassword').fill('test-password')
+                self.select_network_view(page, 'wireless')
+                self.assertTrue(page.locator('#wifiConfig').is_visible())
                 self.assertEqual(page.locator('#wifiNetMode').input_value(), 'dhcp')
+                self.select_network_view(page, 'wired')
                 page.locator('#applyNetwork').click()
                 page.locator('#networkCheckpoint').wait_for(state='visible')
                 wired = [body for endpoint, body in POSTS if endpoint == 'network/apply'][-1]
                 self.assertEqual((wired['type'], wired['device'], wired['address']), ('ethernet', 'eth0', '192.168.1.91'))
                 self.assertNotIn('ssid', wired)
                 self.assertNotIn('password', wired)
+                self.select_network_view(page, 'wifi')
                 self.assertEqual(page.locator('#wifiPassword').input_value(), 'test-password')
                 page.locator('#confirmNetwork').click()
                 page.locator('#networkCheckpoint').wait_for(state='hidden')
+                self.select_network_view(page, 'wifi')
                 page.locator('#connectWifi').click()
-                page.locator('#networkCheckpoint').wait_for(state='visible')
+                page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
                 wifi = [body for endpoint, body in POSTS if endpoint == 'network/apply'][-1]
-                self.assertEqual((wifi['type'], wifi['device'], wifi['mode'], wifi['ssid']), ('wifi', 'wlan0', 'dhcp', 'Office'))
+                self.assertEqual((wifi['type'], wifi['device'], wifi['mode'], wifi['ssid']), ('wifi', 'wlan0', 'dhcp', 'Office <safe>'))
                 self.assertEqual(wifi.get('address', ''), '')
+                self.assertTrue(wifi.get('autoConfirm'))
                 self.assertEqual(page.locator('#wifiPassword').input_value(), '')
                 self.assertEqual(page.locator('#netAddress').input_value(), '192.168.1.91')
                 self.assertEqual(page.locator('label[for="netDevice"], label[for="wifiNetDevice"], label[for="hotspotInterface"]').count(), 0)
                 self.assertTrue(page.locator('#netDevice').is_hidden())
                 self.assertTrue(page.locator('#wifiNetDevice').is_hidden())
-                page.locator('#confirmNetwork').click()
-                page.locator('#networkCheckpoint').wait_for(state='hidden')
+                self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+                self.select_network_view(page, 'wireless')
                 page.locator('#wifiNetMode').select_option('static')
                 page.locator('#wifiNetAddress').fill('192.168.2.25')
                 page.locator('#wifiNetPrefix').fill('255.255.255.0')
-                page.locator('#wifiApplyNetwork').click()
+                with page.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/network/apply')) as applied:
+                    page.locator('#wifiApplyNetwork').click()
                 page.locator('#networkCheckpoint').wait_for(state='visible')
-                params = [body for endpoint, body in POSTS if endpoint == 'network/apply'][-1]
+                params = applied.value.request.post_data_json
                 self.assertEqual((params['ssid'], params['address'], params['prefix'], params['password']), ('Office', '192.168.2.25', 24, ''))
 
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
                 self.assertFalse(errors, errors)
                 page.screenshot(path=str(Path(__file__).parent / 'artifacts-terminal-ui-20261019' / f'network-separated-{width}.png'), full_page=True)
                 page.close()
+            Handler.hotspot_active = False
+            Handler.network_pending = False
             page = browser.new_page()
             page.route('**/api/v1/terminal/network', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps({'devices': [{'device': 'eth0', 'type': 'ethernet', 'state': 'connected'}]})))
             page.goto(self.url)
             page.locator('[data-page="network"]').click()
+            self.select_network_view(page, 'wireless')
             page.locator('#wifiUnavailable').wait_for(state='visible')
             self.assertTrue(page.locator('#wifiApplyNetwork').is_disabled())
             self.assertTrue(page.locator('#scanWifi').is_disabled())
@@ -295,6 +497,268 @@ class TerminalBrowserTest(unittest.TestCase):
             page.reload()
             page.wait_for_function("document.getElementById('topHostname').textContent === 'test-kiosk'")
             self.assertTrue(page.locator('#page-network').is_visible())
+            browser.close()
+
+    def test_known_wifi_actions_and_discovery_without_browser_storage(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for width in [1366, 390]:
+                Handler.hotspot_active = False
+                Handler.network_pending = False
+                context = browser.new_context(viewport={'width': width, 'height': 900})
+                page = context.new_page()
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto(self.url + '#page=network')
+                self.select_network_view(page, 'wifi')
+                page.locator('#openKnownWifi').click()
+                saved = page.locator('#knownWifiList .known-wifi-row').filter(has_text='Lab <safe>')
+                saved.get_by_role('button', name='连接', exact=True).click()
+                page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
+                self.assertTrue(any(endpoint == 'network/known-wifi' and body == {'action': 'connect', 'uuid': '22222222-2222-4222-8222-222222222222'} for endpoint, body in POSTS))
+                self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+                self.assertFalse(any(endpoint == 'network/confirm' for endpoint, _ in POSTS))
+                self.assertEqual(page.locator('#newAddressLink').count(), 0)
+                # Explicit IP changes retain their separate confirmation protection.
+                self.select_network_view(page, 'wired')
+                page.locator('#applyNetwork').click()
+                page.locator('#confirmNetwork').wait_for(state='visible')
+                page.reload()
+                page.locator('#networkCheckpoint').wait_for(state='visible')
+                # A new browser context has no token or page memory, as with a new IP.
+                fresh = browser.new_context(viewport={'width': width, 'height': 900})
+                reconnect = fresh.new_page()
+                reconnect.goto(self.url)
+                reconnect.locator('#networkCheckpoint').wait_for(state='visible')
+                self.assertTrue(reconnect.locator('#page-network').is_visible())
+                reconnect.locator('#confirmNetwork').click()
+                reconnect.locator('#networkCheckpoint').wait_for(state='hidden')
+                self.select_network_view(reconnect, 'wifi')
+                reconnect.locator('#openKnownWifi').click()
+                row = reconnect.locator('#knownWifiList .known-wifi-row').filter(has_text='Lab <safe>')
+                row.get_by_role('button', name='忘记', exact=True).click()
+                reconnect.locator('#confirmWifiDialog button[value="cancel"]').click()
+                self.assertFalse(any(endpoint == 'network/known-wifi' and body.get('action') == 'forget' for endpoint, body in POSTS))
+                row.get_by_role('button', name='忘记', exact=True).click()
+                reconnect.locator('#confirmWifiDialog button[value="forget"]').click()
+                row.wait_for(state='hidden')
+                self.assertLessEqual(reconnect.evaluate('document.documentElement.scrollWidth'), width)
+                self.assertFalse(errors, errors)
+                # Reset the fixture for the next viewport.
+                Handler.known_networks.append({'uuid': '22222222-2222-4222-8222-222222222222', 'ssid': 'Lab <safe>', 'active': False, 'autoconnect': True})
+                POSTS.clear()
+                fresh.close()
+                context.close()
+            browser.close()
+
+    def test_wifi_saved_credentials_manual_entry_and_clock_skew(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            # The device clock may differ; the server's remaining time is authoritative.
+            future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=7)).isoformat()
+            page.route('**/api/v1/terminal/network/confirm*', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps({'pending': True, 'token': 'a' * 32, 'expiresAt': future, 'expiresInSeconds': 60})))
+            page.goto(self.url)
+            page.locator('#networkCheckpoint').wait_for(state='visible')
+            remaining = int(''.join(ch for ch in page.locator('#checkpointClock').text_content() if ch.isdigit()))
+            self.assertGreater(remaining, 45)
+            self.assertLessEqual(remaining, 60)
+            page.unroute('**/api/v1/terminal/network/confirm*')
+            page.locator('#confirmNetwork').click()
+            page.locator('#networkCheckpoint').wait_for(state='hidden')
+            page.locator('#knownWifiList .known-wifi-row').filter(has_text='Office').wait_for(state='attached')
+            self.select_network_view(page, 'wifi')
+            page.locator('#showManualWifi').click()
+            page.locator('#manualWifiSSID').fill('Office')
+            page.locator('#useManualWifi').click()
+            self.assertTrue(page.locator('#wifiPassword').is_hidden())
+            self.assertTrue(page.locator('#wifiSavedNotice').is_visible())
+            page.locator('#connectWifi').click()
+            page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
+            self.assertTrue(any(endpoint == 'network/known-wifi' and body.get('uuid') == '11111111-1111-4111-8111-111111111111' for endpoint, body in POSTS))
+            self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+            page.locator('#showManualWifi').click()
+            page.locator('#manualWifiSSID').fill('Guest')
+            page.locator('#manualWifiSecurity').select_option('open')
+            page.locator('#useManualWifi').click()
+            self.assertTrue(page.locator('#wifiPassword').is_hidden())
+            page.locator('#connectWifi').click()
+            page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
+            body = [body for endpoint, body in POSTS if endpoint == 'network/apply'][-1]
+            self.assertEqual((body['ssid'], body['password']), ('Guest', ''))
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+            browser.close()
+
+    def test_wifi_background_connection_discovery_never_requests_confirmation(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            state = {'pending': True, 'applying': True, 'confirmationRequired': False, 'token': 'b' * 32, 'expiresInSeconds': 90, 'expiresAt': EXPIRY}
+            page.route('**/api/v1/terminal/network/confirm*', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps(state)))
+            page.goto(self.url)
+            page.locator('#networkCheckpoint').wait_for(state='visible')
+            self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+            self.assertTrue(page.locator('#restoreNetwork').is_hidden())
+            self.assertTrue(page.locator('#page-network').is_visible())
+            page.reload()
+            page.locator('#networkCheckpoint').wait_for(state='visible')
+            self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+            state.update(pending=False, applying=False, result='failed')
+            page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('失败')")
+            self.assertTrue(page.locator('#confirmNetwork').is_hidden())
+            self.assertFalse(any(endpoint == 'network/confirm' for endpoint, _ in POSTS))
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+            browser.close()
+
+    def test_network_choices_keyboard_mobile_and_confirmation_style(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for width in [1366, 390]:
+                page = browser.new_page(viewport={'width': width, 'height': 900})
+                page.goto(self.url + '#page=network')
+                self.select_network_view(page, 'wireless')
+                group = page.locator('#wifiConfig [role="radiogroup"]')
+                auto = group.get_by_role('radio').first
+                static = group.get_by_role('radio').last
+                auto.wait_for()
+                static.click()
+                self.assertEqual(page.locator('#wifiNetMode').input_value(), 'static')
+                self.assertEqual(static.get_attribute('aria-checked'), 'true')
+                self.assertTrue(page.locator('#wifiStaticFields').is_visible())
+                static.press('ArrowLeft')
+                self.assertEqual(auto.get_attribute('aria-checked'), 'true')
+                self.assertTrue(page.locator('#wifiStaticFields').is_hidden())
+                self.select_network_view(page, 'wifi')
+                page.locator('#showManualWifi').click()
+                page.locator('#manualWifiForm [role="radio"]').last.click()
+                self.assertEqual(page.locator('#manualWifiSecurity').input_value(), 'open')
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+                page.close()
+            browser.close()
+
+    def test_wifi_active_marker_is_not_whitespace_and_manual_network_is_hidden(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(); page = browser.new_page()
+            rows = [{'ssid': 'Office', 'signal': '98', 'security': 'WPA2', 'inUse': ' '}, {'ssid': 'Office', 'signal': '35', 'security': 'WPA2', 'inUse': '*'}, {'ssid': 'Guest', 'signal': '80', 'security': '', 'inUse': ' '}]
+            page.route('**/api/v1/terminal/network/wifi*', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps({'networks': rows})))
+            page.goto(self.url + '#page=network'); self.select_network_view(page, 'wifi'); page.locator('#scanWifi').click()
+            page.locator('#wifiChoices [role=option]').filter(has_text='Guest').wait_for()
+            self.assertEqual(page.locator('#wifiChoices [role=option]').count(), 2)
+            self.assertEqual(page.locator('#wifiChoices [role=option]').filter(has_text='当前连接').count(), 1)
+            self.assertIn('信号 98%', page.locator('#wifiChoices [role=option]').filter(has_text='Office').inner_text())
+            page.locator('#showManualWifi').click(); page.locator('#manualWifiSSID').fill('Hidden Guest')
+            page.locator('#manualWifiForm [role=radio]').last.click(); page.locator('#useManualWifi').click()
+            with page.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/network/apply')) as applied:
+                page.locator('#connectWifi').click()
+            self.assertTrue(applied.value.request.post_data_json['hidden'])
+            browser.close()
+
+    def test_saved_wifi_connect_during_refresh_and_errors_remain_visible(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.goto(self.url + '#page=network')
+            self.select_network_view(page, 'wifi')
+            page.wait_for_function("document.querySelectorAll('#knownWifiList .known-wifi-row').length===2")
+            page.locator('#openKnownWifi').click()
+            held = []
+            def handle(route):
+                if route.request.method == 'GET':
+                    held.append(route)
+                else:
+                    route.fulfill(status=503, content_type='text/plain', body='fixture-connect-failed')
+            page.route('**/api/v1/terminal/network/known-wifi', handle)
+            with page.expect_request(lambda request: request.method == 'GET' and request.url.endswith('/network/known-wifi')):
+                page.locator('#refreshKnownWifi').click()
+            row = page.locator('#knownWifiList .known-wifi-row').filter(has_text='Lab <safe>')
+            row.get_by_role('button', name='连接', exact=True).click()
+            page.locator('#knownWifiStatus').filter(has_text='fixture-connect-failed').wait_for()
+            for route in held:
+                route.fulfill(status=200, content_type='application/json', body=json.dumps({'networks': Handler.known_networks}))
+            page.unroute('**/api/v1/terminal/network/known-wifi', handle)
+            page.locator('#closeKnownWifi').click()
+            page.locator('#showManualWifi').click()
+            page.locator('#manualWifiSSID').fill('Lab <safe>')
+            page.locator('#useManualWifi').click()
+            page.route('**/api/v1/terminal/network/known-wifi', lambda route: route.fulfill(status=503, content_type='text/plain', body='fixture-connect-failed') if route.request.method == 'POST' else route.continue_())
+            page.locator('#connectWifi').click()
+            page.locator('#wifiConnectStatus').filter(has_text='fixture-connect-failed').wait_for()
+            self.assertTrue(page.locator('#knownWifiDialog').is_hidden())
+            browser.close()
+
+    def test_touch_cursor_hides_when_page_or_viewport_moves(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            def module(route):
+                name = route.request.url.split('/novnc/', 1)[1].split('?', 1)[0]
+                route.fulfill(path=str(WEB / 'novnc' / name), content_type='text/javascript')
+            page.route('**/novnc/**', module)
+            # Isolate the cursor from the application's asynchronous navigation
+            # and scroll restoration, which can hide it after move() returns.
+            origin = self.url.split('/api/v1/terminal-config/')[0]
+            page.route('**/cursor-fixture', lambda route: route.fulfill(
+                content_type='text/html', body='<!doctype html><style>body{margin:0;height:2400px}</style>'))
+            page.goto(origin + '/cursor-fixture')
+            page.evaluate("""async () => {
+                const {default: Cursor} = await import('/novnc/core/util/cursor.js');
+                document.body.replaceChildren(); document.body.style.height='2400px';
+                const target=document.createElement('canvas'); target.style.cssText='display:block;width:200px;height:120px'; document.body.append(target);
+                const cursor=new Cursor(); cursor.attach(target); cursor.change(new Uint8ClampedArray(16).fill(255),0,0,2,2);
+                window.testCursor=cursor;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                cursor.move(30,30);
+            }""")
+            self.assertEqual(page.evaluate('testCursor._canvas.style.visibility'), '')
+            page.evaluate('window.scrollTo(0,200)')
+            page.wait_for_function("testCursor._canvas.style.visibility === 'hidden'")
+            page.evaluate('window.scrollTo(0,0)')
+            page.wait_for_function('window.scrollY === 0')
+            page.evaluate('async () => { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); testCursor.move(30,30); }')
+            self.assertEqual(page.evaluate('testCursor._canvas.style.visibility'), '')
+            page.evaluate("window.visualViewport.dispatchEvent(new Event('resize'))")
+            self.assertEqual(page.evaluate('testCursor._canvas.style.visibility'), 'hidden')
+            page.evaluate('testCursor.move(30,30)')
+            page.evaluate("window.dispatchEvent(new Event('resize'))")
+            self.assertEqual(page.evaluate('testCursor._canvas.style.visibility'), 'hidden')
+            page.evaluate('testCursor.detach()')
+            self.assertFalse(page.evaluate('document.contains(testCursor._canvas)'))
+            browser.close()
+
+    def test_web_clock_sync_is_explicit_and_reports_ntp_separately(self):
+        POSTS.clear()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for width in [1366, 390]:
+                Handler.device_time_offset = 7 * 60 * 60 * 1000
+                page = browser.new_page(viewport={'width': width, 'height': 900})
+                page.goto(self.url + '#page=network')
+                page.locator('[data-page="maintenance"]').click()
+                self.select_maintenance_view(page, 'system')
+                page.locator('.clock-extra summary').click()
+                page.locator('#clockNtpSync').filter(has_text='尚未').wait_for()
+                self.assertNotEqual(page.locator('#deviceClock').text_content(), page.locator('#browserClock').text_content())
+                self.assertFalse(any(endpoint == 'time' for endpoint, _ in POSTS))
+                before = int(time.time() * 1000)
+                page.locator('#syncClock').click()
+                page.locator('#clockStatus').filter(has_text='已按当前手机/电脑时间设置').wait_for()
+                sent = [body for endpoint, body in POSTS if endpoint == 'time'][-1]['unixMillis']
+                self.assertLess(abs(sent - before), 5000)
+                self.assertIn('已启用', page.locator('#clockNtpEnabled').text_content())
+                self.assertIn('尚未', page.locator('#clockNtpSync').text_content())
+                self.assertTrue(page.locator('#syncClock').is_enabled())
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+                page.route('**/api/v1/terminal/time', lambda route: route.fulfill(status=503, content_type='text/plain; charset=utf-8', body='校时服务不可用') if route.request.method == 'POST' else route.continue_())
+                page.locator('#syncClock').click()
+                page.locator('#clockStatus').filter(has_text='校时服务不可用').wait_for()
+                self.assertTrue(page.locator('#syncClock').is_enabled())
+                page.close()
+                POSTS.clear()
             browser.close()
 
     def test_action_screenshot_after_half_second_resets_polling(self):
@@ -322,10 +786,13 @@ class TerminalBrowserTest(unittest.TestCase):
             first = captures[0]
             page.wait_for_timeout(4200)
             self.assertEqual(len(captures), 1)
-            page.wait_for_timeout(1100)
+            # Polling starts after the previous response is processed, not at
+            # its request timestamp. Wait for the event rather than assuming
+            # response processing and browser scheduling take under 300 ms.
+            with page.expect_request(lambda request: '/remote/screen' in request.url, timeout=5000):
+                pass
             self.assertEqual(len(captures), 2)
             self.assertGreaterEqual(captures[1] - first, 5.0)
-            self.assertLess(captures[1] - first, 5.8)
             browser.close()
 
     def test_remote_pointer_edges_hover_drag_and_keyboard(self):

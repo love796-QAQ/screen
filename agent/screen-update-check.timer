@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily application update availability check
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=4h
+Persistent=true
+Unit=screen-update-check.service
+[Install]
+WantedBy=timers.target

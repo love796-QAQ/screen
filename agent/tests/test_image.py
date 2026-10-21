@@ -33,8 +33,20 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(source).digest(), hashlib.sha256(staged).digest())
         self.assertEqual(staged[:6], b"\x7fELF\x02\x01")
         self.assertFalse((self.root / "var/lib/canteen-agent/agent.key").exists())
+        self.assertEqual((self.root / 'usr/local/bin/screen-update').read_bytes(), (AGENT / 'dist/screen-update-linux-amd64').read_bytes())
+        self.assertEqual((self.root / 'etc/screen-kiosk/update-public-key').read_bytes(), (AGENT / 'update-public-key').read_bytes())
+        for name in ('screen-update.service', 'screen-update-recover.service', 'screen-update-check.service', 'screen-update-check.timer'):
+            data = (self.root / 'etc/systemd/system' / name).read_bytes()
+            self.assertNotIn(b'\r', data)
+            self.assertFalse(data.startswith(b'\xef\xbb\xbf'))
+        self.assertFalse((self.root / 'etc/systemd/system/multi-user.target.wants/screen-update.service').exists())
+
         unit = self.root / "etc/systemd/system/multi-user.target.wants/canteen-agent.service"
         self.assertEqual(str(unit.readlink()), "/etc/systemd/system/canteen-agent.service")
+        rule = (self.root / 'etc/polkit-1/rules.d/49-screen-time.rules').read_text()
+        self.assertEqual(rule, (AGENT / '49-screen-time.rules').read_text())
+        self.assertIn('subject.user == "screen"', rule)
+        self.assertNotIn('org.freedesktop.systemd1.manage-units', rule)
 
     def test_live_build_includes_do_not_require_a_created_user(self):
         (self.root / 'etc/passwd').unlink()

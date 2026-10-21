@@ -20,6 +20,10 @@ Environment=LANGUAGE=zh_CN:zh
 Environment=LC_ALL=zh_CN.UTF-8
 WorkingDirectory=/home/screen
 ExecStart=/usr/bin/startx /usr/local/bin/screen-kiosk-session -- :0 vt1 -keeptty -nolisten tcp
+# pam_systemd moves the X session out of this service cgroup. Signal the
+# xinit child of this exact startx process so it tears down clients and X.
+ExecStop=-/usr/bin/pkill --signal TERM --parent $MAINPID --exact xinit
+TimeoutStopSec=15
 Restart=always
 RestartSec=3
 

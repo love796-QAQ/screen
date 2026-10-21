@@ -6,6 +6,14 @@ binary=${CANTEEN_AGENT_BINARY:-$source_dir/dist/canteen-agent-linux-amd64}
 [ -s "$binary" ] || { echo "build the Agent first: $binary" >&2; exit 1; }
 terminal_binary=${SCREEN_TERMINAL_CONTROL_BINARY:-$source_dir/dist/screen-terminal-control-linux-amd64}
 [ -s "$terminal_binary" ] || { echo "build terminal control first: $terminal_binary" >&2; exit 1; }
+update_binary=${SCREEN_UPDATE_BINARY:-$source_dir/dist/screen-update-linux-amd64}
+[ -s "$update_binary" ] || { echo 'build update helper before installation' >&2; exit 1; }
+for update_asset in update-public-key VERSION screen-update.service screen-update-recover.service screen-update-check.service screen-update-check.timer 49-screen-update.rules; do
+ [ -s "$source_dir/$update_asset" ] || { echo "missing update bootstrap asset: $update_asset" >&2; exit 1; }
+done
+if [ -e /etc/screen-kiosk/update-public-key ] && ! cmp -s "$source_dir/update-public-key" /etc/screen-kiosk/update-public-key; then
+ echo 'installed update trust root differs; explicit administrator key migration required' >&2; exit 1
+fi
 if [ -f /usr/local/bin/screen-terminal-control ]; then
   upgrade_backup="/var/backups/screen-terminal-control-$(date -u +%Y%m%d-%H%M%S)-$$"
   install -d -m 0700 "$upgrade_backup"
@@ -93,3 +101,21 @@ if id screen >/dev/null 2>&1; then systemctl enable screen-terminal-control.serv
 systemctl restart canteen-agent.service
 if id screen >/dev/null 2>&1; then systemctl restart screen-terminal-control.service; fi
 if id screen >/dev/null 2>&1; then systemctl restart screen-maintenance.service; fi
+
+# Bootstrap immutable update trust from this reviewed installation source.
+install -d -m 0755 /etc/screen-kiosk /usr/local/share/screen-kiosk
+install -m 0755 "$update_binary" /usr/local/bin/screen-update
+if [ ! -e /etc/screen-kiosk/update-public-key ]; then
+ install -m 0644 "$source_dir/update-public-key" /etc/screen-kiosk/update-public-key
+fi
+install -m 0644 "$source_dir/VERSION" /usr/local/share/screen-kiosk/version
+for update_asset in screen-update.service screen-update-recover.service screen-update-check.service screen-update-check.timer; do
+ install -m 0644 "$source_dir/$update_asset" "/etc/systemd/system/$update_asset"
+ sed -i 's/\r$//' "/etc/systemd/system/$update_asset"
+done
+install -m 0644 "$source_dir/49-screen-update.rules" /etc/polkit-1/rules.d/49-screen-update.rules
+systemctl daemon-reload
+systemctl enable screen-update-recover.service
+
+sed -i 's/\r$//' /etc/polkit-1/rules.d/49-screen-update.rules
+systemctl enable --now screen-update-check.timer
