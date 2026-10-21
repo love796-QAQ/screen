@@ -40,6 +40,71 @@ func TestVerify(t *testing.T) {
 		t.Fatal("accepted wrong signature")
 	}
 }
+
+func TestRecoverBusyStatusWithoutTransaction(t *testing.T) {
+	oldDir, oldRoot := PrivateDir, targetRoot
+	defer func() { PrivateDir, targetRoot = oldDir, oldRoot }()
+	PrivateDir, targetRoot = t.TempDir(), t.TempDir()
+	os.MkdirAll(rootPath("usr/local/share/screen-kiosk"), 0755)
+	os.WriteFile(rootPath("usr/local/share/screen-kiosk/version"), []byte("1.1.1\n"), 0644)
+	for _, phase := range []string{"checking", "downloading"} {
+		if err := writeJSON(PrivateDir+"/status.json", Status{Status: "running", Phase: phase, Available: true, Downloaded: true}); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(PrivateDir+"/package.tmp", []byte("partial archive"), 0600)
+		if err := recoverTransaction(); err != nil {
+			t.Fatal(err)
+		}
+		if err := recoverIncompleteStatus(); err != nil {
+			t.Fatal(err)
+		}
+		var s Status
+		b, _ := os.ReadFile(PrivateDir + "/status.json")
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Status != "failed" || s.Phase != "complete" || s.Available || s.Downloaded || s.CurrentVersion != "1.1.1" {
+			t.Fatalf("stale busy status: %+v", s)
+		}
+		if b, _ := os.ReadFile(PrivateDir + "/package.tmp"); string(b) != "partial archive" {
+			t.Fatal("partial download was lost")
+		}
+	}
+	if err := writeJSON(PrivateDir+"/status.json", Status{Status: "succeeded", CurrentVersion: "1.1.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverIncompleteStatus(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(PrivateDir + "/status.json")
+	var s Status
+	json.Unmarshal(b, &s)
+	if s.Status != "succeeded" {
+		t.Fatal("completed update was changed")
+	}
+}
+
+func TestInstalledReleaseIsNotOfferedAgain(t *testing.T) {
+	s := Status{CurrentVersion: "1.1.1", Available: true, AvailableVersion: "1.1.2", Downloaded: true, Status: "running", Phase: "installing"}
+	s.complete("1.1.2")
+	if s.Available || s.Downloaded || s.AvailableVersion != "" || s.CurrentVersion != "1.1.2" || s.Status != "succeeded" {
+		t.Fatalf("installed release remains actionable: %+v", s)
+	}
+	old := PrivateDir
+	defer func() { PrivateDir = old }()
+	PrivateDir = t.TempDir()
+	writeJSON(PrivateDir+"/status.json", Status{Status: "succeeded", CurrentVersion: "1.1.2", AvailableVersion: "1.1.2", Available: true, Downloaded: true})
+	if err := recoverIncompleteStatus(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(PrivateDir + "/status.json")
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Available || s.Downloaded || s.AvailableVersion != "" {
+		t.Fatal("legacy success record remains actionable")
+	}
+}
 func TestTarValidation(t *testing.T) {
 	m, raw, sig, _ := fixture(t)
 	for _, attack := range []string{"", "../escape", "payload/usr/local/bin/canteen-agent-link", "duplicate", "symlink", "digest"} {

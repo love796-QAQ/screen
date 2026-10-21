@@ -585,7 +585,8 @@ def reconnect_saved_wifi(state):
             continue
         ssid = nm('--escape', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', profile)
         priority = int(nm('-g', 'connection.autoconnect-priority', 'connection', 'show', 'uuid', profile) or '0')
-        profiles.append((priority, profile, ssid))
+        hidden = nm('-g', '802-11-wireless.hidden', 'connection', 'show', 'uuid', profile) == 'yes'
+        profiles.append((priority, profile, ssid, hidden))
     if not profiles:
         return ''
     try:
@@ -597,8 +598,8 @@ def reconnect_saved_wifi(state):
         visible = None
     if not visible and active_interface(state):
         visible = None  # AP-only scan results may contain no station networks.
-    for _, profile, ssid in sorted(profiles, reverse=True):
-        if visible is not None and ssid not in visible:
+    for _, profile, ssid, hidden in sorted(profiles, reverse=True):
+        if not hidden and visible is not None and ssid not in visible:
             continue
         if network_change_pending():
             return ''  # A user may have started a switch during the scan.

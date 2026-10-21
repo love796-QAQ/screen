@@ -212,7 +212,7 @@ func run(recoverOnly bool, supplied *Request) (err error) {
 		return err
 	}
 	if recoverOnly {
-		return nil
+		return recoverIncompleteStatus()
 	}
 	var req Request
 	if supplied != nil {
@@ -387,11 +387,16 @@ func run(recoverOnly bool, supplied *Request) (err error) {
 	if e = install(stage, m); e != nil {
 		return e
 	}
-	s.CurrentVersion = m.Version
-	s.Message = "应用更新成功，本地服务与桌面已通过健康检查"
-	s.Status = "succeeded"
-	s.Phase = "complete"
+	s.complete(m.Version)
 	return nil
+}
+
+func (s *Status) complete(version string) {
+	s.CurrentVersion = version
+	s.Available, s.Downloaded = false, false
+	s.AvailableVersion = ""
+	s.Message = "应用更新成功，本地服务与桌面已通过健康检查"
+	s.Status, s.Phase = "succeeded", "complete"
 }
 
 type backupFile struct {
@@ -399,6 +404,39 @@ type backupFile struct {
 	Existed bool        `json:"existed"`
 	Mode    os.FileMode `json:"mode"`
 }
+
+// Checks and downloads have no installation journal, but their persisted busy
+// state must also be released after a reboot. Keep partial archives for resume.
+func recoverIncompleteStatus() error {
+	b, err := readLimited(PrivateDir+"/status.json", 1<<20, true)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var s Status
+	if err = json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	switch s.Status {
+	case "succeeded":
+		// Normalize success records written by the original updater too.
+		if s.CurrentVersion == s.AvailableVersion {
+			s.complete(s.CurrentVersion)
+			s.save()
+		}
+	case "running", "queued", "checking", "downloading", "installing", "verifying", "recovering", "applying", "rolling_back":
+		s.Status, s.Phase = "failed", "complete"
+		s.CurrentVersion = installed()
+		s.Available, s.Downloaded = false, false
+		s.AvailableVersion = ""
+		s.Message = "上次更新任务已中断，请重新检查更新；已下载的部分内容将尝试续传"
+		s.save()
+	}
+	return nil
+}
+
 type journal struct {
 	Files      []backupFile `json:"files"`
 	OldVersion string       `json:"oldVersion"`

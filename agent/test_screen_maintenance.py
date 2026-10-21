@@ -232,6 +232,8 @@ class MaintenanceTests(unittest.TestCase):
                 return 'infrastructure'
             if '802-11-wireless.ssid' in args:
                 return 'Office'
+            if args[:2] == ('-g', '802-11-wireless.hidden'):
+                return 'no'
             if args[:2] == ('-g', 'connection.autoconnect-priority'):
                 return '100'
             if 'list' in args:
@@ -246,10 +248,16 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_missing_saved_network_keeps_ap_and_unsupported_scan_probes(self):
         for scan in ['Other', RuntimeError('scan unavailable')]:
-            answers = ['saved:802-11-wireless:yes', 'infrastructure', 'Office', '100', scan, RuntimeError('connect failed')]
+            answers = ['saved:802-11-wireless:yes', 'infrastructure', 'Office', '100', 'no', scan, RuntimeError('connect failed')]
             with patch.object(maintenance, 'WIFI_PROFILE_RETRY', {}), patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance.time, 'monotonic', return_value=100), patch.object(maintenance, 'active_interface', return_value='wlan0'), patch.object(maintenance, 'nm', side_effect=answers) as call:
                 self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), 'failed' if isinstance(scan, Exception) else '')
-                self.assertEqual(call.call_count, 6 if isinstance(scan, Exception) else 5)
+                self.assertEqual(call.call_count, 7 if isinstance(scan, Exception) else 6)
+
+    def test_saved_hidden_network_is_probed_without_broadcast_ssid(self):
+        answers = ['saved:802-11-wireless:yes', 'infrastructure', 'HiddenOffice', '100', 'yes', 'OtherVisibleNetwork', '']
+        with patch.object(maintenance, 'WIFI_PROFILE_RETRY', {}), patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance.time, 'monotonic', return_value=100), patch.object(maintenance, 'network_change_pending', return_value=False), patch.object(maintenance, 'nm', side_effect=answers) as call:
+            self.assertEqual(maintenance.reconnect_saved_wifi({'uuid':'ap', 'ssid':'Screen-test'}), 'connected')
+            self.assertEqual(call.call_args.args, ('connection', 'up', 'uuid', 'saved'))
 
     def test_setup_address_tracks_lan_and_falls_back_to_hotspot(self):
         devices = [

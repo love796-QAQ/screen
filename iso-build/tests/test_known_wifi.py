@@ -65,17 +65,21 @@ class KnownWifiTests(unittest.TestCase):
 
     def test_forget_requires_explicit_confirmation(self):
         chooser = SimpleNamespace(_run_profile_action=Mock(), saved_window=Mock())
-        for response in [settings.Gtk.ResponseType.CANCEL, settings.Gtk.ResponseType.ACCEPT]:
-            dialog = Mock()
-            dialog.run.return_value = response
-            with patch.object(settings.Gtk, 'MessageDialog', return_value=dialog) as message_dialog:
-                settings.WifiChooser.confirm_forget(chooser, None, 'profile-id', 'Office')
-            if response == settings.Gtk.ResponseType.CANCEL:
-                chooser._run_profile_action.assert_not_called()
-            else:
-                chooser._run_profile_action.assert_called_once_with('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'profile-id'])
-            self.assertIs(message_dialog.call_args.kwargs['transient_for'], chooser.saved_window)
-            dialog.destroy.assert_called_once()
+        panel, page, button = Mock(), Mock(), Mock()
+        page.get_children.return_value = [panel]
+        with patch.object(settings, 'InfoWindow', return_value=page) as info, patch.object(settings.Gtk, 'Button', return_value=button):
+            settings.WifiChooser.confirm_forget(chooser, None, 'profile-id', 'Office')
+        info.assert_called_once()
+        self.assertIs(info.call_args.args[0], chooser.saved_window)
+        page.show_all.assert_called_once()
+        chooser._run_profile_action.assert_not_called()
+        # Leaving the confirmation page never executes the destructive action.
+        page.destroy()
+        chooser._run_profile_action.assert_not_called()
+        # Only activating the explicit confirm button forgets the profile.
+        callback = button.connect.call_args.args[1]
+        callback()
+        chooser._run_profile_action.assert_called_once_with('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'profile-id'])
 
 
 if __name__ == '__main__':

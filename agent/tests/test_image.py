@@ -48,6 +48,11 @@ class ImageTests(unittest.TestCase):
         self.assertIn('subject.user == "screen"', rule)
         self.assertNotIn('org.freedesktop.systemd1.manage-units', rule)
 
+    def test_online_installer_includes_clock_permission(self):
+        script = (AGENT / 'install-agent.sh').read_text()
+        self.assertIn('install -m 0644 "$source_dir/49-screen-time.rules" /etc/polkit-1/rules.d/49-screen-time.rules', script)
+        self.assertIn("sed -i 's/\\r$//' /etc/polkit-1/rules.d/49-screen-time.rules", script)
+
     def test_live_build_includes_do_not_require_a_created_user(self):
         (self.root / 'etc/passwd').unlink()
         result = subprocess.run(['sh', str(AGENT / 'stage-image.sh'), str(self.root), 'includes'], text=True, capture_output=True)

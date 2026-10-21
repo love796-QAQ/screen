@@ -8,7 +8,7 @@ terminal_binary=${SCREEN_TERMINAL_CONTROL_BINARY:-$source_dir/dist/screen-termin
 [ -s "$terminal_binary" ] || { echo "build terminal control first: $terminal_binary" >&2; exit 1; }
 update_binary=${SCREEN_UPDATE_BINARY:-$source_dir/dist/screen-update-linux-amd64}
 [ -s "$update_binary" ] || { echo 'build update helper before installation' >&2; exit 1; }
-for update_asset in update-public-key VERSION screen-update.service screen-update-recover.service screen-update-check.service screen-update-check.timer 49-screen-update.rules; do
+for update_asset in update-public-key VERSION screen-update.service screen-update-recover.service screen-update-check.service screen-update-check.timer 49-screen-update.rules 49-screen-time.rules; do
  [ -s "$source_dir/$update_asset" ] || { echo "missing update bootstrap asset: $update_asset" >&2; exit 1; }
 done
 if [ -e /etc/screen-kiosk/update-public-key ] && ! cmp -s "$source_dir/update-public-key" /etc/screen-kiosk/update-public-key; then
@@ -86,6 +86,8 @@ install -m 0644 "$source_dir/screen-terminal-control.service" /etc/systemd/syste
 install -m 0644 "$source_dir/canteen-agent.service" /etc/systemd/system/canteen-agent.service
 install -m 0644 "$source_dir/49-screen-agent.rules" /etc/polkit-1/rules.d/49-screen-agent.rules
 install -m 0644 "$source_dir/49-screen-network.rules" /etc/polkit-1/rules.d/49-screen-network.rules
+install -m 0644 "$source_dir/49-screen-time.rules" /etc/polkit-1/rules.d/49-screen-time.rules
+sed -i 's/\r$//' /etc/polkit-1/rules.d/49-screen-time.rules
 install -d -m 0755 /usr/local/lib
 install -m 0755 "$source_dir/screen-maintenance.py" /usr/local/lib/screen-maintenance.py
 install -m 0644 "$source_dir/screen-maintenance.service" /etc/systemd/system/screen-maintenance.service
