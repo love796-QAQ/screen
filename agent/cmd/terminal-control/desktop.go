@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log"
@@ -81,10 +83,21 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 	address := reservation.Addr().String()
 	port := fmt.Sprint(reservation.Addr().(*net.TCPAddr).Port)
 	_ = reservation.Close()
+	secret := make([]byte, 6)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, nil, err
+	}
+	password := base64.RawStdEncoding.EncodeToString(secret)
+	passwordFile, err := desktopPasswordFile(password)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer passwordFile.Close()
 	// Inetd/reverse clients predate LibVNCServer's threaded accept loop and
 	// do not initialize its input thread correctly. Use a loopback-only accept.
-	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-nopw", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
+	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
 	cmd := exec.Command(desktopExecutable, args...)
+	cmd.ExtraFiles = []*os.File{passwordFile}
 	cmd.Env = desktopEnvironment()
 	cleanEnv := make([]string, 0, len(cmd.Env)+1)
 	for _, entry := range cmd.Env {
@@ -146,7 +159,12 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 		log.Printf("desktop startup: %s", string(stderr.data))
 		return nil, nil, fmt.Errorf("desktop startup unavailable")
 	}
+	if err := authenticateDesktop(parent, banner, password); err != nil {
+		p.close()
+		return nil, nil, fmt.Errorf("desktop authentication failed: %w", err)
+	}
 	_ = parent.SetReadDeadline(time.Time{})
+	p.conn = desktopAuthenticatedRelay(parent)
 	return p, banner, nil
 }
 
