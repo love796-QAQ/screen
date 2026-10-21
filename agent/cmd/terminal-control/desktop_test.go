@@ -43,12 +43,13 @@ func isolatedDesktop(t *testing.T) {
 	if !ready {
 		t.Fatal("isolated X display unavailable")
 	}
-	oldEnv, oldGeo := desktopEnvironment, remoteGeometry
+	oldEnv, oldGeo, oldAuthDir := desktopEnvironment, remoteGeometry, desktopAuthDirectory
+	desktopAuthDirectory = t.TempDir()
 	desktopEnvironment = func() []string {
 		return append(os.Environ(), "DISPLAY="+display, "XAUTHORITY=/dev/null")
 	}
 	remoteGeometry = func(context.Context) (displaySize, error) { return displaySize{1280, 720}, nil }
-	t.Cleanup(func() { desktopEnvironment, remoteGeometry = oldEnv, oldGeo })
+	t.Cleanup(func() { desktopEnvironment, remoteGeometry, desktopAuthDirectory = oldEnv, oldGeo, oldAuthDir })
 }
 
 func TestDesktopLoopbackAndLifecycle(t *testing.T) {

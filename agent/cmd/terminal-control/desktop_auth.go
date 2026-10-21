@@ -12,10 +12,12 @@ import (
 	"time"
 )
 
+var desktopAuthDirectory = "/run/screen-terminal-control"
+
 // The per-session credential is passed through an unlinked inherited file,
 // never the command line, browser, environment, or a persistent password file.
 func desktopPasswordFile(password string) (*os.File, error) {
-	f, err := os.CreateTemp("", "screen-vnc-auth-*")
+	f, err := os.CreateTemp(desktopAuthDirectory, ".vnc-auth-*")
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,9 @@ import (
 )
 
 func TestDesktopPasswordFileIsPrivateAndCompatible(t *testing.T) {
+	previous := desktopAuthDirectory
+	desktopAuthDirectory = t.TempDir()
+	t.Cleanup(func() { desktopAuthDirectory = previous })
 	f, err := desktopPasswordFile("testpass")
 	if err != nil {
 		t.Fatal(err)
