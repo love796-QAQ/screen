@@ -54,8 +54,9 @@ func stopAllDesktops() {
 	}
 }
 
-// Each authenticated WebSocket owns one inetd process and one connected socket
-// pair. No VNC listening port, separate desktop, daemon, or websockify is used.
+// Each authenticated WebSocket owns one x11vnc process bound to IPv4 loopback.
+// Its input and output threads stay independent under frame backpressure.
+// The process and temporary local listener exit with the WebSocket session.
 type desktopProcess struct {
 	conn net.Conn
 	cmd  *exec.Cmd
@@ -73,11 +74,16 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 		ratio := min(float64(1920)/float64(width), float64(1080)/float64(height))
 		width, height = max(1, int(float64(width)*ratio)), max(1, int(float64(height)*ratio))
 	}
-	parent, child, err := desktopSocketPair()
+	reservation, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, err
 	}
-	args := []string{"-inetd", "-q", "-o", "/dev/stderr", "-norc", "-nopw", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", "0", "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
+	address := reservation.Addr().String()
+	port := fmt.Sprint(reservation.Addr().(*net.TCPAddr).Port)
+	_ = reservation.Close()
+	// Inetd/reverse clients predate LibVNCServer's threaded accept loop and
+	// do not initialize its input thread correctly. Use a loopback-only accept.
+	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-nopw", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
 	cmd := exec.Command(desktopExecutable, args...)
 	cmd.Env = desktopEnvironment()
 	cleanEnv := make([]string, 0, len(cmd.Env)+1)
@@ -107,15 +113,32 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 		}
 	}
 	stderr := &desktopLog{}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = child, child, stderr
+	cmd.Stdout, cmd.Stderr = io.Discard, stderr
 	if err := cmd.Start(); err != nil {
-		parent.Close()
-		child.Close()
 		return nil, nil, err
 	}
-	child.Close()
-	p := &desktopProcess{conn: parent, cmd: cmd, done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(p.done) }()
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	var parent net.Conn
+	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); {
+		select {
+		case <-done:
+			log.Printf("desktop startup: %s", string(stderr.data))
+			return nil, nil, fmt.Errorf("desktop startup unavailable")
+		default:
+		}
+		parent, err = net.DialTimeout("tcp4", address, 100*time.Millisecond)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+		<-done
+		return nil, nil, fmt.Errorf("desktop startup unavailable")
+	}
+	p := &desktopProcess{conn: parent, cmd: cmd, done: done}
 	_ = parent.SetReadDeadline(time.Now().Add(6 * time.Second))
 	banner := make([]byte, 12)
 	if _, err := io.ReadFull(parent, banner); err != nil || !strings.HasPrefix(string(banner), "RFB ") {

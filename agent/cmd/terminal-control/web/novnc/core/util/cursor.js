@@ -9,7 +9,8 @@ import { supportsCursorURIs, isTouchDevice } from './browser.js';
 const useFallback = !supportsCursorURIs || isTouchDevice;
 
 export default class Cursor {
-    constructor() {
+    constructor({ nativeCursor = false } = {}) {
+        this._nativeCursor = nativeCursor;
         this._target = null;
 
         this._canvas = document.createElement('canvas');
@@ -44,6 +45,12 @@ export default class Cursor {
         }
 
         this._target = target;
+        // Keep the host pointer at its native size. Touch screens need no
+        // software pointer overlay, including during remote shape updates.
+        if (this._nativeCursor) {
+            target.style.cursor = window.matchMedia('(hover: none) and (pointer: coarse)').matches ? 'none' : 'default';
+            return;
+        }
 
         if (useFallback) {
             document.body.appendChild(this._canvas);
@@ -66,6 +73,11 @@ export default class Cursor {
     }
 
     detach() {
+        if (this._nativeCursor && this._target) {
+            this._target.style.cursor = '';
+            this._target = null;
+            return;
+        }
         if (!this._target) {
             return;
         }
@@ -90,6 +102,7 @@ export default class Cursor {
     }
 
     change(rgba, hotx, hoty, w, h) {
+        if (this._nativeCursor) { return; }
         if ((w === 0) || (h === 0)) {
             this.clear();
             return;
@@ -118,6 +131,7 @@ export default class Cursor {
     }
 
     clear() {
+        if (this._nativeCursor) { return; }
         this._target.style.cursor = 'none';
         this._canvas.width = 0;
         this._canvas.height = 0;
@@ -130,6 +144,7 @@ export default class Cursor {
     // Mouse events might be emulated, this allows
     // moving the cursor in such cases
     move(clientX, clientY) {
+        if (this._nativeCursor) { return; }
         if (!useFallback) {
             return;
         }

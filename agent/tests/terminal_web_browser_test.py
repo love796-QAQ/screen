@@ -691,6 +691,38 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('#knownWifiDialog').is_hidden())
             browser.close()
 
+    def test_native_cursor_keeps_size_and_touch_has_no_overlay(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for touch in (False, True):
+                page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=touch, has_touch=touch)
+                def module(route):
+                    name = route.request.url.split('/novnc/', 1)[1].split('?', 1)[0]
+                    route.fulfill(path=str(WEB / 'novnc' / name), content_type='text/javascript')
+                page.route('**/novnc/**', module)
+                origin = self.url.split('/api/v1/terminal-config/')[0]
+                page.route('**/cursor-fixture', lambda route: route.fulfill(content_type='text/html', body='<!doctype html><canvas id="target"></canvas>'))
+                page.goto(origin + '/cursor-fixture')
+                actual = page.evaluate("""async () => {
+                    const {default: Cursor} = await import('/novnc/core/util/cursor.js');
+                    const target=document.querySelector('#target'), cursor=new Cursor({nativeCursor:true});
+                    cursor.attach(target);
+                    const states=[getComputedStyle(target).cursor];
+                    for(const size of [9,24,48]) {
+                        cursor.change(new Uint8ClampedArray(size*size*4).fill(255),0,0,size,size);
+                        cursor.move(30,30); states.push(getComputedStyle(target).cursor);
+                    }
+                    cursor.clear(); states.push(getComputedStyle(target).cursor);
+                    const overlay=document.contains(cursor._canvas);
+                    cursor.detach();
+                    return {states,overlay,detached:cursor._target===null};
+                }""")
+                self.assertEqual(actual['states'], ['none' if touch else 'default'] * 5)
+                self.assertFalse(actual['overlay'])
+                self.assertTrue(actual['detached'])
+                page.close()
+            browser.close()
+
     def test_touch_cursor_hides_when_page_or_viewport_moves(self):
         with sync_playwright() as p:
             browser = p.chromium.launch()

@@ -51,13 +51,32 @@ func isolatedDesktop(t *testing.T) {
 	t.Cleanup(func() { desktopEnvironment, remoteGeometry = oldEnv, oldGeo })
 }
 
-func TestDesktopInetdNoListenerAndLifecycle(t *testing.T) {
+func TestDesktopLoopbackAndLifecycle(t *testing.T) {
 	isolatedDesktop(t)
 	p, banner, err := startDesktopProcess(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.close()
+	address := p.conn.RemoteAddr().(*net.TCPAddr)
+	if !address.IP.IsLoopback() {
+		t.Fatalf("VNC escaped loopback: %v", address)
+	}
+	interfaces, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range interfaces {
+		ip, _, err := net.ParseCIDR(entry.String())
+		if err != nil || ip.IsLoopback() || ip.To4() == nil {
+			continue
+		}
+		endpoint := net.JoinHostPort(ip.String(), fmt.Sprint(address.Port))
+		if conn, err := net.DialTimeout("tcp4", endpoint, 100*time.Millisecond); err == nil {
+			conn.Close()
+			t.Fatalf("VNC listener reachable beyond loopback: %s", endpoint)
+		}
+	}
 	if string(banner) != "RFB 003.008\n" {
 		t.Fatalf("invalid banner %q", banner)
 	}
@@ -88,6 +107,10 @@ func TestDesktopInetdNoListenerAndLifecycle(t *testing.T) {
 	p.close()
 	select {
 	case <-p.done:
+		if conn, err := net.DialTimeout("tcp4", address.String(), 100*time.Millisecond); err == nil {
+			conn.Close()
+			t.Fatal("VNC listener survived disconnect")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("desktop process survived disconnect")
 	}
