@@ -534,6 +534,6 @@ button:disabled { cursor:default; }
 
 /* Disclosure rows use the same touch feedback as the rest of the settings. */
 .card summary {min-height:36px;padding:6px 0;border-radius:8px;user-select:none;-webkit-user-select:none;background:transparent;}
-.card summary:active {background:#edf4ff;color:#2369c6;}
+.card summary:active {background:transparent;color:#2369c6;}
 .card summary:focus:not(:focus-visible) {outline:none;}
 .card summary:focus-visible {outline:2px solid #bdd5fa;outline-offset:3px;}
