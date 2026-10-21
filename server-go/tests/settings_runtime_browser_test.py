@@ -198,9 +198,9 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator('.nav [data-view="platform"]').click()
             page.locator('.settings-tabs [data-settings="platformOrganizations"].active').wait_for()
             self.assertTrue(page.locator("#globalOrganizationControl").is_hidden())
-            self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 4)
+            self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 5)
             self.assertTrue(page.locator('[data-platform-new-org]').is_visible())
-            for tab, title in (("platformAdmins", "平台管理员"), ("platformGateways", "网关接入"), ("platformTrash", "平台回收站")):
+            for tab, title in (("platformAdmins", "平台管理员"), ("platformGateways", "网关管理"), ("platformTrash", "平台回收站")):
                 page.locator(f'.settings-tabs [data-settings="{tab}"]').click()
                 page.locator(f'.settings-tabs [data-settings="{tab}"].active').wait_for()
                 self.assertTrue(page.locator('.management-refactor').is_visible())
@@ -294,7 +294,9 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertEqual(page.locator('input[name="managementOrgStateChoice"]:checked').input_value(), "active")
             page.set_viewport_size({"width": 768, "height": 1024})
             segment = page.locator(".status-segment")
-            self.assertGreaterEqual(segment.bounding_box()["width"], 300)
+            self.assertGreaterEqual(segment.bounding_box()["width"], 100)
+            self.assertEqual(segment.locator("label").count(), 2)
+            self.assertLessEqual(segment.bounding_box()["x"] + segment.bounding_box()["width"], 768)
             if os.environ.get("SETTINGS_UI_SCREENSHOT_DIR"):
                 page.screenshot(path=os.path.join(os.environ["SETTINGS_UI_SCREENSHOT_DIR"], "editorg-status-segment-tablet.png"), full_page=True)
             page.evaluate("ManagementSettings.closeDialog()")

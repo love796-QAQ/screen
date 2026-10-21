@@ -15,9 +15,24 @@ import (
 )
 
 func terminalPathAction(path, method string) string {
+	if path == "/api/v1/terminal/updates" && method == http.MethodGet {
+		return "terminal.read"
+	}
+	if (path == "/api/v1/terminal/updates/check" || path == "/api/v1/terminal/updates/start") && method == http.MethodPost {
+		return "terminal.manage"
+	}
+	if path == "/api/v1/terminal/time" {
+		if method == http.MethodGet {
+			return "terminal.read"
+		}
+		if method == http.MethodPost {
+			return "terminal.manage"
+		}
+		return ""
+	}
 	if method == http.MethodGet {
 		switch path {
-		case "/api/v1/terminal/network", "/api/v1/terminal/network/wifi", "/api/v1/terminal/network/hotspot":
+		case "/api/v1/terminal/network", "/api/v1/terminal/network/wifi", "/api/v1/terminal/network/hotspot", "/api/v1/terminal/network/known-wifi":
 			return "terminal.read"
 		case "/api/v1/terminal/network/confirm":
 			return "terminal.manage"
@@ -33,7 +48,7 @@ func terminalPathAction(path, method string) string {
 	}
 	if method == http.MethodPost {
 		switch path {
-		case "/api/v1/terminal/network/apply", "/api/v1/terminal/network/confirm", "/api/v1/terminal/network/hotspot":
+		case "/api/v1/terminal/network/apply", "/api/v1/terminal/network/confirm", "/api/v1/terminal/network/hotspot", "/api/v1/terminal/network/known-wifi":
 			return "terminal.manage"
 		case "/api/v1/terminal/remote/input":
 			return "terminal.input"

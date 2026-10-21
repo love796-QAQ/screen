@@ -6,12 +6,16 @@ services:
     ports:
       - "${REMOTE_OPS_HOST_PORT:-18080}:18080"
     environment:
+      TERMINAL_UPDATE_STORAGE_DIR: /updates
+      TERMINAL_UPDATE_PUBLIC_KEY: ${TERMINAL_UPDATE_PUBLIC_KEY:-QttereC7zKSgb78/9wC4iltPOzWmUVXHLo5+Ii/9I3w=}
       LISTEN_ADDR: ":18080"
       DATABASE_URL: postgres://remote_ops:remote_ops@postgres:5432/remote_ops?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       SSH_SECRET_KEY: ${SSH_SECRET_KEY:?set SSH_SECRET_KEY in .env}
       INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+    volumes:
+      - terminalupdates:/updates
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,5 +54,6 @@ services:
       timeout: 3s
       retries: 20
 volumes:
+  terminalupdates:
   pgdata:
   redisdata:

@@ -30,6 +30,12 @@ func TestTerminalNetworkAndRemotePermissions(t *testing.T) {
 	cases := []struct{ path, method, want string }{
 		{"/api/v1/terminal/network", http.MethodGet, "terminal.read"},
 		{"/api/v1/terminal/network/wifi", http.MethodGet, "terminal.read"},
+		{"/api/v1/terminal/time", http.MethodGet, "terminal.read"},
+		{"/api/v1/terminal/time", http.MethodPost, "terminal.manage"},
+		{"/api/v1/terminal/time", http.MethodDelete, ""},
+		{"/api/v1/terminal/network/known-wifi", http.MethodGet, "terminal.read"},
+		{"/api/v1/terminal/network/known-wifi", http.MethodPost, "terminal.manage"},
+		{"/api/v1/terminal/network/known-wifi", http.MethodDelete, ""},
 		{"/api/v1/terminal/network/hotspot", http.MethodPost, "terminal.manage"},
 		{"/api/v1/terminal/network/apply", http.MethodPost, "terminal.manage"},
 		{"/api/v1/terminal/network/confirm", http.MethodGet, "terminal.manage"},
