@@ -4,6 +4,12 @@ export DISPLAY=${DISPLAY:-:0}
 export XAUTHORITY=${XAUTHORITY:-/home/screen/.Xauthority}
 export GTK_THEME=${GTK_THEME:-Adwaita:light}
 
+# Reuse Chromium's active-display rule; do not apply scaling twice to fonts.
+scale=$(/usr/local/bin/screen-display-mode --scale) || scale=1
+case "$scale" in 1|2) ;; *) scale=1 ;; esac
+export GDK_SCALE=$scale
+export GDK_DPI_SCALE=1
+
 # Browser restarts happen only after GTK has destroyed its full window tree.
 set +e
 python3 /usr/local/bin/screen-settings-gtk.py "$@" >/dev/null

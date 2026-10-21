@@ -511,7 +511,8 @@ class _KioskInputShield:
             attributes.override_redirect = 1
             attributes.event_mask = self._BUTTON_PRESS_MASK | self._BUTTON_RELEASE_MASK
             self.window = x11.XCreateWindow(
-                self.display, root, 0, 0, screen.get_width(), screen.get_height(),
+                self.display, root, 0, 0, screen.get_width() * screen.get_root_window().get_scale_factor(),
+                screen.get_height() * screen.get_root_window().get_scale_factor(),
                 0, 0, self._INPUT_ONLY, None,
                 self._CW_OVERRIDE_REDIRECT | self._CW_EVENT_MASK, ctypes.byref(attributes),
             )
@@ -755,7 +756,9 @@ def apply_rounded_shape(window, radius, inset):
             gdk_window = window.get_window()
             xid = GdkX11.X11Window.get_xid(gdk_window)
             allocation = window.get_allocation()
-            width, height = allocation.width, allocation.height
+            scale = window.get_scale_factor()
+            width, height = allocation.width * scale, allocation.height * scale
+            radius, inset = radius * scale, inset * scale
             if width <= 0 or height <= 0:
                 return
             left, top = max(0, inset), max(0, inset)
