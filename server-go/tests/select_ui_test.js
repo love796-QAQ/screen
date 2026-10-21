@@ -4,7 +4,7 @@ const css = fs.readFileSync('server-go/web/select-ui.css', 'utf8');
 const admin = fs.readFileSync('server-go/web/admin.html', 'utf8');
 new Function(source);
 if (!admin.includes('id="canteenOpsSelect" data-size="content"')) throw new Error('toolbar select is not explicitly content sized');
-if (!admin.includes('/select-ui.css?v=20260915-natural-menu-height') || !admin.includes('/select-ui.js?v=20260915-natural-menu-height')) throw new Error('select UI cache version missing');
+if (!admin.includes('/select-ui.css?v=20260915-global-organization') || !admin.includes('/select-ui.js?v=20260915-global-organization')) throw new Error('select UI cache version missing');
 if (!source.includes('const contentSized = select.dataset.size === "content"') || !source.includes('textWidth(option.text || "", font)') || !source.includes('document.fonts?.ready?.then(reposition)')) throw new Error('content sizing refresh hooks missing');
 if (!source.includes('select.closest?.(".ops-filters")')) throw new Error('content sizing is not constrained by the filter row');
 if (!css.includes('.select-ui[data-select-size=content]{width:auto;min-width:96px}') || !css.includes('white-space:normal;overflow-wrap:anywhere')) throw new Error('content/long option CSS missing');
@@ -28,5 +28,5 @@ if (!source.includes('if (!ownerDialog?.open && list.showPopover')) throw new Er
 if (!source.includes('if (!ownerDialog) list.setAttribute("popover", "manual")') || !source.includes('if (listHost === ownerDialog) list.removeAttribute("popover")')) throw new Error('dialog list still risks being hidden by Popover UA state');
 if (!source.includes('select-ui-empty') || !source.includes('box.disabled = select.disabled;') || !css.includes('.select-ui-option.select-ui-empty{min-height:40px')) throw new Error('empty or disabled option presentation regression');
 if (!source.includes('const placeholder = option => option.dataset?.placeholder === "true"') || !source.includes('const menuChoices = () =>') || !source.includes('select.dataset.emptyState')) throw new Error('explicit placeholder and empty-state handling regressed');
-if (!admin.includes('data-placeholder="true" disabled selected>暂无已保存身份</option>') || !admin.includes('selectPlaceholderMetadata')) throw new Error('identity placeholder metadata regressed');
+if (!admin.includes('value="" data-placeholder="true" disabled selected></option>') || !admin.includes('暂无可用身份')) throw new Error('identity placeholder or empty identity state regressed');
 console.log('select UI content sizing, geometry, dynamic/dialog safeguards: PASS');

@@ -63,12 +63,12 @@ const saveFixedDeviceCode = html.match(/async function saveFixedDevice\(event\)\
 if (/\btype\s*:/.test(saveFixedDeviceCode)) throw new Error('fixed-device request still sends type');
 const css = fs.readFileSync('server-go/web/admin-ui.css', 'utf8');
 for (const required of [
-  'function trashRows(entries,{scope,showOrganization=false}={})',
-  'class="table-scroll admin-table"',
+  'function trashRows(entries)',
+  'class="table-scroll admin-table platform-settings-table trash-table"',
   'class="admin-empty-cell">暂无已删除项目。',
   'id="managementBatchRestore"',
   'button.disabled=!selected',
-  'class="table-scroll admin-table platform-settings-table"'
+  'class="table-scroll admin-table platform-settings-table ${extraClass}"'
 ]) if (!html.includes(required)) throw new Error(`shared management table contract missing: ${required}`);
 for (const required of [
   '.management-refactor{--admin-control-height:38px;--admin-table-x:20px;--admin-table-y:12px}',

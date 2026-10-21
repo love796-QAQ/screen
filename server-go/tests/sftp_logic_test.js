@@ -17,7 +17,7 @@ assert(/class="path-row workspace-path"[\s\S]*id="path"[\s\S]*id="parent"[\s\S]*
 assert(!html.includes("old.remove()") && !html.includes("head.replaceWith(top)"), "workspace must not be rebuilt at runtime");
 assert(!html.includes('id="clearSelection"') && !html.includes("目录内容") && !html.includes("通过受控网关访问"), "workspace must not retain removed controls or heading");
 assert(!html.includes('id="up"') && !html.includes("uploadPending"), "only the file picker may initiate uploads");
-const markerMatch = html.match(/<script src="\/auth\.js(?:\?v=[^"]+)?"><\/script><script src="\/time\.js"><\/script><script>/);
+const markerMatch = html.match(/<script src="\/auth\.js(?:\?v=[^"]+)?"><\/script><script src="\/host-trust\.js"><\/script><script src="\/time\.js"><\/script><script>/);
 const marker = markerMatch && markerMatch[0];
 const start = marker ? html.indexOf(marker) + marker.length : -1;
 const end = html.indexOf("</script>", start);
@@ -73,7 +73,7 @@ const context = {
   URLSearchParams, FormData: FormDataMock, Blob, setTimeout, clearTimeout,
   location: { search: "?session=test" }, window: { addEventListener() {}, close() {} },
   document: { getElementById: x => ids[x], createElement: () => element() },
-  RemoteOpsAuth: auth, RemoteOpsTime: { format: x => String(x || "") }, console,
+  RemoteOpsAuth: auth, RemoteOpsTime: { format: x => String(x || "") }, RemoteOpsHostTrust: { async gate() { return { ok: true }; }, message(error) { return error.message; } }, console,
 };
 context.globalThis = context;
 vm.runInNewContext(source, context);

@@ -76,7 +76,7 @@ func rewriteTestHTML(t *testing.T, input string) string {
 func TestRewriteHTMLInjectionAndAttributes(t *testing.T) {
 	input := `<!doctype html><html><head><meta charset="utf-8"><base href="http://192.168.1.104/admin/"><script src="http://192.168.1.104/main.js"></script></head><body><a href="http://192.168.1.104/login?a=1&amp;b=2#page">link</a><form action="http://192.168.1.104/save"><button formaction="http://192.168.1.104/apply">save</button></form><video poster="http://192.168.1.104/poster.png"></video><object data="http://192.168.1.104/player"></object><img src="images/logo.png"><svg><use xlink:href="http://192.168.1.104/icons.svg#status"></use></svg><script>const raw = "<span>&value</span>";</script></body></html>`
 	got := rewriteTestHTML(t, input)
-	if strings.Count(got, proxyClientPath) != 1 || !strings.Contains(got, `<head><script src="`+proxyClientPath+`"></script>`) {
+	if strings.Count(got, proxyClientPath) != 1 || !strings.Contains(got, `<head><script data-remote-ops-client src="`+proxyClientPath+`"></script>`) {
 		t.Fatalf("missing early single injection: %s", got)
 	}
 	if strings.Contains(got, "http://192.168.1.104") {
@@ -96,7 +96,7 @@ func TestRewriteExternalHPUnifiedHTTPSUpgrade(t *testing.T) {
 		name, protocol, want string
 		wantOuterPredicate   bool
 	}{
-		{"http route retains HP predicate", "http", `window.location="http://ops.example:18080/__remote_ops/web/12345678-1234-1234-1234-123456789abc/__remote_ops/upgrade-https?next="+encodeURIComponent(location.pathname+location.search+location.hash)`, true},
+		{"http route retains HP predicate", "http", `window.location=window.__remoteOpsMapNavigation("http://ops.example:18080/__remote_ops/web/12345678-1234-1234-1234-123456789abc/__remote_ops/upgrade-https?next="+encodeURIComponent(location.pathname+location.search+location.hash))`, true},
 		{"https virtual device scheme", "https", "e.hlp.isOverHttps=function(){return true};e.hlp.switchToHttps=function(){void 0}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,8 +189,8 @@ func TestRewriteProxyTextResponseRewritesModuleAndCSSRoots(t *testing.T) {
 	}
 	got = string(gotBytes)
 	for _, want := range []string{
-		"window.location.href = \"" + origin + "/login?redirect=home\"",
-		"location.replace('" + origin + "/logout'",
+		`window.location.href = window.__remoteOpsMapNavigation("/login?redirect=home")`,
+		`location.replace(window.__remoteOpsMapNavigation('/logout'))`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
@@ -258,7 +258,8 @@ func TestRewriteHTMLStreamsBeforeEOF(t *testing.T) {
 	go func() { _, err := io.WriteString(writeUpstream, prefix); written <- err }()
 	result := make(chan string, 1)
 	go func() {
-		buffer := make([]byte, len(prefix)+len(`<script src="`+proxyClientPath+`"></script>`))
+		expected := prefix + `<script data-remote-ops-client src="` + proxyClientPath + `"></script>`
+		buffer := make([]byte, len(expected))
 		_, err := io.ReadFull(body, buffer)
 		if err != nil {
 			result <- "error: " + err.Error()
@@ -268,7 +269,7 @@ func TestRewriteHTMLStreamsBeforeEOF(t *testing.T) {
 	}()
 	select {
 	case got := <-result:
-		if got != prefix+`<script src="`+proxyClientPath+`"></script>` {
+		if got != prefix+`<script data-remote-ops-client src="`+proxyClientPath+`"></script>` {
 			t.Fatalf("unexpected streamed prefix: %s", got)
 		}
 	case <-time.After(2 * time.Second):
@@ -313,7 +314,7 @@ func TestRewriteHTMLCloseInterruptsBlockedUpstream(t *testing.T) {
 }
 
 func TestRewriteHTMLClosesSourceOnTokenizerError(t *testing.T) {
-	source := &rewriteTrackedSource{Reader: strings.NewReader(`<script>` + strings.Repeat("x", (4<<20)+1)), closed: make(chan struct{})}
+	source := &rewriteTrackedSource{Reader: strings.NewReader(`<script>` + strings.Repeat("x", (32<<20)+1)), closed: make(chan struct{})}
 	body := rewriteHTML(source, &remoteSession{}, "http://session.localhost")
 	defer body.Close()
 	_, err := io.Copy(io.Discard, body)
@@ -341,7 +342,12 @@ func TestServeProxyClient(t *testing.T) {
 			t.Errorf("client script missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"HTMLLinkElement.prototype.setAttribute", "const nativeElementSetAttribute", "\nElement.prototype.setAttribute =", "innerHTML =", "window.location ="} {
+	for _, required := range []string{"HTMLScriptElement.prototype", "HTMLLinkElement.prototype", "nativeElementSetAttribute", "rewriteHTMLFragment", "window.__remoteOpsMapNavigation"} {
+		if !strings.Contains(body, required) {
+			t.Errorf("client script missing navigation or dynamic resource safeguard %q", required)
+		}
+	}
+	for _, forbidden := range []string{"\nElement.prototype.setAttribute =", "window.location ="} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("image resource mapping exceeded its narrow scope: %q", forbidden)
 		}
@@ -386,7 +392,12 @@ func TestProxyClientCSSURLMapperRuntime(t *testing.T) {
 const vm=require("vm"), fs=require("fs");
 class Sheet { constructor(href){this.href=href} insertRule(rule){this.rule=rule;return 0} }
 class Decl { setProperty(name,value){this.property=[name,value]} get cssText(){return this.text||""} set cssText(value){this.text=value} }
-const context={URL,console,
+class Document {}
+Object.defineProperty(Document.prototype,"cookie",{configurable:true,get(){return ""},set(value){this._cookie=value}});
+class Element { setAttribute(name,value){this[name]=String(value)} getAttribute(name){return this[name]??null} removeAttribute(name){delete this[name]} insertAdjacentHTML(){} }
+Object.defineProperty(Element.prototype,"innerHTML",{configurable:true,get(){return this._innerHTML||""},set(value){this._innerHTML=String(value)}});
+Object.defineProperty(Element.prototype,"outerHTML",{configurable:true,get(){return this._outerHTML||""},set(value){this._outerHTML=String(value)}});
+const context={URL,console,Document,Element,
  document:{baseURI:"https://session.proxy.example/__remote_ops/web/test-session/",documentElement:{nodeType:1,querySelectorAll:()=>[]},addEventListener:()=>{}},
  window:{fetch:undefined,XMLHttpRequest:undefined,WebSocket:undefined,EventSource:undefined,open:undefined,addEventListener:()=>{}},
  history:{},location:{assign:()=>{}},MutationObserver:undefined,CSSStyleSheet:Sheet,CSSStyleDeclaration:Decl};
@@ -429,9 +440,9 @@ process.stdout.write(JSON.stringify({
 			script = replace.Replace(script)
 			cmd := exec.Command("node", "-e", replace.Replace(harness))
 			cmd.Stdin = strings.NewReader(script)
-			out, err := cmd.Output()
+			out, err := cmd.CombinedOutput()
 			if err != nil {
-				t.Fatalf("client mapper runtime failed: %v", err)
+				t.Fatalf("client mapper runtime failed: %v\n%s", err, out)
 			}
 			var got map[string]string
 			if err := json.Unmarshal(out, &got); err != nil {
@@ -481,7 +492,9 @@ func TestProxyClientKeepsClientSideNavigationInSessionPath(t *testing.T) {
 		`document.addEventListener("submit"`,
 		`HTMLFormElement.prototype[method]`,
 		`window.open = function`,
-		`location.assign(mapped)`,
+		`function hookNavigationURL(proto)`,
+		`function tryMapNavigation(value)`,
+		`history[method] = function`,
 	} {
 		if !strings.Contains(proxyClientScript, want) {
 			t.Errorf("proxy client does not protect client-side navigation: missing %q", want)

@@ -326,7 +326,8 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
                 page.set_viewport_size({"width": 1024, "height": 900})
             page.locator(".management-tree button", has_text="组织概览").click()
             self.assertEqual(page.locator(".management-tree button", has_text="组织概览").get_attribute("aria-current"), "page")
-            self.assertIn("组织概览 · 运行时组织 A", page.locator(".management-refactor h3").inner_text())
+            self.assertEqual("组织概览", page.locator(".management-refactor h3").inner_text())
+            self.assertIn("运行时组织 A", page.locator(".global-organization-control").inner_text())
 
             # Returning to the organization tab must keep the already loaded
             # tree, counts and valid department selection on every mutation and
@@ -356,7 +357,7 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertTrue(snapshots and all(item["tree"] and item["selected"] and item["detail"] for item in snapshots), f"organization refresh flashed an incomplete department detail: {snapshots}")
 
             expected = {
-                "organization": "运行时组织 A",
+                "organization": "组织概览",
                 "members": "组织成员",
                 "roles": "角色与权限",
                 "identities": "SSH 身份库",
@@ -451,12 +452,12 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertEqual(FixtureHandler.new_members[-1]['displayName'], 'new-member')
             page.locator('[data-member-edit="new-member"]').click()
             self.assertEqual(page.locator('#managementDialog input[disabled]').first.input_value(), 'new-member')
-            page.locator('#managementMemberDisabled').check()
+            page.locator('input[name="managementMemberStateChoice"][value="disabled"]').check()
             page.locator('#managementDialogAccept').click()
             page.locator('#managementDialog').wait_for(state='hidden')
             self.assertEqual(FixtureHandler.member_patches[-1]['state'], 'disabled')
             page.locator('[data-member-edit="new-member"]').click()
-            self.assertTrue(page.locator('#managementMemberDisabled').is_checked(), 'second edit must use the latest saved member state')
+            self.assertTrue(page.locator('input[name="managementMemberStateChoice"][value="disabled"]').is_checked(), 'second edit must use the latest saved member state')
             page.locator('#managementDialog button[onclick="ManagementSettings.closeDialog()"]').click()
 
             page.locator('.nav [data-view="platform"]').click()
@@ -467,20 +468,15 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('.management-refactor tbody tr').first.locator('button.management-danger').is_disabled())
             page.locator('[data-platform-admin-edit="platform-other"]').click()
             patch_count = len(FixtureHandler.platform_patches)
-            page.locator('#platformAdminPassword').fill('first')
-            page.locator('#platformAdminPasswordConfirm').fill('second')
-            page.locator('#managementDialogAccept').click()
-            self.assertEqual(len(FixtureHandler.platform_patches), patch_count, 'password mismatch must not send PATCH')
-            self.assertIn('两次输入的密码不一致', page.locator('#managementDialog').inner_text())
-            page.locator('#platformAdminPassword').fill('matching')
-            page.locator('#platformAdminPasswordConfirm').fill('matching')
-            page.locator('#platformAdminDisabled').check()
+            self.assertEqual(page.locator('#platformAdminPassword').count(), 0, 'administrator edits change account state only')
+            page.locator('input[name="platformAdminStateChoice"][value="disabled"]').check()
             page.locator('#managementDialogAccept').click()
             page.locator('#managementDialog').wait_for(state='hidden')
+            self.assertEqual(len(FixtureHandler.platform_patches), patch_count + 1)
             self.assertTrue(FixtureHandler.platform_patches[-1]['disabled'])
-            self.assertEqual(FixtureHandler.platform_patches[-1]['password'], 'matching')
+            self.assertNotIn('password', FixtureHandler.platform_patches[-1])
             page.locator('[data-platform-admin-delete="platform-other"]').click()
-            self.assertEqual(page.locator('#managementDialogTitle').inner_text(), '删除平台管理员')
+            self.assertEqual(page.locator('#managementDialogTitle').inner_text(), '删除管理员')
             page.locator('#managementDialogAccept').click()
             page.locator('#managementDialog').wait_for(state='hidden')
             self.assertIn('/api/v1/platform-administrators/platform-other', FixtureHandler.deletes)
@@ -646,13 +642,14 @@ class SettingsRuntimeBrowserTest(unittest.TestCase):
             page.locator("#globalOrganizationControl .select-ui").wait_for()
             page.locator("#globalOrganizationControl .select-ui").click()
             page.locator(".select-ui-list:not([hidden])").get_by_role("option", name="运行时组织 B").click()
-            page.locator(".management-refactor h3", has_text="运行时组织 B").wait_for()
+            self.assertEqual(page.locator(".management-refactor h3").inner_text(), "组织概览")
+            self.assertIn("运行时组织 B", page.locator(".global-organization-control").inner_text())
             self.assertEqual(page.locator("#globalOrganizationControl select").input_value(), "org-b")
             self.assertEqual(page.locator(".management-tree button", has_text="组织概览").get_attribute("aria-current"), "page")
             page.locator('[data-department="dept-org-b"]').click()
             self.assertEqual(page.locator(".management-refactor h3").inner_text(), "部门详情 · 运行时组织 B")
             page.locator('.settings-tabs [data-settings="trash"]').click()
-            page.locator(".management-refactor", has_text="当前组织回收站").wait_for()
+            page.locator(".management-refactor", has_text="组织回收站").wait_for()
             self.assertEqual(page.locator(".management-refactor .management-sidebar").count(), 0)
             self.assertEqual(page.locator('.settings-tabs [data-settings="trash"]').get_attribute("aria-selected"), "true")
             self.assertEqual(page.locator('.management-trash-picker, .management-trash .management-org-picker select').count(), 0, "trash must use the sole global organization picker")

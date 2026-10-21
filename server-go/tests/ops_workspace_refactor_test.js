@@ -9,7 +9,7 @@ for (const required of [
   'd.schoolId===org', 'childrenOf(state.department)',
   'toLocaleLowerCase()', 'queueOpsSearch', 'setTimeout(()=>{writeWorkspaceRoute()',
   '没有符合当前筛选条件的网关', '返回网关列表',
-  'state.organizationId=\'\';state.department=\'\';state.gateway=\'\'',
+  "state.organizationId='';state.department='';state.status='';state.query='';state.gateway='';",
   'const nonce=++state.request', 'window.__installOpsWorkspace?.();'
 ]) if (!html.includes(required)) throw new Error(`operations workspace missing ${required}`);
 

@@ -9,7 +9,7 @@ if (!css.includes('@media(max-width:600px){.gateway-access-grid{grid-template-co
 const renderStart = html.indexOf('function renderGateways(g){');
 const renderCode = html.slice(renderStart, html.indexOf('async function addSchool', renderStart));
 let rendered = '';
-const renderGateways = new Function('$', 'resources', 'isAdmin', 'js', 'esc', 'updateScanButton', `${renderCode};return renderGateways`)(id => ({ set innerHTML(value) { rendered = value; } }), { canteens: [{ id: 'dept-1', name: '已绑定部门' }] }, () => true, JSON.stringify, value => String(value), () => {});
+const renderGateways = new Function('$', 'resources', 'isAdmin', 'js', 'esc', 'updateScanButton', 'gatewayUpdateButtons', `${renderCode};return renderGateways`)(id => ({ set innerHTML(value) { rendered = value; } }), { canteens: [{ id: 'dept-1', name: '已绑定部门' }] }, () => true, JSON.stringify, value => String(value), () => {}, () => '');
 renderGateways([{ gatewayId: 'bound', name: '已绑定网关', canteenId: 'dept-1', status: 'online' }]);
 if (rendered.includes('trashGateway')) throw new Error('bound gateway still exposes the trash action');
 if (!rendered.includes('unbindG')) throw new Error('bound gateway lost its unbind action');

@@ -6,7 +6,7 @@ const access = scripts.find(x => x.includes('ManagementSettingsAccess'));
 if (!management || !access) throw new Error('management scripts not found');
 
 const nodes = new Map();
-function node() { return { hidden: false, innerHTML: '', textContent: '', value: '', open: false, children: [], setAttribute() {}, querySelector() { return node(); }, remove() {}, append(...items) { this.children.push(...items); }, appendChild(item) { this.children.push(item); }, showModal() { this.open = true; }, close() { this.open = false; } }; }
+function node() { return { hidden: false, innerHTML: '', textContent: '', value: '', open: false, children: [], setAttribute() {}, addEventListener() {}, querySelector() { return node(); }, remove() {}, append(...items) { this.children.push(...items); }, appendChild(item) { this.children.push(item); }, showModal() { this.open = true; }, close() { this.open = false; } }; }
 const document = { getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, querySelector() { return null; }, querySelectorAll() { return []; }, createElement() { return node(); } };
 const localStorage = { values: new Map(), getItem(k) { return this.values.get(k) || ''; }, setItem(k, v) { this.values.set(k, String(v)); } };
 const location = { hash: '#settings' };
@@ -20,6 +20,7 @@ function resolvePrefix(prefix, value) { const hit = deferred.find(x => x.path ==
 async function settle() { await Promise.resolve(); await Promise.resolve(); }
 
 (async () => {
+  M.state.organizations = [{ id: 'org-a', name: 'A' }, { id: 'org-b', name: 'B' }];
   // An older org-A response arriving after selecting B must never replace B.
   const first = M.switchOrganization('org-a');
   const second = M.switchOrganization('org-b');

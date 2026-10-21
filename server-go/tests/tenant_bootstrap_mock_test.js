@@ -28,14 +28,16 @@ async function run(organizations) {
     if (path.startsWith('/api/v1/ssh-identities?organizationId=')) return [];
     throw Error('unexpected request '+path);
   };
-  const context = new Function('document', 'localStorage', 'location', 'api', 'identity', 'resources', 'routeHash', 'readRoute', 'selectView', '$', 'esc', 'js', 'formatTime', 'alert', 'console', 'RemoteOpsAuth', `
+  const context = new Function('document', 'localStorage', 'location', 'history', 'window', 'api', 'identity', 'resources', 'routeHash', 'readRoute', 'selectView', '$', 'esc', 'js', 'formatTime', 'alert', 'console', 'RemoteOpsAuth', `
     let sshIdentities=[];
     let loadSSHIdentities=async function(){ sshIdentities=await api('/api/v1/ssh-identities'); return sshIdentities; };
     let loadAll=async function(){ await loadSSHIdentities(); return true; };
     ${source}
     return {loadAll,ManagementSettings};
   `);
-  const app = context(document, { getItem() { return ''; }, setItem() {} }, { hash: '#overview' }, api, { role: 'admin', platformAdmin: true }, { gateways: [] }, view => '#'+view, () => ({ view: 'overview' }), () => {}, id => document.getElementById(id), x => String(x ?? ''), JSON.stringify, x => x || '-', () => {}, console, { read: () => ({ token: 'fixture-token' }) });
+  const location = { hash: '#overview' };
+  const history = { replaceState(_state, _title, hash) { location.hash = hash; } };
+  const app = context(document, { getItem() { return ''; }, setItem() {} }, location, history, {}, api, { role: 'admin', platformAdmin: true }, { gateways: [] }, view => '#'+view, () => ({ view: 'overview' }), () => {}, id => document.getElementById(id), x => String(x ?? ''), JSON.stringify, x => x || '-', () => {}, console, { read: () => ({ token: 'fixture-token' }) });
   assert.equal(await app.loadAll(), true);
   return { requests, state: app.ManagementSettings.state };
 }
@@ -47,8 +49,8 @@ async function run(organizations) {
   assert.equal(single.requests.includes('/api/v1/ssh-identities'), false, 'bootstrap sent an unscoped SSH identity request');
 
   const multiple = await run([{ id: 'org-one', name: 'One' }, { id: 'org-two', name: 'Two' }]);
-  assert.equal(multiple.state.organizationId, '');
-  assert.equal(multiple.requests.some(path => path.includes('organizationId=')), false, 'all-organizations bootstrap made an organization-scoped request');
-  assert.equal(multiple.requests.includes('/api/v1/ssh-identities'), false, 'all-organizations bootstrap made an unscoped SSH identity request');
+  assert.equal(multiple.state.organizationId, 'org-one', 'bootstrap selects the first accessible organization when none is saved');
+  assert(multiple.requests.includes('/api/v1/ssh-identities?organizationId=org-one'));
+  assert.equal(multiple.requests.includes('/api/v1/ssh-identities'), false, 'bootstrap sent an unscoped SSH identity request');
   console.log('tenant login bootstrap mock: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });
