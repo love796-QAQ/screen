@@ -58,7 +58,10 @@ trap 'rm -rf "$runtime_tmp"' EXIT
 xorriso -osirrox on -indev "$ISO" -extract /live/filesystem.squashfs "$runtime_tmp/root.squashfs" >/dev/null 2>&1 \
   || fail '无法提取最终文件系统'
 unsquashfs -no-progress -d "$runtime_tmp/root" "$runtime_tmp/root.squashfs" \
-  'usr/local' 'etc/systemd/system' 'usr/bin/sh' 'usr/bin/dash' 'usr/bin/bash' 'usr/bin/env' 'usr/bin/python3*' >/dev/null \
+  'usr/local' 'etc/systemd' 'etc/polkit-1/rules.d' 'etc/screen-kiosk' \
+  'etc/hosts' 'etc/hostname' 'etc/localtime' 'etc/timezone' 'etc/adjtime' \
+  'var/lib/dpkg/status' 'usr/share/zoneinfo/Asia/Shanghai' \
+  'usr/bin/sh' 'usr/bin/dash' 'usr/bin/bash' 'usr/bin/env' 'usr/bin/python3*' >/dev/null \
   || fail '无法读取最终文件系统中的运行时文件'
 python3 "$root_dir/verify-runtime.py" "$runtime_tmp/root" || fail '最终文件系统脚本校验失败'
 
