@@ -60,6 +60,17 @@ class TopbarRoleRefreshBrowserTest(unittest.TestCase):
                     roles["b"] = "operator"
                     page.evaluate("async () => await ManagementSettings.refresh()")
                     self.assertEqual(page.locator("#accountName").text_content(), "tester · 运维人员")
+                if platform_admin:
+                    page.locator('.nav [data-view="platform"]').click()
+                    page.wait_for_timeout(100)
+                    self.assertFalse(page.locator('#globalOrganizationControl').is_visible())
+                    page.locator('.nav [data-view="overview"]').click()
+                    self.assertTrue(page.locator('#globalOrganizationControl').is_visible())
+                    page.evaluate("const refreshBase=loadAll; loadAll=()=>window.refreshCompleted=refreshBase()")
+                    page.locator('#accountMenu button[onclick="loadAll()"]').click()
+                    self.assertTrue(page.evaluate('async () => await window.refreshCompleted'))
+                    self.assertTrue(page.locator('#globalOrganizationControl').is_visible())
+                    self.assertEqual(page.evaluate('ManagementSettings.state.organizationId'), 'b')
                 browser.close()
 
 
