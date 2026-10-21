@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +71,280 @@ func TestNormalizeServerURL(t *testing.T) {
 func TestAgentReleaseVersion(t *testing.T) {
 	if agentVersion != "1.1.2" {
 		t.Fatalf("agentVersion = %q, want 1.1.2", agentVersion)
+	}
+}
+
+func TestStreamOutboundQueueIsBoundedAndDoesNotBlockOtherStreams(t *testing.T) {
+	slowConn, slowPeer := net.Pipe()
+	defer slowPeer.Close()
+	slow := newStream(slowConn)
+	// This writer represents a peer that has stopped reading. Its Write cannot
+	// complete until the stream is closed, matching a saturated TCP send buffer.
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_, _ = slow.conn.Write([]byte("blocked"))
+	}()
+	select {
+	case <-writeDone:
+		t.Fatal("expected slow peer write to remain blocked")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	for i := 0; i < streamWriteQueueSize; i++ {
+		if !slow.enqueue([]byte("queued")) {
+			t.Fatalf("enqueue %d unexpectedly failed", i)
+		}
+	}
+	if slow.enqueue([]byte("overflow")) {
+		t.Fatal("enqueue beyond bounded backlog succeeded")
+	}
+
+	fastConn, fastPeer := net.Pipe()
+	defer fastPeer.Close()
+	fast := newStream(fastConn)
+	if !fast.enqueue([]byte("independent")) {
+		t.Fatal("slow stream backlog blocked an independent stream")
+	}
+	select {
+	case got := <-fast.outbound:
+		if string(got) != "independent" {
+			t.Fatalf("fast stream got %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("independent stream queue did not progress")
+	}
+	fast.close()
+	slow.close()
+	select {
+	case <-writeDone:
+	case <-time.After(time.Second):
+		t.Fatal("closing slow stream did not release its blocked writer")
+	}
+}
+
+func TestRunSlowStreamDoesNotBlockControlOrOtherStreams(t *testing.T) {
+	localIP := nonLoopbackIPv4(t)
+	firstListener, err := net.Listen("tcp", net.JoinHostPort(localIP.String(), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer firstListener.Close()
+	secondListener, err := net.Listen("tcp", net.JoinHostPort(localIP.String(), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secondListener.Close()
+	firstAccepted := make(chan net.Conn, 1)
+	releaseSlowTarget := make(chan struct{})
+	var releaseSlowOnce sync.Once
+	releaseSlow := func() { releaseSlowOnce.Do(func() { close(releaseSlowTarget) }) }
+	defer releaseSlow()
+	go func() {
+		c, e := firstListener.Accept()
+		if e != nil {
+			return
+		}
+		if tcp, ok := c.(*net.TCPConn); ok {
+			_ = tcp.SetReadBuffer(1024)
+		}
+		firstAccepted <- c
+		<-releaseSlowTarget // Keep the peer alive and deliberately unread.
+		_ = c.Close()
+	}()
+	secondAccepted := make(chan net.Conn, 1)
+	secondPayload := make(chan []byte, 1)
+	secondClosed := make(chan struct{}, 1)
+	go func() {
+		c, e := secondListener.Accept()
+		if e != nil {
+			return
+		}
+		secondAccepted <- c
+		defer c.Close()
+		b := make([]byte, 4<<20)
+		_, _ = io.ReadFull(c, b)
+		secondPayload <- b
+		_, _ = io.Copy(io.Discard, c)
+		secondClosed <- struct{}{}
+	}()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverWS := make(chan *websocket.Conn, 1)
+	serverDone := make(chan struct{})
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, e := upgrader.Upgrade(w, r, nil)
+		if e != nil {
+			return
+		}
+		serverWS <- ws
+		<-serverDone
+		_ = ws.Close()
+	}))
+	defer wsServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsServer.URL, "http")
+	clientWS, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedPub := base64.StdEncoding.EncodeToString(pub)
+	runDone := make(chan struct{})
+	go func() { run(clientWS, "slow-stream-test", encodedPub, priv, stateDir); close(runDone) }()
+	managerWS := <-serverWS
+	defer func() {
+		close(serverDone)
+		_ = managerWS.Close()
+		select {
+		case <-runDone:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	var registration map[string]any
+	if err := managerWS.ReadJSON(&registration); err != nil {
+		t.Fatal(err)
+	}
+	firstPort := firstListener.Addr().(*net.TCPAddr).Port
+	secondPort := secondListener.Addr().(*net.TCPAddr).Port
+	_, network, err := net.ParseCIDR(localIP.String() + "/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := managerWS.WriteJSON(envelope{Type: "ACK", Bound: true, AllowedNetworks: []string{network.String()}}); err != nil {
+		t.Fatal(err)
+	}
+	readEvents := make(chan envelope, 64)
+	go func() {
+		for {
+			kind, payload, e := managerWS.ReadMessage()
+			if e != nil {
+				return
+			}
+			if kind != websocket.TextMessage {
+				continue
+			}
+			var event envelope
+			if json.Unmarshal(payload, &event) == nil {
+				readEvents <- event
+			}
+		}
+	}()
+	const slowID = "00000000000000000000000000000001"
+	const fastID = "00000000000000000000000000000002"
+	if err := managerWS.WriteJSON(envelope{Type: "OPEN", StreamID: slowID, Host: localIP.String(), Port: firstPort}); err != nil {
+		t.Fatal(err)
+	}
+	awaitAgentEvent(t, readEvents, "OPEN_OK", slowID)
+	select {
+	case slowTarget := <-firstAccepted:
+		defer slowTarget.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow target was not connected")
+	}
+	// Exceed both the 8 MiB queued-byte cap and typical TCP send buffers while
+	// the target refuses to read. The agent must keep consuming control frames.
+	if err := managerWS.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 32*1024)
+	for i := 0; i < 1024; i++ {
+		if err := managerWS.WriteMessage(websocket.BinaryMessage, mustEncodeTunnelFrame(t, slowID, chunk)); err != nil {
+			t.Fatalf("sending slow-stream frame %d: %v", i, err)
+		}
+	}
+	awaitAgentEvent(t, readEvents, "CLOSE", slowID)
+	if err := managerWS.WriteJSON(envelope{Type: "PING"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := managerWS.WriteJSON(envelope{Type: "OPEN", StreamID: fastID, Host: localIP.String(), Port: secondPort}); err != nil {
+		t.Fatal(err)
+	}
+	awaitAgentEvent(t, readEvents, "PONG", "")
+	awaitAgentEvent(t, readEvents, "OPEN_OK", fastID)
+	select {
+	case c := <-secondAccepted:
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	case <-time.After(2 * time.Second):
+		t.Fatal("second stream did not connect")
+	}
+	const burstFrameSize = 32 * 1024
+	for i := 0; i < (4<<20)/burstFrameSize; i++ {
+		data := bytes.Repeat([]byte{byte(i)}, burstFrameSize)
+		if err := managerWS.WriteMessage(websocket.BinaryMessage, mustEncodeTunnelFrame(t, fastID, data)); err != nil {
+			t.Fatalf("sending ordered burst frame %d: %v", i, err)
+		}
+	}
+	select {
+	case got := <-secondPayload:
+		for i := 0; i < len(got)/burstFrameSize; i++ {
+			if got[i*burstFrameSize] != byte(i) || got[(i+1)*burstFrameSize-1] != byte(i) {
+				t.Fatalf("second stream frame %d was reordered or corrupted", i)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second stream multi-megabyte burst was blocked by slow target")
+	}
+	if err := managerWS.WriteJSON(envelope{Type: "CLOSE", StreamID: fastID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-secondClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CLOSE did not release the active stream target")
+	}
+}
+
+func nonLoopbackIPv4(t *testing.T) net.IP {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addresses {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && !ip.IsLoopback() {
+				return ip.To4()
+			}
+		}
+	}
+	t.Skip("no non-loopback IPv4 interface available")
+	return nil
+}
+
+func mustEncodeTunnelFrame(t *testing.T, streamID string, data []byte) []byte {
+	t.Helper()
+	frame, err := encodeTunnelBinary(streamID, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return frame
+}
+
+func awaitAgentEvent(t *testing.T, events <-chan envelope, typ, streamID string) {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case event := <-events:
+			if event.Type == typ && (streamID == "" || event.StreamID == streamID) {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for agent %s event for stream %q", typ, streamID)
+		}
 	}
 }
 

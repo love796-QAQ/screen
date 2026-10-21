@@ -101,7 +101,55 @@ type ScanResult struct {
 
 var icmpSequence atomic.Uint32
 
-type stream struct{ conn net.Conn }
+const (
+	streamWriteQueueSize  = 256
+	streamWriteQueueBytes = 8 << 20
+	streamWriteDeadline   = 5 * time.Second
+)
+
+type stream struct {
+	conn        net.Conn
+	outbound    chan []byte
+	done        chan struct{}
+	closeOnce   sync.Once
+	queueMu     sync.Mutex
+	queuedBytes int
+}
+
+func newStream(conn net.Conn) *stream {
+	return &stream{conn: conn, outbound: make(chan []byte, streamWriteQueueSize), done: make(chan struct{})}
+}
+
+func (s *stream) close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		_ = s.conn.Close()
+	})
+}
+
+func (s *stream) enqueue(data []byte) bool {
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if len(data) > streamWriteQueueBytes || s.queuedBytes+len(data) > streamWriteQueueBytes {
+		return false
+	}
+	copyOfData := append([]byte(nil), data...)
+	select {
+	case <-s.done:
+		return false
+	case s.outbound <- copyOfData:
+		s.queuedBytes += len(copyOfData)
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *stream) dequeue(data []byte) {
+	s.queueMu.Lock()
+	s.queuedBytes -= len(data)
+	s.queueMu.Unlock()
+}
 
 type gatewayMetrics struct {
 	UptimeSeconds    int64
@@ -601,6 +649,16 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: agentVersion, KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
 	streams := map[string]*stream{}
 	var smu sync.Mutex
+	closeStream := func(sid string, s *stream) bool {
+		smu.Lock()
+		current := streams[sid]
+		if current == s {
+			delete(streams, sid)
+		}
+		smu.Unlock()
+		s.close()
+		return current == s
+	}
 	bound := false
 	networks := []string{}
 	sendData := func(streamID string, data []byte) error {
@@ -633,7 +691,9 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				s := streams[streamID]
 				smu.Unlock()
 				if s != nil {
-					_, _ = s.conn.Write(data)
+					if !s.enqueue(data) && closeStream(streamID, s) {
+						_ = send(envelope{Type: "CLOSE", StreamID: streamID})
+					}
 				}
 				continue
 			}
@@ -771,36 +831,61 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					continue
 				}
 				smu.Lock()
-				streams[m.StreamID] = &stream{cc}
+				s := newStream(cc)
+				previous := streams[m.StreamID]
+				streams[m.StreamID] = s
 				smu.Unlock()
+				if previous != nil {
+					previous.close()
+				}
 				_ = send(envelope{Type: "OPEN_OK", StreamID: m.StreamID})
-				go func(sid string, c net.Conn) {
+				go func(sid string, s *stream) {
+					for {
+						select {
+						case <-s.done:
+							return
+						case data := <-s.outbound:
+							s.dequeue(data)
+							_ = s.conn.SetWriteDeadline(time.Now().Add(streamWriteDeadline))
+							n, err := s.conn.Write(data)
+							if err != nil || n != len(data) {
+								if closeStream(sid, s) {
+									_ = send(envelope{Type: "CLOSE", StreamID: sid})
+								}
+								return
+							}
+							_ = s.conn.SetWriteDeadline(time.Time{})
+						}
+					}
+				}(m.StreamID, s)
+				go func(sid string, s *stream) {
 					buf := make([]byte, 32*1024)
 					for {
-						n, e := c.Read(buf)
+						n, e := s.conn.Read(buf)
 						if n > 0 {
 							_ = sendData(sid, buf[:n])
 						}
 						if e != nil {
-							_ = send(envelope{Type: "CLOSE", StreamID: sid})
-							smu.Lock()
-							delete(streams, sid)
-							smu.Unlock()
-							_ = c.Close()
+							if closeStream(sid, s) {
+								_ = send(envelope{Type: "CLOSE", StreamID: sid})
+							}
 							return
 						}
 					}
-				}(m.StreamID, cc)
+				}(m.StreamID, s)
 			case "DATA":
 				readErr <- errors.New("JSON tunnel data frames are not supported")
 				return
 			case "CLOSE":
 				smu.Lock()
-				if s := streams[m.StreamID]; s != nil {
-					_ = s.conn.Close()
+				s := streams[m.StreamID]
+				if s != nil {
 					delete(streams, m.StreamID)
 				}
 				smu.Unlock()
+				if s != nil {
+					s.close()
+				}
 			}
 		}
 	}()
@@ -814,10 +899,12 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 			_ = send(envelope{Type: "HEARTBEAT", GatewayID: id, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
 		case <-readErr:
 			smu.Lock()
-			for _, s := range streams {
-				_ = s.conn.Close()
-			}
+			remaining := streams
+			streams = map[string]*stream{}
 			smu.Unlock()
+			for _, s := range remaining {
+				s.close()
+			}
 			_ = clearStateMarkers(stateDir)
 			return
 		}
