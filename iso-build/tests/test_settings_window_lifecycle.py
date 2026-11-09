@@ -40,8 +40,10 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             owner.go_back(); one_window(chooser.saved_window)
             owner.go_back(); one_window(chooser)
             chooser.select_network(None, '', 'wlan0', manual=True)
-            one_window(chooser.password_window)
+            self.assertIs(chooser.password_editor.get_parent(), chooser.nearby_box)
+            one_window(chooser)
             owner.go_back(); one_window(chooser)
+            self.assertIsNone(chooser.password_editor)
             owner.go_back(); one_window(menu)
             with patch.object(settings.NetworkConfigWindow, '_connection_name', return_value='Wired'), patch.object(settings.NetworkConfigWindow, '_is_wifi', return_value=False), patch.object(settings.NetworkConfigWindow, '_load_values'):
                 menu._open_config('eth0'); config = menu.config_window; one_window(config)
@@ -86,9 +88,30 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             owner.network_window.open_wifi(); chooser = owner.network_window.wifi_window
             networks = [{'ssid': 'Network-%02d' % i, 'signal': 95 - i * 5, 'security': 'WPA2', 'active': i == 0} for i in range(12)]
             chooser.finish_scan('wlan0', networks, [('home', 'Network-00')], 'home', '')
+            rows = chooser.nearby_box.get_children()
             for button in (chooser.saved_button, chooser.manual_button, chooser.scan_button):
                 self.assertTrue(button.get_mapped(), button.get_label())
-            self.assertEqual(len(chooser.nearby_box.get_children()), 12)
+            self.assertEqual(len(rows), 12)
+            with patch.object(chooser, 'load_networks') as scan, patch.object(settings.threading, 'Thread') as thread:
+                rows[5].clicked()
+                editor = chooser.password_editor
+                self.assertIs(owner.active_page(), chooser)
+                self.assertIs(chooser.nearby_box.get_children()[6], editor)
+                self.assertTrue(editor.entry.get_mapped())
+                editor.entry.set_text('test-password')
+                rows[7].clicked()
+                self.assertIs(chooser.nearby_box.get_children()[8], chooser.password_editor)
+                self.assertEqual(chooser.password_editor.entry.get_text(), '')
+                owner.go_back()
+                self.assertIs(owner.active_page(), chooser)
+                self.assertEqual(chooser.nearby_box.get_children(), rows)
+                rows[0].clicked()
+                self.assertFalse(chooser.password_editor.entry.get_visible())
+                self.assertEqual(chooser.password_editor.profile_uuid, 'home')
+                rows[0].clicked()
+                self.assertEqual(chooser.nearby_box.get_children(), rows)
+                scan.assert_not_called()
+                thread.assert_not_called()
             with patch.object(settings, '_load_x11') as load:
                 settings.apply_rounded_shape(chooser, 20, 0)
                 load.assert_not_called()
@@ -108,7 +131,7 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertIn('WPA2', content.get_children()[1].get_children()[-1].get_text())
         self.assertNotIn('当前连接', content.get_children()[1].get_children()[-1].get_text())
         chooser.manual_button.clicked()
-        editor = chooser.password_window
+        editor = chooser.password_editor
         self.assertTrue(editor.ssid_entry.get_visible())
         self.assertTrue(editor.entry.get_visible())
         editor.open_button.set_active(True)
@@ -123,6 +146,30 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         first = run.call_args_list[0].args[0]
         self.assertEqual(first, ['nmcli', 'device', 'wifi', 'connect', 'Hidden Guest', 'ifname', 'wlan0', 'hidden', 'yes'])
         editor.destroy(); chooser.destroy(); parent.destroy()
+
+    def test_wifi_static_confirmation_stays_in_the_selected_row(self):
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings(); owner.show_all(); owner.activate(None, 'network')
+            owner.network_window.open_wifi(); chooser = owner.network_window.wifi_window
+            chooser.finish_scan('wlan0', ['Office'], [], '', '')
+            row = chooser.nearby_box.get_children()[0]
+            row.clicked()
+            editor = chooser.password_editor
+            chooser.set_action_busy(True)
+            editor._connect_finished('', {'token': 'a' * 32, 'expiresInSeconds': 90})
+            confirmation = editor.confirmation
+            self.assertIs(owner.active_page(), chooser)
+            self.assertIs(confirmation.get_parent(), editor)
+            self.assertFalse(editor.form.get_visible())
+            confirmation.finished('', False)
+            self.assertIs(owner.active_page(), chooser)
+            self.assertTrue(editor.form.get_visible())
+            self.assertTrue(row.get_sensitive())
+            with patch.object(chooser, 'load_networks') as scan:
+                owner.go_back()
+                self.assertEqual(chooser.nearby_box.get_children(), [row])
+                scan.assert_not_called()
+            owner.destroy()
 
     def test_hotspot_credentials_only_appear_after_explicit_request(self):
         parent = Gtk.Window(); parent.show_all()

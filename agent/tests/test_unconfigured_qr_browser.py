@@ -56,6 +56,20 @@ def link(kind, address):
 
 
 class UnconfiguredQRBrowserTests(unittest.TestCase):
+    def assert_layout(self, page, width, height):
+        panel = page.locator('#phoneSetup')
+        last_card = panel if panel.is_visible() else page.locator('.setup-intro .guide')
+        card = last_card.bounding_box()
+        gap = page.locator('footer').bounding_box()['y'] - (card['y'] + card['height'])
+        self.assertGreaterEqual(gap, 8)
+        self.assertLessEqual(gap, 24)
+        for code in panel.locator('img:visible').all():
+            box = code.bounding_box()
+            self.assertAlmostEqual(box['width'], box['height'], delta=1)
+        self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+        if width >= 1280:
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollHeight'), height)
+
     def test_two_codes_update_independently_and_disappeared_interfaces_are_removed(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -82,9 +96,7 @@ class UnconfiguredQRBrowserTests(unittest.TestCase):
                     self.assertEqual(page.locator('#wifiQR').get_attribute('src'), join_qr)
                     self.assertNotIn('test-password', page.locator('body').inner_text())
                     self.assertIn('维护热点', page.locator('[data-connection="wireless"]').inner_text())
-                    self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
-                    if width >= 1280:
-                        self.assertLessEqual(page.evaluate('document.documentElement.scrollHeight'), height)
+                    self.assert_layout(page, width, height)
                     page.evaluate("window.wirelessCard=document.querySelector('[data-connection=wireless]');window.wirelessMutations=0;new MutationObserver(m=>window.wirelessMutations+=m.length).observe(window.wirelessCard.querySelector('img'),{attributes:true,attributeFilter:['src']})")
                     STATE['setupLinks'] = [changed, hotspot]
                     page.evaluate('refreshAccess()')
@@ -94,15 +106,27 @@ class UnconfiguredQRBrowserTests(unittest.TestCase):
                     output = ROOT / 'deploy-artifacts/qr-preview'
                     output.mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(output / f'dual-{width}.png'), full_page=True)
+                    STATE['setupLinks'] = [hotspot]
+                    page.evaluate('refreshAccess()')
+                    page.locator('[data-connection="ethernet"]').wait_for(state='detached')
+                    self.assertTrue(page.locator('#wifiQR').is_visible())
+                    self.assert_layout(page, width, height)
+                    STATE.update(setupLinks=[ethernet, wifi], active=False)
+                    page.evaluate('refreshAccess()')
+                    page.locator('[data-connection="ethernet"]').wait_for(state='visible')
+                    self.assertTrue(page.locator('#wifiQR').is_hidden())
+                    self.assert_layout(page, width, height)
                     STATE.update(setupLinks=[wifi], active=False)
                     page.evaluate('refreshAccess()')
                     page.wait_for_function("document.querySelectorAll('.setup-code').length===1 && document.querySelector('.setup-url').textContent.includes('.86/')")
                     self.assertIn('Wi-Fi 网络', page.locator('#setupCodes').inner_text())
                     self.assertTrue(page.locator('#wifiAccess').is_hidden())
                     self.assertIsNone(page.locator('#wifiQR').get_attribute('src'))
+                    self.assert_layout(page, width, height)
                     STATE.update(setupLinks=[])
                     page.evaluate('refreshAccess()')
                     page.locator('#phoneSetup').wait_for(state='hidden')
+                    self.assert_layout(page, width, height)
                     self.assertFalse(errors, errors)
                     page.close()
                 browser.close()

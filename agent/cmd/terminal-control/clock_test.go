@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -103,7 +104,7 @@ func TestClockInvalidTimestampAndPendingNetworkNeverSetTime(t *testing.T) {
 		t.Fatal("unexpected clock side effect")
 		return nil, nil
 	}
-	for _, body := range []string{`{}`, `{"unixMillis":-1}`, `{"unixMillis":4102444800000}`, `{"unixMillis":"now"}`} {
+	for _, body := range []string{`{}`, `{"unixMillis":-1}`, `{"unixMillis":4102444800000}`, `{"unixMillis":"now"}`, `{"source":"ntp","unixMillis":1800000000000}`} {
 		response := httptest.NewRecorder()
 		(&service{}).clock(response, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/time", strings.NewReader(body)))
 		if response.Code != http.StatusBadRequest {
@@ -111,10 +112,60 @@ func TestClockInvalidTimestampAndPendingNetworkNeverSetTime(t *testing.T) {
 		}
 	}
 	networkState.pending = map[string]networkPending{"existing": {Token: "existing", ExpiresAt: time.Now().Add(time.Minute)}}
+	for _, body := range []string{`{"unixMillis":1800000000000}`, `{"source":"ntp"}`} {
+		response := httptest.NewRecorder()
+		(&service{}).clock(response, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/time", strings.NewReader(body)))
+		if response.Code != http.StatusConflict {
+			t.Fatal(response.Code)
+		}
+	}
+}
+
+func TestClockRetryNTPRequiresNewSynchronization(t *testing.T) {
+	oldCommand, oldPendingFile, oldSyncFile := clockCommand, networkPendingFile, clockNTPSyncFile
+	oldPending := networkState.pending
+	t.Cleanup(func() {
+		clockCommand, networkPendingFile, clockNTPSyncFile = oldCommand, oldPendingFile, oldSyncFile
+		networkState.pending = oldPending
+	})
+	dir := t.TempDir()
+	networkPendingFile = filepath.Join(dir, "no-pending.json")
+	clockNTPSyncFile = filepath.Join(dir, "synchronized")
+	networkState.pending = map[string]networkPending{}
+	if err := os.WriteFile(clockNTPSyncFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := ntpSyncStamp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	clockCommand = func(_ context.Context, program string, args ...string) ([]byte, error) {
+		if program == "/usr/bin/timedatectl" {
+			return []byte("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized=yes\n"), nil
+		}
+		call := strings.Join(args, " ")
+		calls = append(calls, call)
+		if strings.HasSuffix(call, "SetNTP bb true false") {
+			// A real synchronization may step the wall clock backwards.
+			stamp := previous.Add(-time.Minute)
+			return nil, os.Chtimes(clockNTPSyncFile, stamp, stamp)
+		}
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	_, err = waitForNTPSync(ctx, previous)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("old synchronization counted as a new one: %v", err)
+	}
 	response := httptest.NewRecorder()
-	(&service{}).clock(response, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/time", strings.NewReader(`{"unixMillis":1800000000000}`)))
-	if response.Code != http.StatusConflict {
-		t.Fatal(response.Code)
+	(&service{}).clock(response, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/time", strings.NewReader(`{"source":"ntp"}`)))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"ntpSynchronized":true`) {
+		t.Fatalf("%d: %s", response.Code, response.Body.String())
+	}
+	if len(calls) != 2 || !strings.HasSuffix(calls[0], "SetNTP bb false false") || !strings.HasSuffix(calls[1], "SetNTP bb true false") {
+		t.Fatalf("retry used unexpected clock operations: %v", calls)
 	}
 }
 

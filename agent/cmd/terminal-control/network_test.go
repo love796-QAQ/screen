@@ -673,6 +673,9 @@ func TestEthernetApplyStillRequiresManualConfirmation(t *testing.T) {
 	nmBusctl = func(args ...string) (string, error) {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "CheckpointCreate") {
+			if args[len(args)-2] != "90" {
+				t.Errorf("Ethernet rollback checkpoint was not created for 90 seconds: %v", args)
+			}
 			return `o "/org/freedesktop/NetworkManager/Checkpoint/96"`, nil
 		}
 		if strings.Contains(joined, "CheckpointRollback") {
@@ -731,15 +734,77 @@ func TestNetworkApplyRejectsNonInfrastructureProfile(t *testing.T) {
 			return []byte("802-11-wireless"), nil
 		}
 		if strings.Contains(joined, "802-11-wireless.mode") {
-			return []byte("adhoc"), nil
+			return []byte("ap"), nil
 		}
 		return nil, nil
 	}
-	body := `{"device":"wlan0","type":"wifi","profile":"12345678-1234-4234-8234-123456789abc"}`
-	w := httptest.NewRecorder()
-	(&service{}).networkApply(w, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/apply", strings.NewReader(body)))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("non-infrastructure profile status %d: %s", w.Code, w.Body.String())
+	for _, body := range []string{
+		`{"device":"wlan0","type":"wifi","profile":"12345678-1234-4234-8234-123456789abc"}`,
+		`{"device":"wlan0","type":"wifi","profile":"12345678-1234-4234-8234-123456789abc","mode":"dhcp"}`,
+	} {
+		w := httptest.NewRecorder()
+		(&service{}).networkApply(w, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/apply", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("AP profile status %d: %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestSaveWiFiProfilesWithoutSwitchingHotspot(t *testing.T) {
+	const saved = "11111111-1111-4111-8111-111111111111"
+	const hotspot = "22222222-2222-4222-8222-222222222222"
+	oldNM, oldBus, oldPending := nmCommand, nmBusctl, networkPendingFile
+	networkPendingFile = filepath.Join(t.TempDir(), "pending.json")
+	t.Cleanup(func() { nmCommand, nmBusctl, networkPendingFile = oldNM, oldBus, oldPending })
+	var writes [][]string
+	nmBusctl = func(args ...string) (string, error) {
+		t.Errorf("offline save used a checkpoint: %v", args)
+		return "", fmt.Errorf("unexpected checkpoint")
+	}
+	nmCommand = func(args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "-g GENERAL.TYPE device show wlan0":
+			return []byte("wifi\n"), nil
+		case "-g connection.type connection show " + saved:
+			return []byte("802-11-wireless\n"), nil
+		case "-g 802-11-wireless.mode connection show " + saved:
+			return []byte("infrastructure\n"), nil
+		case "-g 802-11-wireless.mode connection show " + hotspot:
+			return []byte("ap\n"), nil
+		case "-t --escape yes -f UUID,DEVICE connection show --active":
+			return []byte(hotspot + ":wlan0\n"), nil
+		case "-t --escape yes -f UUID,TYPE connection show":
+			return []byte(hotspot + ":802-11-wireless\n"), nil
+		case "-t --escape yes -f UUID connection show --active":
+			return []byte(hotspot + "\n"), nil
+		}
+		if len(args) > 1 && args[0] == "connection" && (args[1] == "modify" || args[1] == "add") {
+			writes = append(writes, append([]string{}, args...))
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unexpected network command: %v", args)
+	}
+	for _, tc := range []struct {
+		body string
+		args []string
+	}{
+		{
+			`{"device":"wlan0","type":"wifi","profile":"` + saved + `","mode":"dhcp"}`,
+			[]string{"connection", "modify", "uuid", saved, "ipv4.method", "auto", "ipv4.addresses", "", "ipv4.gateway", "", "ipv4.dns", ""},
+		},
+		{
+			`{"device":"wlan0","type":"wifi","saveOnly":true,"ssid":"Office","password":"test-password","hidden":true,"mode":"static","address":"192.0.2.25","prefix":24}`,
+			[]string{"connection", "add", "type", "wifi", "ifname", "wlan0", "con-name", "Office", "ssid", "Office", "connection.autoconnect", "no",
+				"wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", "test-password", "802-11-wireless.hidden", "yes",
+				"ipv4.method", "manual", "ipv4.addresses", "192.0.2.25/24", "ipv4.gateway", "", "ipv4.dns", ""},
+		},
+	} {
+		writes = nil
+		w := httptest.NewRecorder()
+		(&service{}).networkApply(w, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/apply", strings.NewReader(tc.body)))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"saved":true`) || !reflect.DeepEqual(writes, [][]string{tc.args}) {
+			t.Fatalf("offline save: status %d, body %s, writes %v", w.Code, w.Body.String(), writes)
+		}
 	}
 }
 
@@ -807,7 +872,15 @@ func TestNetworkHandlerAuthAndStatusFixture(t *testing.T) {
 }
 
 func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *testing.T) {
+	t.Run("manual DHCP", func(t *testing.T) { testNetworkConfirmation(t, false, true) })
+	t.Run("confirm pre-saved static IP", func(t *testing.T) { testNetworkConfirmation(t, true, true) })
+	t.Run("roll back pre-saved static IP", func(t *testing.T) { testNetworkConfirmation(t, true, false) })
+}
+
+func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
+	t.Helper()
 	oldNM, oldWorker, oldBus, oldFile := nmCommand, nmContextCommand, nmBusctl, networkPendingFile
+	oldDraftDir := networkWiFiIPDraftDir
 	oldState := networkState.pending
 	defer func() {
 		networkState.Lock()
@@ -815,22 +888,29 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 		nmContextCommand = oldWorker
 		nmBusctl = oldBus
 		networkPendingFile = oldFile
+		networkWiFiIPDraftDir = oldDraftDir
 		networkState.pending = oldState
 		networkState.Unlock()
 	}()
 	networkState.Lock()
 	networkState.pending = map[string]networkPending{}
 	networkState.Unlock()
-	networkPendingFile = filepath.Join(t.TempDir(), "pending.json")
+	networkWiFiIPDraftDir = t.TempDir()
+	networkPendingFile = filepath.Join(networkWiFiIPDraftDir, "pending.json")
 	var mu sync.Mutex
 	active := ""
 	profile := ""
+	modified := ""
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
+	savingDraft := false
 	nmCommand = func(args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "GENERAL.TYPE") {
 			return []byte("wifi"), nil
+		}
+		if savingDraft {
+			t.Errorf("saving only an IP draft touched NetworkManager: %v", args)
 		}
 		if strings.Contains(joined, "GENERAL.DBUS-PATH") {
 			return []byte("/org/freedesktop/NetworkManager/Devices/4"), nil
@@ -854,6 +934,11 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 			mu.Unlock()
 			return nil, nil
 		}
+		if strings.Contains(joined, " ipv4.method ") {
+			mu.Lock()
+			modified = joined
+			mu.Unlock()
+		}
 		if strings.Contains(joined, "GENERAL.STATE") {
 			return []byte("100 (connected)"), nil
 		}
@@ -866,6 +951,9 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 	}
 	nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) { return nmCommand(args...) }
 	nmBusctl = func(args ...string) (string, error) {
+		if savingDraft {
+			t.Errorf("saving only an IP draft used a checkpoint: %v", args)
+		}
 		if strings.Contains(strings.Join(args, " "), "CheckpointCreate") {
 			return `o "/org/freedesktop/NetworkManager/Checkpoint/44"`, nil
 		}
@@ -873,6 +961,23 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 	}
 	s := &service{}
 	body := `{"device":"wlan0","type":"wifi","mode":"dhcp","ssid":"Office"}`
+	if useDraft {
+		savingDraft = true
+		saveBody := `{"device":"wlan0","type":"wifi","mode":"static","address":"192.0.2.25","prefix":24,"gateway":"192.0.2.1","dns":["1.1.1.1"],"saveOnly":true}`
+		saved := httptest.NewRecorder()
+		s.networkApply(saved, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/apply", strings.NewReader(saveBody)))
+		savingDraft = false
+		if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), `"saved":true`) {
+			t.Fatalf("save without an SSID: %d %s", saved.Code, saved.Body.String())
+		}
+		list := httptest.NewRecorder()
+		s.networkKnownWiFi(list, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network/known-wifi?device=wlan0", nil))
+		if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"address":"192.0.2.25"`) ||
+			!strings.Contains(list.Body.String(), `"networks":[]`) {
+			t.Fatalf("read back saved address with no known Wi-Fi: %d %s", list.Code, list.Body.String())
+		}
+		body = `{"device":"wlan0","type":"wifi","mode":"dhcp","ssid":"Office","autoConfirm":true}`
+	}
 	w := httptest.NewRecorder()
 	s.networkApply(w, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/apply", strings.NewReader(body)))
 	if w.Code != http.StatusAccepted {
@@ -886,11 +991,11 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Token == "" {
 		t.Fatalf("missing token: %v %s", err, w.Body.String())
 	}
-	if accepted.ExpiresInSeconds <= 0 || accepted.ExpiresInSeconds > 60 {
+	if accepted.ExpiresInSeconds < 89 || accepted.ExpiresInSeconds > 90 {
 		t.Fatalf("unexpected relative confirmation window %d seconds", accepted.ExpiresInSeconds)
 	}
 	if !accepted.ConfirmationRequired {
-		t.Fatal("Wi-Fi DHCP parameter edit incorrectly skipped manual confirmation")
+		t.Fatal("Wi-Fi operation incorrectly skipped manual confirmation")
 	}
 	select {
 	case <-started:
@@ -918,8 +1023,20 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := post(true); got.Code != http.StatusOK {
+	if got := post(confirm); got.Code != http.StatusOK {
 		t.Fatalf("active confirmation status %d: %s", got.Code, got.Body.String())
+	}
+	if useDraft {
+		mu.Lock()
+		settings := modified
+		mu.Unlock()
+		if !strings.Contains(settings, "ipv4.method manual ipv4.addresses 192.0.2.25/24 ipv4.gateway 192.0.2.1 ipv4.dns 1.1.1.1") {
+			t.Fatalf("activation used the wrong IPv4 parameters: %s", settings)
+		}
+		draft, err := readWiFiIPDraft("wlan0")
+		if err != nil || (draft == nil) != confirm {
+			t.Fatalf("draft after confirmation choice %t: %+v, %v", confirm, draft, err)
+		}
 	}
 	if _, err := os.Stat(networkPendingFile); !os.IsNotExist(err) {
 		t.Fatalf("pending marker remained: %v", err)

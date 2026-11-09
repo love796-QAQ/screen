@@ -43,6 +43,16 @@ class KnownWifiTests(unittest.TestCase):
         self.assertFalse(rows[1]['active'])
         self.assertEqual(rows[-1]['ssid'], ' Office:East ')
 
+    def test_refresh_after_connect_keeps_cached_networks_without_scanning(self):
+        chooser = SimpleNamespace(finish_scan=Mock(), show_saved_networks=Mock())
+        cached = [{'ssid': 'Office', 'signal': 82, 'security': 'WPA2', 'active': True}]
+        with patch.object(settings, 'wifi_device', return_value='wlan0'), \
+             patch.object(settings.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='')) as nmcli, \
+             patch.object(settings.GLib, 'idle_add') as idle:
+            settings.WifiChooser.scan_networks(chooser, cached, 'Connected')
+        self.assertTrue(all('--rescan' not in call.args[0] for call in nmcli.call_args_list))
+        self.assertEqual(idle.call_args.args, (chooser.finish_scan, 'wlan0', cached, [], '', 'Connected'))
+
     def test_scan_timeout_still_publishes_saved_networks_first(self):
         def run(args, **kwargs):
             if 'UUID,TYPE,NAME' in args:

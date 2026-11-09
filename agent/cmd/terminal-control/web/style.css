@@ -355,7 +355,7 @@ select { display:block; width:100%; min-height:44px; padding:10px 34px 10px 12px
 .wifi-row { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-height:54px; padding:11px 13px; border:1px solid var(--line); border-radius:9px; background:#fff; color:var(--ink); text-align:left; }
 button.wifi-row { cursor:pointer; }
 button.wifi-row:hover { border-color:#b9cce4; background:#f7faff; }
-button.wifi-row[aria-selected="true"] { border-color:#78a5df; background:#f0f6ff; box-shadow:0 0 0 1px #78a5df; }
+button.wifi-row[aria-expanded="true"] { border-color:#78a5df; background:#f0f6ff; box-shadow:0 0 0 1px #78a5df; }
 .wifi-row strong, .wifi-row span { display:block; }
 .wifi-row strong { font-size:14px; overflow-wrap:anywhere; }
 .wifi-row span { margin-top:3px; color:var(--muted); font-size:12px; line-height:1.4; }
@@ -365,6 +365,7 @@ button.wifi-row[aria-selected="true"] { border-color:#78a5df; background:#f0f6ff
 .wifi-row-actions button { min-height:36px; padding:6px 10px; }
 .danger-button { color:#9c3029 !important; }
 .wifi-selection { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin-top:14px; padding:14px; border:1px solid #dce8f7; border-radius:10px; background:#f8fbff; }
+.wifi-choice > .wifi-selection { margin-top:8px; }
 .manual-wifi-toggle { margin-top:12px; }
 .wifi-manual-form { display:grid; gap:5px; margin-top:12px; padding:14px; border:1px solid var(--line); border-radius:9px; background:#f8fafc; }
 .wifi-manual-form label { margin:7px 0 2px; }
