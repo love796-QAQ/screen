@@ -23,7 +23,7 @@ import (
 )
 
 const desktopPath = "/api/v1/terminal/remote/desktop"
-const desktopBytesPerSecond = 2_000_000 / 8 // 2 Mbps of RFB payload, not 2 MiB/s.
+const desktopBytesPerSecond = 8_000_000 / 8 // 8 Mbps (1 MB/s) of RFB payload, not 1 MiB/s.
 
 var desktopSlot = make(chan struct{}, 1)
 var desktopActive atomic.Bool
@@ -95,7 +95,7 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 	defer passwordFile.Close()
 	// Inetd/reverse clients predate LibVNCServer's threaded accept loop and
 	// do not initialize its input thread correctly. Use a loopback-only accept.
-	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-repeat", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
+	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-noxrecord", "-nowf", "-repeat", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
 	cmd := exec.Command(desktopExecutable, args...)
 	cmd.ExtraFiles = []*os.File{passwordFile}
 	cmd.Env = desktopEnvironment()
@@ -319,7 +319,7 @@ func (s *service) desktop(w http.ResponseWriter, r *http.Request, internal bool)
 			if err = ws.WriteMessage(websocket.BinaryMessage, buffer[:n]); err != nil {
 				return
 			}
-			// Cap each active desktop at approximately 2 Mbps. RFB transmits
+			// Cap each active desktop at approximately 8 Mbps. RFB transmits
 			// changed rectangles and the producer is backpressured, not queued.
 			time.Sleep(time.Duration(n) * time.Second / desktopBytesPerSecond)
 		}
