@@ -16,6 +16,7 @@
   let updateRequestBusy = false;
   let pendingInstallVersion = '';
   let pendingInstallSource = '';
+  let pendingInstallPackageSHA256 = '';
   let agentStatusTimer = null;
   let agentStatusGeneration = 0;
   let agentStatusInFlight = false;
@@ -718,6 +719,7 @@
     updateState = state;
     const busy = updateRequestBusy || updateIsBusy(state);
     const available = state.available === true && !!state.availableVersion;
+    const localNeedsRecheck = state.source === 'local' && available && !state.packageSha256;
     $('updateCurrent').textContent = state.currentVersion || '未提供';
     $('updateAvailable').textContent = available ? state.availableVersion : (state.status === 'idle' ? '尚未检查' : state.status === 'failed' ? '尚未确认' : busy ? '检查中…' : '暂无新版本');
     $('updateBadge').textContent = busy ? '处理中' : state.status === 'rolled_back' ? '已回滚' : state.status === 'failed' ? '检查或更新未完成' : available ? '发现新版本' : '应用更新';
@@ -726,7 +728,7 @@
     const bytes = Number(state.totalBytes || state.packageSize || 0);
     $('updateSummary').textContent = [bytes ? `更新包 ${(bytes / 1048576).toFixed(1)} MiB` : '', state.requiresReboot ? '此更新需要重启设备' : '安装时重启相关应用服务'].filter(Boolean).join(' · ');
     $('updateSummary').hidden = !available && !busy;
-    $('updateMessage').textContent = state.message || '点击检查更新，获取管理端已发布的新版本。';
+    $('updateMessage').textContent = localNeedsRecheck ? '本地包校验信息已更新，请重新上传后确认安装。' : (state.message || '点击检查更新，获取管理端已发布的新版本。');
     $('updateProgress').hidden = !busy;
     if (busy && state.progress == null) $('updateProgress').removeAttribute('value');
     else $('updateProgress').value = Math.max(0, Math.min(100, Number(state.progress || 0)));
@@ -735,7 +737,7 @@
     $('uploadUpdate').hidden = platform;
     $('uploadUpdate').disabled = busy || !caps.manage;
     $('updateFile').disabled = busy || !caps.manage;
-    $('installUpdate').disabled = busy || !available || !state.downloaded || !caps.manage;
+    $('installUpdate').disabled = busy || !available || !state.downloaded || !caps.manage || localNeedsRecheck;
     $('cancelUpdate').hidden = !(state.status === 'downloading' || state.phase === 'downloading');
     $('cancelUpdate').disabled = updateRequestBusy || !caps.manage;
   }
@@ -757,7 +759,7 @@
     if (['download','install'].includes(action) && (!updateState.available || !version)) return;
     updateRequestBusy = true; renderUpdateState(updateState);
     try {
-      await request(`updates/${action}`, {method: 'POST', body: JSON.stringify({version: version || '', source: updateState.source || ''}), signal: AbortSignal.timeout(12000)});
+      await request(`updates/${action}`, {method: 'POST', body: JSON.stringify({version: version || '', source: updateState.source || '', packageSha256: updateState.packageSha256 || ''}), signal: AbortSignal.timeout(12000)});
       await refreshUpdateState();
     } catch (error) { $('updateMessage').textContent = error.message || '更新请求失败'; }
     finally { updateRequestBusy = false; renderUpdateState({...updateState, message: $('updateMessage').textContent}); }
@@ -804,11 +806,12 @@
     if ($('installUpdate').disabled) return;
     pendingInstallVersion = updateState.availableVersion;
     pendingInstallSource = updateState.source || '';
+    pendingInstallPackageSHA256 = updateState.packageSha256 || '';
     $('installUpdateDescription').textContent = `将从 ${updateState.currentVersion || '当前版本'} 更新至 ${updateState.availableVersion}。${updateState.requiresReboot ? '此更新需要重启设备。' : ''}`;
     $('installUpdateDialog').showModal();
   });
   $('dismissInstallUpdate').addEventListener('click', () => $('installUpdateDialog').close());
-  $('confirmInstallUpdate').addEventListener('click', () => { $('installUpdateDialog').close(); if (pendingInstallVersion !== updateState.availableVersion || pendingInstallSource !== (updateState.source || '')) { $('updateMessage').textContent = '可用版本已变化，请重新确认安装。'; return; } void requestUpdateAction('install'); });
+  $('confirmInstallUpdate').addEventListener('click', () => { $('installUpdateDialog').close(); if (pendingInstallVersion !== updateState.availableVersion || pendingInstallSource !== (updateState.source || '') || pendingInstallPackageSHA256 !== (updateState.packageSha256 || '')) { $('updateMessage').textContent = '可用版本或升级包已变化，请重新确认安装。'; return; } void requestUpdateAction('install'); });
 
   async function loadKnownWifi() {
     if (knownWifiBusy || knownWifiLoading || !(caps.manage || caps.read)) return;

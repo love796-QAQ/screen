@@ -114,8 +114,9 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 			return
 		}
 		var body struct {
-			Version string `json:"version"`
-			Source  string `json:"source"`
+			Version       string `json:"version"`
+			Source        string `json:"source"`
+			PackageSHA256 string `json:"packageSha256"`
 		}
 		if decodeJSON(w, r, &body) != nil {
 			return
@@ -146,6 +147,10 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 				http.Error(w, "更新来源已变化，请重新确认安装", 409)
 				return
 			}
+			if action == "install" && body.Source == "local" && (len(body.PackageSHA256) != 64 || state["packageSha256"] != body.PackageSHA256) {
+				http.Error(w, "本地升级包已变化，请重新确认安装", 409)
+				return
+			}
 		}
 		networkState.Lock()
 		networkPending := len(networkState.pending) > 0
@@ -166,6 +171,7 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 		request := map[string]any{"id": id, "action": action, "version": body.Version}
 		if action == "install" {
 			request["source"] = body.Source
+			request["packageSha256"] = body.PackageSHA256
 		}
 		data, _ := json.Marshal(request)
 		temp, err := os.CreateTemp(updateDirectory, ".request-*")

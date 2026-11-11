@@ -27,12 +27,14 @@ var lookupPath = exec.LookPath
 func rootPath(p string) string { return filepath.Join(targetRoot, p) }
 
 type Request struct {
-	ID      string `json:"id"`
-	Action  string `json:"action"`
-	Version string `json:"version"`
-	Source  string `json:"source,omitempty"`
+	ID            string `json:"id"`
+	Action        string `json:"action"`
+	Version       string `json:"version"`
+	Source        string `json:"source,omitempty"`
+	PackageSHA256 string `json:"packageSha256,omitempty"`
 }
 type Status struct {
+	PackageSHA256    string `json:"packageSha256,omitempty"`
 	Source           string `json:"source,omitempty"`
 	ID               string `json:"id"`
 	Action           string `json:"action"`

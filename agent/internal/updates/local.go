@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,6 +43,12 @@ func runLocal(req Request, s *Status) error {
 	if e != nil {
 		return e
 	}
+	digest := sha256.Sum256(data)
+	packageHash := hex.EncodeToString(digest[:])
+	if req.Action == "install" && (req.PackageSHA256 == "" || req.PackageSHA256 != packageHash) {
+		return fmt.Errorf("local package changed; upload or confirm again")
+	}
+	s.PackageSHA256 = packageHash
 	kb, e := readLimited(rootPath("/etc/screen-kiosk/update-public-key"), 256, true)
 	if e != nil {
 		return e

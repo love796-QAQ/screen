@@ -43,11 +43,14 @@ func TestLocalUploadRejectsBusyAndRemoteRequests(t *testing.T) {
 
 func TestLocalInstallRequiresMatchingSource(t *testing.T) {
 	updateTestEnvironment(t)
-	seedUpdateState(t, map[string]any{"status": "downloaded", "source": "local", "available": true, "downloaded": true, "availableVersion": "1.2.0"})
+	seedUpdateState(t, map[string]any{"status": "downloaded", "source": "local", "available": true, "downloaded": true, "availableVersion": "1.2.0", "packageSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	if w := callUpdate(t, false, "/install", `{"version":"1.2.0"}`); w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := callUpdate(t, false, "/install", `{"version":"1.2.0","source":"local"}`); w.Code != 200 {
+	if w := callUpdate(t, false, "/install", `{"version":"1.2.0","source":"local","packageSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`); w.Code != 409 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := callUpdate(t, false, "/install", `{"version":"1.2.0","source":"local","packageSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }

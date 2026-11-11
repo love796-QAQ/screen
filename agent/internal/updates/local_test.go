@@ -66,6 +66,9 @@ func TestLocalPackageImportAndRevalidation(t *testing.T) {
 	if _, e := os.Stat(path); !os.IsNotExist(e) {
 		t.Fatal("upload was not cleaned")
 	}
+	if e := runLocal(Request{Action: "install", Source: "local", Version: m.Version, PackageSHA256: strings.Repeat("0", 64)}, &s); e == nil {
+		t.Fatal("accepted replaced package identity")
+	}
 	oldCommand, oldHealth, oldLookup := commandHook, healthHook, lookupPath
 	t.Cleanup(func() { commandHook, healthHook, lookupPath = oldCommand, oldHealth, oldLookup })
 	commandHook = func(...string) error { return nil }
@@ -82,7 +85,7 @@ func TestLocalPackageImportAndRevalidation(t *testing.T) {
 	if e := os.WriteFile(rootPath("var/lib/screen-kiosk/version"), []byte("v1.1.2\n"), 0644); e != nil {
 		t.Fatal(e)
 	}
-	if e := runLocal(Request{Action: "install", Source: "local", Version: m.Version}, &s); e != nil {
+	if e := runLocal(Request{Action: "install", Source: "local", Version: m.Version, PackageSHA256: s.PackageSHA256}, &s); e != nil {
 		t.Fatal(e)
 	}
 	if installed() != m.Version || s.Status != "succeeded" {
@@ -91,7 +94,7 @@ func TestLocalPackageImportAndRevalidation(t *testing.T) {
 	if e := os.WriteFile(PrivateDir+"/local-package.tar.gz", []byte("tampered"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := runLocal(Request{Action: "install", Source: "local", Version: m.Version}, &s); e == nil {
+	if e := runLocal(Request{Action: "install", Source: "local", Version: m.Version, PackageSHA256: s.PackageSHA256}, &s); e == nil {
 		t.Fatal("accepted damaged cached package")
 	}
 }

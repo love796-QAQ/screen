@@ -60,7 +60,9 @@ The device's local web page also accepts a signed tar.gz through
 `import` action verifies its signature, version, architecture and every payload
 digest before caching it privately. Status identifies this source as `local`.
 Installation requires a separate confirmed `install` request with `source=local`
-and the expected version, and revalidates the private archive before using the
+and the expected version and package SHA-256 captured at confirmation. The API
+and root helper reject a changed package even when its version is unchanged.
+The helper revalidates the private archive before using the
 normal backup, health check and rollback transaction. This path works with an
 empty manager URL. Existing devices need the updated helper and terminal-control
 installed once by an administrator before the upload entry is available.
