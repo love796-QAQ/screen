@@ -10,9 +10,9 @@ class ReleaseVersionTests(unittest.TestCase):
         return (ROOT / path).read_text(encoding="utf-8")
 
     def test_component_version_sources(self):
-        self.assertEqual(self.read("screen-version.txt").splitlines()[0], "v1.1.4")
+        self.assertEqual(self.read("screen-version.txt").splitlines()[0], "v1.1.5")
         self.assertEqual(self.read("agent/VERSION").strip(), self.read("screen-version.txt").splitlines()[0].removeprefix("v"))
-        self.assertIn('var agentVersion = "1.1.4"', self.read("agent/cmd/agent/main.go"))
+        self.assertIn('var agentVersion = "1.1.5"', self.read("agent/cmd/agent/main.go"))
         self.assertIn('const serverVersion = "1.0.3"', self.read("server-go/cmd/server/version.go"))
 
     def test_online_and_iso_installers_write_the_selected_versions(self):

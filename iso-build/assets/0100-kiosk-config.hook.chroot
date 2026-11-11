@@ -77,10 +77,5 @@ localedef -i en_US -f UTF-8 en_US.UTF-8 >/dev/null 2>&1 || true
 
 # 防止 Ctrl+Alt+Backspace 误杀 X，并禁用 Ctrl+Alt+Fx 切换到其它 VT。
 # 本机只运行大屏；维护通过 SSH 完成。
-mkdir -p /etc/X11/xorg.conf.d
-cat > /etc/X11/xorg.conf.d/10-kiosk.conf <<'EOF'
-Section "ServerFlags"
-    Option "DontZap" "true"
-    Option "DontVTSwitch" "true"
-EndSection
-EOF
+# The project X configuration is staged from assets/xorg-kiosk.conf so release
+# defaults and the initial image use the same source.

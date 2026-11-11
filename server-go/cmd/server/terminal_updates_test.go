@@ -14,14 +14,35 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestManagedSnapshotRejectsUninstallableFloor(t *testing.T) {
+	var files []updateFile
+	for _, p := range updateCorePaths {
+		mode := int64(0644)
+		if strings.HasPrefix(p, "usr/local/bin/") {
+			mode = 0755
+		}
+		files = append(files, updateFile{Path: p, Mode: mode, SHA256: strings.Repeat("a", 64)})
+	}
+	m := updateManifest{Profile: "managed", Version: "1.1.4", MinVersion: "1.1.4", Target: files, Files: files}
+	if e := validateUpdateContract(m); e == nil {
+		t.Fatal("accepted snapshot with no supported installed version")
+	}
+	m.Version = "1.1.5"
+	if e := validateUpdateContract(m); e != nil {
+		t.Fatal(e)
+	}
+}
 
 func testUpdatePackage(t *testing.T, tamper bool) string {
 	t.Helper()
 	public, private, _ := ed25519.GenerateKey(rand.Reader)
 	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(public))
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(public))
 	body := []byte("application")
 	d := sha256.Sum256(body)
 	m := updateManifest{Version: "1.2.3", Arch: "amd64", MinVersion: "0.0.0", Files: []updateFile{{Path: "usr/local/bin/canteen-agent", SHA256: hex.EncodeToString(d[:]), Mode: 493}}}
@@ -63,6 +84,284 @@ func TestTerminalUpdateRejectTamperedPayload(t *testing.T) {
 	f := testUpdatePackage(t, true)
 	if _, e := inspectUpdate(f); e == nil {
 		t.Fatal("accepted tampered payload")
+	}
+}
+
+func testProfileUpdatePackage(t *testing.T, paths []string, profile string) string {
+	t.Helper()
+	public, private, _ := ed25519.GenerateKey(rand.Reader)
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(public))
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(public))
+	body := []byte("managed-runtime")
+	d := sha256.Sum256(body)
+	m := updateManifest{Profile: profile, Version: "1.2.3", Arch: "amd64", MinVersion: "1.1.4"}
+	for _, p := range paths {
+		mode := int64(420)
+		if strings.HasPrefix(p, "usr/local/bin/") || p == "usr/local/lib/screen-maintenance.py" {
+			mode = 493
+		}
+		m.Files = append(m.Files, updateFile{Path: p, SHA256: hex.EncodeToString(d[:]), Mode: mode})
+	}
+	raw, _ := json.Marshal(m)
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(private, raw))
+	filename := filepath.Join(t.TempDir(), "profile.tar.gz")
+	f, err := os.Create(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tr := tar.NewWriter(gz)
+	entries := []struct {
+		name string
+		data []byte
+		mode int64
+	}{{"manifest.json", raw, 420}, {"signature.ed25519", []byte(sig), 420}}
+	for _, p := range paths {
+		mode := int64(420)
+		if strings.HasPrefix(p, "usr/local/bin/") || p == "usr/local/lib/screen-maintenance.py" {
+			mode = 493
+		}
+		entries = append(entries, struct {
+			name string
+			data []byte
+			mode int64
+		}{"payload/" + p, body, mode})
+	}
+	for _, entry := range entries {
+		if err := tr.WriteHeader(&tar.Header{Name: entry.name, Size: int64(len(entry.data)), Mode: entry.mode}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Write(entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return filename
+}
+
+func TestTerminalUpdateProfileClosure(t *testing.T) {
+	legacy := testProfileUpdatePackage(t, []string{"usr/local/bin/canteen-agent"}, "")
+	if _, err := inspectUpdate(legacy); err != nil {
+		t.Fatalf("legacy package rejected: %v", err)
+	}
+	complete := testProfileUpdatePackage(t, updateCompletePaths, "complete")
+	if _, err := inspectUpdate(complete); err != nil {
+		t.Fatalf("complete package rejected: %v", err)
+	}
+	missing := append([]string(nil), updateCompletePaths[:len(updateCompletePaths)-1]...)
+	incomplete := testProfileUpdatePackage(t, missing, "complete")
+	if _, err := inspectUpdate(incomplete); err == nil {
+		t.Fatal("accepted incomplete complete profile")
+	}
+	unknown := testProfileUpdatePackage(t, []string{"usr/local/bin/canteen-agent"}, "future-v2")
+	if _, err := inspectUpdate(unknown); err == nil {
+		t.Fatal("accepted unknown profile")
+	}
+}
+
+func TestTerminalUpdateManagedDeltaContract(t *testing.T) {
+	digest := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	target := make([]updateFile, 0, len(updateCorePaths)+1)
+	for _, p := range updateCorePaths {
+		mode := int64(420)
+		if strings.HasPrefix(p, "usr/local/bin/") || p == "usr/local/lib/screen-maintenance.py" {
+			mode = 493
+		}
+		target = append(target, updateFile{Path: p, SHA256: digest("same"), Mode: mode})
+	}
+	target = append(target, updateFile{Path: "usr/local/share/screen-kiosk/pages/new.html", SHA256: digest("new"), Mode: 420})
+	target = append(target, updateFile{Path: "usr/local/lib/screen-custom.py", SHA256: digest("script"), Mode: 493})
+	base := append([]updateFile(nil), target...)
+	base[len(base)-2] = updateFile{Path: "usr/local/share/screen-kiosk/pages/new.html", SHA256: digest("old"), Mode: 420}
+	base = append(base, updateFile{Path: "usr/local/share/screen-kiosk/obsolete.html", SHA256: digest("gone"), Mode: 420})
+	m := updateManifest{Profile: "managed", Version: "1.2.0", Arch: "amd64", MinVersion: "1.1.4", Target: target, Bases: []updateBase{{Version: "1.1.4", Files: base}}, Files: []updateFile{target[len(target)-2]}, Remove: []string{"usr/local/share/screen-kiosk/obsolete.html"}}
+	if err := validateUpdateContract(m); err != nil {
+		t.Fatalf("valid delta rejected: %v", err)
+	}
+	m.MinVersion = "1.1.3"
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted minimum below migration floor")
+	}
+	m.MinVersion = "1.1.4"
+	m.Files = nil
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted missing changed payload")
+	}
+	m.Files = []updateFile{target[len(target)-2]}
+	m.Remove = nil
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted missing removal")
+	}
+	m.Remove = []string{"usr/local/share/screen-kiosk/obsolete.html"}
+	m.Target = append(m.Target, updateFile{Path: "etc/passwd", SHA256: digest("bad"), Mode: 420})
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted OS path in target inventory")
+	}
+}
+
+func TestTerminalUpdateManagedNamespaceBoundaries(t *testing.T) {
+	for _, p := range []string{"usr/local/bin/screen-helper", "usr/local/lib/screen-helper.py", "usr/local/lib/screen-kiosk/tool.py", "usr/local/share/screen-kiosk/pages/home.html", "etc/systemd/system/screen-extra.timer", "etc/canteen-agent/config.json", "etc/screen-kiosk.conf", "etc/X11/xorg.conf.d/10-kiosk.conf", "etc/xdg/openbox/rc.xml", "etc/screen-kiosk/config.d/feature/one.json", "home/screen/.config/openbox/rc.xml", "home/screen/.config/gtk-3.0/gtk.css", "etc/skel/.config/gtk-3.0/gtk.css"} {
+		if !updateManagedPath(p) {
+			t.Errorf("expected managed path %q", p)
+		}
+	}
+	for _, p := range []string{"etc/passwd", "etc/screen-kiosk/keys/update.pub", "usr/local/share/screen-kiosk/version", "usr/local/share/screen-kiosk/.hidden", "usr/local/lib/not-screen-owned.py", "usr/local/bin/screen-x/y", "home/screen/.config/openbox/.hidden", "usr/local/share/screen-kiosk/" + strings.Repeat("a", 241)} {
+		if updateManagedPath(p) {
+			t.Errorf("unexpected managed path %q", p)
+		}
+	}
+}
+
+func managedSnapshotManifest(body []byte) updateManifest {
+	d := sha256.Sum256(body)
+	digest := hex.EncodeToString(d[:])
+	files := make([]updateFile, 0, len(updateCorePaths))
+	for _, p := range updateCorePaths {
+		mode := int64(420)
+		if strings.HasPrefix(p, "usr/local/bin/") {
+			mode = 493
+		}
+		files = append(files, updateFile{Path: p, SHA256: digest, Mode: mode})
+	}
+	return updateManifest{Profile: "managed", Version: "1.2.3", Arch: "amd64", MinVersion: "1.1.4", Target: append([]updateFile(nil), files...), Files: files}
+}
+
+func writeManagedPackage(t *testing.T, m updateManifest, private ed25519.PrivateKey, body []byte) string {
+	t.Helper()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(private, raw))
+	filename := filepath.Join(t.TempDir(), "managed.tar.gz")
+	f, err := os.Create(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tr := tar.NewWriter(gz)
+	write := func(name string, data []byte, mode int64) {
+		if err := tr.WriteHeader(&tar.Header{Name: name, Size: int64(len(data)), Mode: mode}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("manifest.json", raw, 420)
+	write("signature.ed25519", []byte(sig), 420)
+	for _, entry := range m.Files {
+		write("payload/"+entry.Path, body, entry.Mode)
+	}
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return filename
+}
+
+func TestTerminalUpdateDualKeyTrustAndRetirementSigner(t *testing.T) {
+	oldPub, oldPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPub, newPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(oldPub)+", "+base64.StdEncoding.EncodeToString(newPub))
+	body := []byte("managed runtime")
+	m := managedSnapshotManifest(body)
+	if _, err := inspectUpdate(writeManagedPackage(t, m, newPrivate, body)); err != nil {
+		t.Fatalf("dual trust did not accept new key: %v", err)
+	}
+	m.KeyRotation = &updateKeyRotation{PublicKey: base64.StdEncoding.EncodeToString(newPub)}
+	if _, err := inspectUpdate(writeManagedPackage(t, m, oldPrivate, body)); err != nil {
+		t.Fatalf("staged rotation rejected old-key signature: %v", err)
+	}
+	m.KeyRotation.RetirePrevious = true
+	if _, err := inspectUpdate(writeManagedPackage(t, m, newPrivate, body)); err != nil {
+		t.Fatalf("retirement rejected new-key signature: %v", err)
+	}
+	if _, err := inspectUpdate(writeManagedPackage(t, m, oldPrivate, body)); err == nil {
+		t.Fatal("accepted retirement signed by previous key")
+	}
+	m.KeyRotation.PublicKey = base64.StdEncoding.EncodeToString(oldPub)
+	if _, err := inspectUpdate(writeManagedPackage(t, m, oldPrivate, body)); err == nil {
+		t.Fatal("accepted retirement where the old key declared itself as the new key")
+	}
+	m.KeyRotation.PublicKey = base64.StdEncoding.EncodeToString(newPub)
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(newPub))
+	if _, err := inspectUpdate(writeManagedPackage(t, m, newPrivate, body)); err == nil {
+		t.Fatal("accepted retirement with only one trusted key")
+	}
+}
+
+func TestUpdatePublicKeysKeepsLegacySingleKeyFallback(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(public))
+	previous, had := os.LookupEnv("TERMINAL_UPDATE_PUBLIC_KEYS")
+	if err := os.Unsetenv("TERMINAL_UPDATE_PUBLIC_KEYS"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", previous)
+		} else {
+			_ = os.Unsetenv("TERMINAL_UPDATE_PUBLIC_KEYS")
+		}
+	})
+	keys, err := updatePublicKeys()
+	if err != nil || len(keys) != 1 || !bytes.Equal(keys[0], public) {
+		t.Fatalf("legacy single-key fallback failed: %v", err)
+	}
+}
+
+func TestTerminalUpdateConfigMigrationValidation(t *testing.T) {
+	digest := func(v string) string { d := sha256.Sum256([]byte(v)); return hex.EncodeToString(d[:]) }
+	target := make([]updateFile, 0, len(updateCorePaths)+1)
+	for _, p := range updateCorePaths {
+		mode := int64(420)
+		if strings.HasPrefix(p, "usr/local/bin/") {
+			mode = 493
+		}
+		target = append(target, updateFile{Path: p, SHA256: digest("core"), Mode: mode})
+	}
+	config := updateFile{Path: "etc/canteen-agent/config.json", SHA256: digest("new-config"), Mode: 420}
+	target = append(target, config)
+	base := append([]updateFile(nil), target...)
+	base[len(base)-1] = updateFile{Path: config.Path, SHA256: digest("old-config"), Mode: 420}
+	m := updateManifest{Profile: "managed", Version: "1.2.0", Arch: "amd64", MinVersion: "1.1.4", Target: target, Bases: []updateBase{{Version: "1.1.4", Files: base}}, Files: []updateFile{config}, ConfigMigrations: []updateConfigMigration{{Path: config.Path, From: "/gateway/old_url", To: "/gateway/url"}}}
+	if err := validateUpdateContract(m); err != nil {
+		t.Fatalf("valid field migration rejected: %v", err)
+	}
+	m.ConfigMigrations[0].From = "/gateway/id"
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted migration of device identity")
+	}
+	m.ConfigMigrations[0].From = "/gateway/~2bad"
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted malformed JSON pointer escape")
+	}
+	m.ConfigMigrations[0] = updateConfigMigration{Path: config.Path, From: "/gateway/old_url", To: "/gateway/old_url/child"}
+	if err := validateUpdateContract(m); err == nil {
+		t.Fatal("accepted overlapping source and destination pointers")
 	}
 }
 func TestTerminalUpdatePublicWithoutBinding(t *testing.T) {

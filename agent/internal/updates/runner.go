@@ -302,15 +302,7 @@ func run(recoverOnly bool, supplied *Request) (err error) {
 	if e != nil {
 		return e
 	}
-	kb, e := readLimited("/etc/screen-kiosk/update-public-key", 256, true)
-	if e != nil {
-		return e
-	}
-	key, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(kb)))
-	if e != nil {
-		return e
-	}
-	m, e := Verify(raw, env.Signature, key, s.CurrentVersion, runtime.GOARCH)
+	m, e := verifyTrustedRelease(raw, env.Signature, s.CurrentVersion, runtime.GOARCH)
 	if e != nil {
 		return e
 	}
@@ -407,6 +399,8 @@ func (s *Status) complete(version string) {
 }
 
 type backupFile struct {
+	UID     int         `json:"uid,omitempty"`
+	GID     int         `json:"gid,omitempty"`
 	Path    string      `json:"path"`
 	Existed bool        `json:"existed"`
 	Mode    os.FileMode `json:"mode"`
@@ -445,6 +439,8 @@ func recoverIncompleteStatus() error {
 }
 
 type journal struct {
+	Units      []unitState  `json:"units,omitempty"`
+	Profile    string       `json:"profile,omitempty"`
 	Files      []backupFile `json:"files"`
 	OldVersion string       `json:"oldVersion"`
 	OldDisplay []byte       `json:"oldDisplay"`
@@ -486,6 +482,9 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return atomic(dst, b, mode)
 }
 func install(stage string, m Manifest) error {
+	if e := preflightComponents(stage, m); e != nil {
+		return e
+	}
 	if _, e := os.Stat(rootPath("/var/lib/screen-kiosk/network-pending.json")); e == nil {
 		return fmt.Errorf("network change pending")
 	}
@@ -498,7 +497,38 @@ func install(stage string, m Manifest) error {
 	if e := spaceCheck(PrivateDir, 768<<20); e != nil {
 		return e
 	}
-	j := journal{OldVersion: installed()}
+	changes, expectedConfigs, e := planConfigurations(stage, m)
+	if e != nil {
+		return e
+	}
+	rotation, e := planKeyRotation(m)
+	if e != nil {
+		return e
+	}
+	changes = append(changes, rotation...)
+	for _, f := range m.Files {
+		if ConfigPath(f.Path) {
+			continue
+		}
+		data, e := readComponent(stage, f.Path, 128<<20)
+		if e != nil || !data.Exists {
+			return fmt.Errorf("missing staged component %s: %v", f.Path, e)
+		}
+		changes = append(changes, fileChange{Path: f.Path, Data: data.Data, Mode: os.FileMode(f.Mode)})
+	}
+	for _, p := range m.Remove {
+		if !ConfigPath(p) {
+			changes = append(changes, fileChange{Path: p, Remove: true})
+		}
+	}
+	j := journal{Profile: m.Profile, OldVersion: installed()}
+	if len(m.Target) != 0 {
+		var e error
+		j.Units, e = captureUnitStates(m)
+		if e != nil {
+			return e
+		}
+	}
 	if b, e := readLimited(rootPath("/var/lib/screen-kiosk/version"), 4096, false); e == nil {
 		j.OldDisplay = b
 		j.HadDisplay = true
@@ -508,17 +538,23 @@ func install(stage string, m Manifest) error {
 	if e := os.MkdirAll(backup, 0700); e != nil {
 		return e
 	}
-	for _, f := range m.Files {
-		if e := safeTarget(f.Path); e != nil {
-			return e
+	for _, f := range changes {
+		if !transactionPath(f.Path) {
+			return fmt.Errorf("invalid transaction path: %s", f.Path)
 		}
 		v := backupFile{Path: f.Path}
-		if i, e := os.Stat(rootPath(f.Path)); e == nil {
+		previous, e := readComponent(targetRoot, f.Path, 128<<20)
+		if e != nil {
+			return e
+		}
+		if previous.Exists {
 			v.Existed = true
-			v.Mode = i.Mode().Perm()
+			v.Mode, v.UID, v.GID = previous.Mode.Perm(), previous.UID, previous.GID
 			dst := backup + "/" + f.Path
-			os.MkdirAll(filepath.Dir(dst), 0700)
-			if e = copyFile(rootPath(f.Path), dst, v.Mode); e != nil {
+			if e = os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
+				return e
+			}
+			if e = atomic(dst, previous.Data, 0600); e != nil {
 				return e
 			}
 		}
@@ -537,8 +573,17 @@ func install(stage string, m Manifest) error {
 	if e := servicesDo("stop"); e != nil {
 		return failed(e)
 	}
-	for _, f := range m.Files {
-		if e := copyFile(stage+"/"+f.Path, rootPath(f.Path), os.FileMode(f.Mode)); e != nil {
+	if e := stopChangedUnits(j.Units); e != nil {
+		return failed(e)
+	}
+	for _, f := range changes {
+		var e error
+		if f.Remove {
+			e = removeComponent(targetRoot, f.Path)
+		} else {
+			e = writeComponent(targetRoot, f.Path, f.Data, f.Mode, f.UID, f.GID)
+		}
+		if e != nil {
 			return failed(e)
 		}
 	}
@@ -548,11 +593,32 @@ func install(stage string, m Manifest) error {
 	if e := atomic(rootPath("/var/lib/screen-kiosk/version"), displayVersion(j.OldDisplay, m.Version), 0644); e != nil {
 		return failed(e)
 	}
+	if e := reloadComponents(m.Profile); e != nil {
+		return failed(e)
+	}
 	if e := servicesDo("start"); e != nil {
+		return failed(e)
+	}
+	if e := applyUnitStates(j.Units); e != nil {
 		return failed(e)
 	}
 	if e := health(); e != nil {
 		return failed(e)
+	}
+	if e := healthUnitStates(j.Units); e != nil {
+		return failed(e)
+	}
+	if e := checkInstalledComponents(m); e != nil {
+		return failed(e)
+	}
+	if e := checkConfigurations(expectedConfigs); e != nil {
+		return failed(e)
+	}
+	for _, f := range rotation {
+		got, e := readComponent(targetRoot, f.Path, 2048)
+		if e != nil || !got.Exists || string(got.Data) != string(f.Data) {
+			return failed(fmt.Errorf("key rotation verification failed: %s", f.Path))
+		}
 	}
 	return durableRemove(PrivateDir + "/transaction.json")
 }
@@ -601,7 +667,16 @@ func recoverTransaction() error {
 		return e
 	}
 	_ = servicesDo("stop")
+	if e = undoNewUnits(j.Units); e != nil {
+		return e
+	}
 	if e = restoreFiles(targetRoot, PrivateDir+"/backup", j.Files); e != nil {
+		return e
+	}
+	if e = reloadComponents(j.Profile); e != nil {
+		return e
+	}
+	if e = restoreUnitStates(j.Units); e != nil {
 		return e
 	}
 	if e = atomic(rootPath("/usr/local/share/screen-kiosk/version"), []byte(j.OldVersion+"\n"), 0644); e != nil {
@@ -627,21 +702,18 @@ func recoverTransaction() error {
 
 func restoreFiles(root, backup string, files []backupFile) error {
 	for _, f := range files {
-		if !Allowed[f.Path] {
+		if !transactionPath(f.Path) {
 			return fmt.Errorf("invalid recovery path")
 		}
-		if e := safeTargetAt(root, f.Path); e != nil {
-			return e
-		}
-		target := filepath.Join(root, f.Path)
 		var e error
 		if f.Existed {
-			e = copyFile(filepath.Join(backup, f.Path), target, f.Mode)
-		} else {
-			e = os.Remove(target)
-			if os.IsNotExist(e) {
-				e = nil
+			var b []byte
+			b, e = readLimited(filepath.Join(backup, f.Path), 128<<20, true)
+			if e == nil {
+				e = writeComponent(root, f.Path, b, f.Mode, f.UID, f.GID)
 			}
+		} else {
+			e = removeComponent(root, f.Path)
 		}
 		if e != nil {
 			return e

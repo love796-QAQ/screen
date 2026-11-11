@@ -78,6 +78,7 @@ cp assets/screen-kiosk.service config/includes.chroot/etc/systemd/system/
 printf '%s\nagent=%s\ninstall-mode=offline-or-pxe\n' "$screen_version" "$agent_version" > config/includes.chroot/etc/screen-kiosk-version
 cp assets/openbox-rc.xml config/includes.chroot/etc/skel/.config/openbox/rc.xml
 cp assets/gtk.css config/includes.chroot/etc/skel/.config/gtk-3.0/gtk.css
+install -D -m 0644 assets/xorg-kiosk.conf config/includes.chroot/etc/X11/xorg.conf.d/10-kiosk.conf
 
 mkdir -p config/hooks/live
 cp assets/0100-kiosk-config.hook.chroot config/hooks/live/

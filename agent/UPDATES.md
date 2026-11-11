@@ -1,76 +1,64 @@
-# Signed application update bundles
+# 签名升级包
 
-The immutable trust root is `agent/update-public-key`, installed root-owned at
-`/etc/screen-kiosk/update-public-key`. Existing gateways require one reviewed
-installation of the helper, units, polkit rule and this public key. Never deploy
-the signing private key. `agent/update-signing-private.key` is ignored by Git;
-keep an offline backup because a lost key cannot publish to this trust root.
-Key replacement requires an administrator; application bundles cannot replace it.
+只有一种对外升级包和一套产品版本号（当前 1.1.5）。包内可以只有一个变化文件，也可以包含全部项目运行组件；不再让使用者选择应用包或完整包。旧的应用包及之前的完整包仅在解析器内部保留兼容。
 
-Build binaries with `agent/build.sh`. `agent/VERSION` is the image's installed
-application version (strict major.minor.patch). Create a clean staged image root
-using the normal image build after setting both application version sources to
-the new release, then sign its allowed application files:
+## 按差异构建
 
-```
+先构建目标版本的干净运行根目录，再提供每个实际支持的旧版本根目录：
+
+```sh
 cd agent
-go run ./cmd/update-bundle --root /path/to/clean-root --version 1.1.2 --min-version 1.1.1 --notes 'Release notes' --key update-signing-private.key --out dist/update-1.1.2.tar.gz
+go run ./cmd/update-bundle --root /release/1.1.5/root --version 1.1.5 --base-root /release/1.1.4/root --notes '中文更新说明' --key update-signing-private.key --public-key update-public-key --out dist/screen-update-1.1.5-amd64.tar.gz
 ```
 
-The builder requires both Linux amd64 Go applications and checks Agent build
-version against the manifest, validates the signing key against the selected
-public key, and requires the staged VERSION to match. It sorts files, fixes tar ownership and timestamps and signs exact
-manifest bytes. Same staged files and metadata with the same key produce the
-same bundle. It never copies runtime state, configuration, credentials, browser,
-kernel or Debian packages. The allowed application paths are explicit in
-`internal/updates/protocol.go`; helper, units and polkit policy updates require a
-reviewed administrator installation.
+上例从已迁移的 1.1.4 基础环境构建当前 1.1.5 的差异包。`--base-root` 可以重复；工具计算各基础版本到目标的文件内容/权限变更并集，包括新增文件和明确删除的旧文件，自动取最低基础版本为 minVersion。不得仅对上一版做差异却声明支持更旧版本。显式 minVersion 必须与实际提供的最早基础版本一致。相同版本号不能作为目标的基础版本。
 
-Management server provides `GET /api/v1/terminal-updates/latest?arch=amd64&version=...`:
-`{manifestJSON: base64(original manifest bytes), signature: base64(Ed25519 signature), packageUrl: same-origin URL, packageSize: bytes}`.
-An empty manifestJSON indicates no update. Download and all redirects must retain
-the configured manager's scheme and authority. HTTPS uses normal certificate
-verification. HTTP works on a LAN because metadata and every payload digest are
-signed; an attacker can still withhold releases. The existing settings server-url
-file is authoritative even when empty, matching the Agent.
+不提供基础根目录时，仍生成同一种格式，只是负载包含全部目标文件，作为恢复/整套发布使用。目标根目录和基础根目录必须是版本一致的干净构建产物，不能使用带用户配置或身份的任意设备文件系统。构建工具检查 Agent、终端及更新助手二进制平台和编译版本，拒绝管理范围内的软链接、异常权限及缺失核心运行组件。
 
-The unprivileged terminal writes `/var/lib/screen-kiosk/update/request.json` with
-`{id,action,version}` then starts `screen-update.service`. Actions are `check`,
-`download`, `install`, `start`, `cancel`. Supplying version pins the expected
-release. Cancel writes the same request file and is observed during download.
-The public status is `/var/lib/screen-update/status.json`; its parent is owned by
-root. Archives, backup and stage remain private. Install revalidates and reuses the private signed downloaded package when its
-manager origin and expected release match. Interrupted downloads resume with HTTP Range; partial metadata pins exact signed
-manifest bytes, signature and same-origin package URL. Strict Content-Range
-validation rejects mismatched offsets; HTTP 200 restarts safely and complete
-HTTP 416 partials still undergo full signature/digest validation. Daily randomized timer checks only and never
-installs. Unconfigured gateways skip scheduled checks.
+## 安装条件
 
-The root service runs only on demand. It locks against concurrent updates,
-rejects pending network changes, validates dependency commands and free space,
-then backs up application files and durably journals before replacement. It
-stops/starts Agent, terminal-control, maintenance and kiosk, probes local terminal
-info plus all four services and local X display/Chromium process, and rolls back failed installations. The recovery
-oneshot restores interrupted transactions before application service startup.
-Persistent backup and events.jsonl remain for administrator inspection. It does not reboot or
-install system dependencies automatically. Packages requiring reboot are rejected; application updates use service restarts.
+签名清单同时包含全部目标运行文件摘要和支持的基础版本文件摘要。差异包除了检查产品版本，还要核对设备的程序文件和权限；新增程序文件不能覆盖基础清单之外已有的同名文件。未声明的中间版本或被本地修改过的程序环境会在停服务前被拒绝。设备上的可编辑配置按下述保留/合并规则单独处理，不要求与出厂模板字节一致。最终检查完整目标程序清单和配置的实际合并结果。
 
-The device's local web page also accepts a signed tar.gz through
-`POST /api/v1/terminal/updates/upload` with a 256 MiB limit. The root helper's
-`import` action verifies its signature, version, architecture and every payload
-digest before caching it privately. Status identifies this source as `local`.
-Installation requires a separate confirmed `install` request with `source=local`
-and the expected version and package SHA-256 captured at confirmation. The API
-and root helper reject a changed package even when its version is unchanged.
-The helper revalidates the private archive before using the
-normal backup, health check and rollback transaction. This path works with an
-empty manager URL. Existing devices need the updated helper and terminal-control
-installed once by an administrator before the upload entry is available.
+升级目标必须严格高于已安装版本。早期 1.1.2、1.1.3 和未迁移的 1.1.4 更新器不能解析新的管理范围，必须一次性由管理员迁移；已迁移的 1.1.4 是之后的最低基础环境。`screen-update --capabilities` 仅报告功能，不维护第二套内部版本号。管理端解析器和设备本地上传都使用同一种包；旧管理端需要同步升级包校验代码。
 
-Tests cover wrong signatures, old/minimum versions, wrong architecture,
-archive traversal, links, duplicates, digest mismatch, origin boundaries and
-idempotent file rollback/recovery. Sandboxed installer integration also covers
-success, service restart failure, health failure, pending network rejection and
-interrupted journal recovery, including application and version restoration. Real service stop/start, power interruption,
-LAN integration and disk-full behavior require a disposable gateway validation;
-unit tests alone do not establish those runtime outcomes.
+## 管理边界
+
+允许项目专用命名空间中的普通文件：
+
+- `/usr/local/bin/screen-*` 及已有网关兼容入口。
+- `/usr/local/lib/screen-*`、`/usr/local/lib/screen-kiosk/`、`/usr/local/share/screen-kiosk/` 下的项目脚本和资源。
+- `/etc/systemd/system/screen-*.service`、`screen-*.timer` 及 `canteen-agent.service`。
+- `/etc/polkit-1/rules.d/49-screen-*.rules`。
+- `/etc/chromium/policies/managed/screen-kiosk*.json`。
+- 项目配置目录 `/etc/screen-kiosk/config.d/`，以及明确纳管的 `/etc/canteen-agent/config.json`、`/etc/screen-kiosk.conf`、`/etc/X11/xorg.conf.d/10-kiosk.conf`、`/etc/xdg/openbox/rc.xml`。
+- 项目提供的 `/home/screen/.config/openbox/rc.xml`、`/home/screen/.config/gtk-3.0/gtk.css` 和对应的 `/etc/skel/.config/` 初始模板。这只开放列明的文件，不开放整个用户目录。
+
+不会随意开放整个 `/etc`、`/usr` 或 `/home`。拒绝路径穿越、软链接、特殊文件、未明确列明的隐藏路径、设备状态和系统程序。用户目录的配置读写逐级使用不跟随软链接的目录描述符，并保留文件所有者、权限。版本元数据由安装事务维护，不能通过文件负载直接覆盖。固定保留最小执行/恢复所需的核心入口，不强制每包包含此前全部 28 项文件。
+
+实际网址、网络连接、设备身份、用户数据不进入发布包；包中只能带干净的项目默认配置。内核、驱动、Chromium 程序、Debian 软件包和引导程序不是此文件组件更新器的管理范围。共享系统设置（主机名、时区、SSH、系统日志等）也不因安装脚本曾生成过就归项目更新器所有；若功能依赖这些基础环境变化，需先实现并验证相应系统迁移，再确定最低版本。新增组件的依赖和服务关系仍须在发布验收时核对。
+
+## 配置与数据保留
+
+未修改的项目配置跟随新默认值。XML、CSS、shell 配置等非 JSON 文件一旦被用户修改，就完整保留；需要人工合并时可从升级包取得新模板，不自动覆盖或累计生成旁路备份文件。删除旧配置时也只删除未修改的默认文件，保留用户自定义版本。
+
+JSON 配置按“旧默认、设备现值、新默认”三方合并：保留用户改值和自定义字段，更新仍等于旧默认的值，加入新的默认字段，保留用户主动删除的旧字段。历史默认值在 root 私有的 `/var/lib/screen-update/config-defaults/` 中每项保留一份，随事务备份和回滚。没有可信旧默认时只补缺失字段，保留现有值。构建镜像会初始化默认值缓存；管理员迁移也必须从干净构建产物初始化，不从设备的用户配置反推默认值。
+
+需要重命名 JSON 字段时，构建命令增加 `--config-migrations migrations.json`，例如：
+
+```json
+[{"path":"etc/screen-kiosk/config.d/display.json","from":"/display/url","to":"/display/address"}]
+```
+
+迁移声明被签名保护，仅支持纳管 JSON 配置中的对象字段重命名，不执行任意脚本。新默认配置必须在本次负载中；目标字段已存在时拒绝覆盖。设备身份及其密钥路径不得迁移或被默认值重设。网络连接、浏览器持久数据等仍受保护；以后需要转换这些数据时，应增加专门的、可回滚的转换器，不能把实际数据塞进发布包。
+
+## 签名公钥轮换
+
+公钥不允许作为普通文件负载覆盖。轮换分两个普通发布版本完成：先用现有可信私钥签名，并加 `--next-public-key next-public-key`，安装成功后同时信任新旧两把公钥；再用新私钥签署后续版本，加 `--next-public-key next-public-key --retire-previous-key`，撤销旧公钥。旧密钥不能自行签署撤销步骤。失败或断电恢复会同时回滚信任集合；没有轮换声明的升级不会改公钥。
+
+管理端在过渡期用 `TERMINAL_UPDATE_PUBLIC_KEYS` 配置最多两把可信公钥（逗号或空白分隔，旧公钥在前、新公钥在后），轮换完成后移除旧公钥；未设置时沿用 `TERMINAL_UPDATE_PUBLIC_KEY`。撤销步骤要求已有两把公钥且签名者是后引入的那把，不能把旧公钥填成“新公钥”绕过验证。上传升级包不会自动改变管理端的信任配置。构建工具检查基础更新器是否具备 `configurationUpdates`、`keyRotation` 对应能力，这些是能力标记，不是第二套版本号。
+
+## 事务与验收
+
+签名、基础环境、空间、依赖命令、服务和策略校验通过后，持久化事务、全部变化/删除文件的备份及受影响服务的原有状态。按文件原子替换，明确执行删除，重新加载服务配置；新增服务按声明启用，原有服务保留启停选择。安装失败或断电恢复时回滚文件、新增文件、删除文件和服务状态。更新助手可被同一事务替换，运行中的旧映像完成本次安装及健康检查。
+
+下载/续传、本地上传包摘要绑定、签名防篡改以及原有升级流程继续有效。发布测试应覆盖多基础版本变更并集、只更新一个资源/脚本、新增服务、删除/移动文件、基础漂移拒绝、旧格式兼容、助手自更新、重载/健康失败回滚和中断恢复，并在最低支持基础环境实际安装验收。

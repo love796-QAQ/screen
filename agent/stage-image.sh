@@ -86,3 +86,4 @@ install -d -m 0755 "$target/etc/systemd/system/timers.target.wants"
 ln -sfn /etc/systemd/system/screen-update-check.timer "$target/etc/systemd/system/timers.target.wants/screen-update-check.timer"
 
 printf 'AGENT_IMAGE_STAGE=PASS\n'
+python3 "$source_dir/stage-update-defaults.py" "$target" "$stage_kind"

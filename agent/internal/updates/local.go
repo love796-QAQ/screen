@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -49,19 +48,11 @@ func runLocal(req Request, s *Status) error {
 		return fmt.Errorf("local package changed; upload or confirm again")
 	}
 	s.PackageSHA256 = packageHash
-	kb, e := readLimited(rootPath("/etc/screen-kiosk/update-public-key"), 256, true)
-	if e != nil {
-		return e
-	}
-	key, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(kb)))
-	if e != nil {
-		return e
-	}
 	raw, sig, e := localMetadata(data)
 	if e != nil {
 		return e
 	}
-	m, e := Verify(raw, sig, key, s.CurrentVersion, runtime.GOARCH)
+	m, e := verifyTrustedRelease(raw, sig, s.CurrentVersion, runtime.GOARCH)
 	if e != nil {
 		return e
 	}

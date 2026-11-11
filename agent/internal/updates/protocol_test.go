@@ -180,8 +180,8 @@ func TestRollbackAndInterruptedRecovery(t *testing.T) {
 			t.Fatal("new-only file not removed")
 		}
 	}
-	if e := restoreFiles(root, backup, []backupFile{{Path: "etc/canteen-agent/config.json"}}); e == nil {
-		t.Fatal("allowed config overwrite")
+	if e := restoreFiles(root, backup, []backupFile{{Path: "var/lib/canteen-agent/agent.key"}}); e == nil {
+		t.Fatal("allowed identity overwrite")
 	}
 }
 func TestInstallTransactionSandbox(t *testing.T) {

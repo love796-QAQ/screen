@@ -3,13 +3,19 @@ package main
 import (
 	"example.edu/canteen-agent/internal/updates"
 	"flag"
+	"fmt"
 	"log"
 )
 
 func main() {
+	capabilities := flag.Bool("capabilities", false, "print supported signed update profiles without changing state")
 	r := flag.Bool("recover", false, "recover interrupted transaction")
 	c := flag.Bool("check", false, "check only; skip unconfigured gateway")
 	flag.Parse()
+	if *capabilities {
+		fmt.Println(`{"managedUpdates":true,"configurationUpdates":true,"keyRotation":true,"sameVersion":false}`)
+		return
+	}
 	if *c {
 		if e := updates.Check(); e != nil {
 			log.Fatal(e)

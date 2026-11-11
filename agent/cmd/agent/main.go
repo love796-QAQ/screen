@@ -32,7 +32,7 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
-var agentVersion = "1.1.4"
+var agentVersion = "1.1.5"
 
 type Config struct {
 	Server struct {

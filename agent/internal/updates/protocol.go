@@ -21,13 +21,24 @@ type File struct {
 	SHA256 string `json:"sha256"`
 	Mode   int64  `json:"mode"`
 }
+type Base struct {
+	Version string `json:"version"`
+	Files   []File `json:"files"`
+}
+
 type Manifest struct {
-	Version        string `json:"version"`
-	Arch           string `json:"arch"`
-	MinVersion     string `json:"minVersion"`
-	Notes          string `json:"notes"`
-	RequiresReboot bool   `json:"requiresReboot"`
-	Files          []File `json:"files"`
+	ConfigMigrations []ConfigMigration `json:"configMigrations,omitempty"`
+	KeyRotation      *KeyRotation      `json:"keyRotation,omitempty"`
+	Target           []File            `json:"target,omitempty"`
+	Bases            []Base            `json:"bases,omitempty"`
+	Remove           []string          `json:"remove,omitempty"`
+	Profile          string            `json:"profile,omitempty"`
+	Version          string            `json:"version"`
+	Arch             string            `json:"arch"`
+	MinVersion       string            `json:"minVersion"`
+	Notes            string            `json:"notes"`
+	RequiresReboot   bool              `json:"requiresReboot"`
+	Files            []File            `json:"files"`
 }
 type Release struct {
 	Manifest   json.RawMessage `json:"manifest"`
@@ -35,9 +46,11 @@ type Release struct {
 	PackageURL string          `json:"packageUrl"`
 }
 
-// These are application artifacts only. Runtime configuration, identities, networking,
-// OS packages, browser binaries and the trust root can never appear in an update.
-var Allowed = map[string]bool{
+const ProfileComplete = "complete"
+
+// LegacyAllowed is the original application-only package path set. It remains
+// valid for compatibility with agents that predate complete gateway updates.
+var LegacyAllowed = map[string]bool{
 	"usr/local/bin/canteen-agent": true, "usr/local/bin/screen-terminal-control": true,
 	"usr/local/lib/screen-maintenance.py": true, "usr/local/share/screen-kiosk/unconfigured.html": true,
 	"usr/local/bin/screen-kiosk-session": true, "usr/local/bin/screen-settings": true,
@@ -45,6 +58,107 @@ var Allowed = map[string]bool{
 	"usr/local/bin/screen-kiosk-clear-cache": true, "usr/local/bin/screen-validate-url": true,
 	"usr/local/bin/configure-display-url": true, "usr/local/bin/screen-type": true,
 	"usr/local/bin/open-network-settings": true, "usr/local/bin/close-config-on-browser-focus": true,
+}
+
+// CompletePaths is the exact managed runtime closure for the complete profile. It excludes
+// user configuration/state, identity, network configuration, OS/browser binaries,
+// the immutable trust root, and user-home templates.
+var CompletePaths = []string{
+	"usr/local/bin/canteen-agent",
+	"usr/local/bin/screen-terminal-control",
+	"usr/local/lib/screen-maintenance.py",
+	"usr/local/share/screen-kiosk/unconfigured.html",
+	"usr/local/bin/screen-kiosk-session",
+	"usr/local/bin/screen-settings",
+	"usr/local/bin/screen-settings-gtk.py",
+	"usr/local/bin/screen-display-mode",
+	"usr/local/bin/screen-kiosk-clear-cache",
+	"usr/local/bin/screen-validate-url",
+	"usr/local/bin/configure-display-url",
+	"usr/local/bin/screen-type",
+	"usr/local/bin/open-network-settings",
+	"usr/local/bin/close-config-on-browser-focus",
+	"etc/chromium/policies/managed/screen-kiosk.json",
+	"etc/polkit-1/rules.d/49-screen-agent.rules",
+	"etc/polkit-1/rules.d/49-screen-network.rules",
+	"etc/polkit-1/rules.d/49-screen-time.rules",
+	"etc/polkit-1/rules.d/49-screen-update.rules",
+	"etc/systemd/system/canteen-agent.service",
+	"etc/systemd/system/screen-kiosk.service",
+	"etc/systemd/system/screen-maintenance.service",
+	"etc/systemd/system/screen-terminal-control.service",
+	"etc/systemd/system/screen-update-check.service",
+	"etc/systemd/system/screen-update-check.timer",
+	"etc/systemd/system/screen-update-recover.service",
+	"etc/systemd/system/screen-update.service",
+	"usr/local/bin/screen-update",
+}
+
+// CorePaths protects the minimal installed execution/recovery contract, not a
+// mandatory payload. Other project files may be added, moved or retired.
+var CorePaths = []string{
+	"usr/local/bin/canteen-agent", "usr/local/bin/screen-terminal-control",
+	"usr/local/bin/screen-update", "usr/local/bin/screen-kiosk-session",
+	"usr/local/lib/screen-maintenance.py",
+	"etc/systemd/system/canteen-agent.service", "etc/systemd/system/screen-terminal-control.service",
+	"etc/systemd/system/screen-maintenance.service", "etc/systemd/system/screen-kiosk.service",
+	"etc/systemd/system/screen-update.service", "etc/systemd/system/screen-update-recover.service",
+	"etc/polkit-1/rules.d/49-screen-update.rules",
+}
+
+var CompleteAllowed = func() map[string]bool {
+	paths := make(map[string]bool, len(CompletePaths))
+	for _, p := range CompletePaths {
+		paths[p] = true
+	}
+	return paths
+}()
+
+// Allowed is the union for callers that need to recognize either package profile.
+var Allowed = CompleteAllowed
+
+// ValidateManifestFiles checks path policy and, for the complete profile, requires the full
+// signed managed runtime closure. It also rejects unknown profiles.
+func validateLegacyManifestFiles(m Manifest) error {
+	allowed := LegacyAllowed
+	if m.Profile == ProfileComplete {
+		allowed = CompleteAllowed
+	} else if m.Profile != "" {
+		return fmt.Errorf("unsupported update profile: %s", m.Profile)
+	}
+	seen := make(map[string]bool, len(m.Files))
+	for _, f := range m.Files {
+		if !allowed[f.Path] || path.Clean(f.Path) != f.Path || seen[f.Path] || (f.Mode != 0644 && f.Mode != 0755) {
+			return fmt.Errorf("forbidden or duplicate path/mode: %s", f.Path)
+		}
+		if b, e := hex.DecodeString(f.SHA256); e != nil || len(b) != 32 {
+			return fmt.Errorf("invalid digest")
+		}
+		seen[f.Path] = true
+	}
+	if m.Profile == ProfileComplete {
+		if len(m.Files) == 0 || len(m.Files) > 100 {
+			return fmt.Errorf("invalid file count")
+		}
+		if c, err := Compare(m.MinVersion, "1.1.4"); err != nil || c < 0 {
+			return fmt.Errorf("complete profile requires minimum version 1.1.4 or newer")
+		}
+		for _, p := range CompletePaths {
+			if !seen[p] {
+				return fmt.Errorf("complete profile missing required path: %s", p)
+			}
+		}
+		for _, f := range m.Files {
+			want := int64(0644)
+			if strings.HasPrefix(f.Path, "usr/local/bin/") || f.Path == "usr/local/lib/screen-maintenance.py" {
+				want = 0755
+			}
+			if f.Mode != want {
+				return fmt.Errorf("complete profile mode mismatch for %s", f.Path)
+			}
+		}
+	}
+	return nil
 }
 
 func Compare(a, b string) (int, error) {
@@ -103,17 +217,17 @@ func Verify(raw []byte, sig string, key []byte, current, arch string) (Manifest,
 			return m, fmt.Errorf("minimum version not met")
 		}
 	}
-	if len(m.Files) == 0 || len(m.Files) > 100 {
+	if len(m.Target) == 0 && (len(m.Files) == 0 || len(m.Files) > 100) {
 		return m, fmt.Errorf("invalid file count")
+	}
+	if e := ValidateManifestFiles(m); e != nil {
+		return m, e
+	}
+	if m.KeyRotation != nil && m.KeyRotation.RetirePrevious && m.KeyRotation.PublicKey != base64.StdEncoding.EncodeToString(key) {
+		return m, fmt.Errorf("retiring a signing key requires a signature from the new key")
 	}
 	seen := map[string]bool{}
 	for _, f := range m.Files {
-		if !Allowed[f.Path] || path.Clean(f.Path) != f.Path || seen[f.Path] || (f.Mode != 0644 && f.Mode != 0755) {
-			return m, fmt.Errorf("forbidden or duplicate path/mode: %s", f.Path)
-		}
-		if b, e := hex.DecodeString(f.SHA256); e != nil || len(b) != 32 {
-			return m, fmt.Errorf("invalid digest")
-		}
 		seen[f.Path] = true
 	}
 	return m, nil
