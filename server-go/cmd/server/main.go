@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,23 +87,25 @@ type heartbeatMessage struct {
 	MemoryUsedBytes  int64     `json:"memoryUsedBytes,omitempty"`
 	ReportedLANCIDR  string    `json:"reportedLanCidr,omitempty"`
 }
+type scanResultMessageResult struct {
+	IP               string `json:"ip"`
+	MAC              string `json:"mac"`
+	Port             int    `json:"port"`
+	Open             bool   `json:"open"`
+	Reachable        bool   `json:"reachable"`
+	Protocol         string `json:"protocol"`
+	Status           string `json:"status"`
+	HTTPTitle        string `json:"httpTitle"`
+	HTTPServer       string `json:"httpServer"`
+	RedirectLocation string `json:"redirectLocation"`
+	SSHBanner        string `json:"sshBanner"`
+	HTTPSCertSubject string `json:"httpsCertSubject"`
+}
+
 type scanResultMessage struct {
-	Type    string `json:"type"`
-	TaskID  string `json:"taskId"`
-	Results []struct {
-		IP               string `json:"ip"`
-		MAC              string `json:"mac"`
-		Port             int    `json:"port"`
-		Open             bool   `json:"open"`
-		Reachable        bool   `json:"reachable"`
-		Protocol         string `json:"protocol"`
-		Status           string `json:"status"`
-		HTTPTitle        string `json:"httpTitle"`
-		HTTPServer       string `json:"httpServer"`
-		RedirectLocation string `json:"redirectLocation"`
-		SSHBanner        string `json:"sshBanner"`
-		HTTPSCertSubject string `json:"httpsCertSubject"`
-	} `json:"results"`
+	Type    string                    `json:"type"`
+	TaskID  string                    `json:"taskId"`
+	Results []scanResultMessageResult `json:"results"`
 }
 type bindRequest struct {
 	CanteenID       string   `json:"canteenId"`
@@ -1618,8 +1621,17 @@ func (a *app) scans(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	if r.Method == http.MethodPost {
-		var v scanRequest
-		_ = json.NewDecoder(r.Body).Decode(&v)
+		var v *scanRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+		if err := decoder.Decode(&v); err != nil || v == nil {
+			http.Error(w, "invalid scan request", http.StatusBadRequest)
+			return
+		}
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid scan request", http.StatusBadRequest)
+			return
+		}
 		v.Scope = strings.TrimSpace(v.Scope)
 		if v.Scope != "" {
 			if _, _, e := net.ParseCIDR(v.Scope); e != nil {
@@ -1926,6 +1938,20 @@ func (a *app) observeDiscoveredService(ctx context.Context, deviceID, scanTaskID
 	}
 }
 
+func isDiscoveredWebPort(port int) bool {
+	switch port {
+	case 80, 443, 8000, 8080, 8443, 8888:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasScanPort(ports map[int]struct{}, port int) bool {
+	_, ok := ports[port]
+	return ok
+}
+
 func (a *app) markDiscoveredServicesOffline(ctx context.Context, gatewayID, scanTaskID, scope string, started time.Time) {
 	q := `UPDATE device_discovered_services s SET status='offline',status_changed_at=now() FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE s.device_id=d.id AND g.gateway_id=$1 AND s.status <> 'offline' AND s.last_seen_at < $2`
 	args := []any{gatewayID, started}
@@ -1978,6 +2004,7 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 	}
 	var started time.Time
 	var scope sql.NullString
+	var taskPortsRaw string
 	hosts := make(map[string]struct{}, len(m.Results))
 	servicesFound := 0
 	for _, result := range m.Results {
@@ -1993,7 +2020,7 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 		return
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `UPDATE network_scan_tasks SET status='completed',finished_at=now(),hosts_found=$3,services_found=$4 WHERE id=$1::uuid AND status='running' AND gateway_id=(SELECT id FROM gateways WHERE gateway_id=$2) RETURNING started_at,scope::text`, m.TaskID, gatewayID, len(hosts), servicesFound).Scan(&started, &scope)
+	err = tx.QueryRowContext(ctx, `UPDATE network_scan_tasks SET status='completed',finished_at=now(),hosts_found=$3,services_found=$4 WHERE id=$1::uuid AND status='running' AND gateway_id=(SELECT id FROM gateways WHERE gateway_id=$2) RETURNING started_at,scope::text,COALESCE(scan_ports::text,'{}')`, m.TaskID, gatewayID, len(hosts), servicesFound).Scan(&started, &scope, &taskPortsRaw)
 	if err != nil {
 		log.Printf("save scan result update task %s gateway %s: %v", m.TaskID, gatewayID, err)
 		return
@@ -2006,32 +2033,117 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 		log.Printf("save scan result commit task %s gateway %s: %v", m.TaskID, gatewayID, err)
 		return
 	}
-	for _, v := range m.Results {
-		if net.ParseIP(v.IP) == nil || (!v.Open && !v.Reachable) || (v.Port != 0 && (v.Port < 1 || v.Port > 65535)) {
+	// Agent workers append results concurrently, so process one host at a time
+	// and select services using the requested port order rather than result order.
+	type hostObservation struct {
+		ip        string
+		mac       string
+		reachable bool
+		openPorts map[int]struct{}
+		services  map[int]scanResultMessageResult
+	}
+	observed := make(map[string]*hostObservation)
+	for _, result := range m.Results {
+		if net.ParseIP(result.IP) == nil || (!result.Open && !result.Reachable) || (result.Port != 0 && (result.Port < 1 || result.Port > 65535)) {
 			continue
+		}
+		ip := canonicalIPAddress(result.IP)
+		host := observed[ip]
+		if host == nil {
+			host = &hostObservation{ip: ip, openPorts: make(map[int]struct{}), services: make(map[int]scanResultMessageResult)}
+			observed[ip] = host
+		}
+		if result.MAC != "" {
+			host.mac = result.MAC
+		}
+		host.reachable = host.reachable || result.Reachable
+		if result.Open && result.Port > 0 {
+			host.openPorts[result.Port] = struct{}{}
+			host.services[result.Port] = result
+		}
+	}
+	taskPorts := parseScanPorts(taskPortsRaw)
+	if len(taskPorts) == 0 {
+		// Compatibility for legacy tasks created before scan_ports was stored.
+		taskPortSetFromResults := make(map[int]struct{})
+		for _, result := range m.Results {
+			if result.Open && result.Port > 0 && result.Port <= 65535 && !hasScanPort(taskPortSetFromResults, result.Port) {
+				taskPorts = append(taskPorts, result.Port)
+				taskPortSetFromResults[result.Port] = struct{}{}
+			}
+		}
+		sort.Ints(taskPorts)
+	}
+	taskPortSet := make(map[int]struct{}, len(taskPorts))
+	for _, port := range taskPorts {
+		taskPortSet[port] = struct{}{}
+	}
+	observedIPs := make([]string, 0, len(observed))
+	for ip := range observed {
+		observedIPs = append(observedIPs, ip)
+	}
+	sort.Strings(observedIPs)
+	for _, ip := range observedIPs {
+		host := observed[ip]
+		v := scanResultMessageResult{IP: host.ip, MAC: host.mac, Reachable: host.reachable}
+		webPort, sshPort := 0, 0
+		for _, port := range taskPorts {
+			result, ok := host.services[port]
+			if !ok {
+				continue
+			}
+			if webPort == 0 && isDiscoveredWebPort(port) {
+				webPort = port
+				v.Protocol, v.Status = result.Protocol, result.Status
+				v.HTTPTitle, v.HTTPServer = result.HTTPTitle, result.HTTPServer
+				v.RedirectLocation, v.HTTPSCertSubject = result.RedirectLocation, result.HTTPSCertSubject
+			}
+			if sshPort == 0 && port == 22 {
+				sshPort = port
+				v.SSHBanner = result.SSHBanner
+			}
+		}
+		if webPort > 0 {
+			v.Port, v.Open = webPort, true
+		} else if sshPort > 0 {
+			v.Port, v.Open = sshPort, true
+		} else if len(host.openPorts) > 0 {
+			for _, port := range taskPorts {
+				if _, ok := host.openPorts[port]; ok {
+					v.Port, v.Open = port, true
+					break
+				}
+			}
 		}
 		// A single host commonly exposes both Web and SSH. Match the device as a
 		// Gateway-local identity before accumulating each discovered service.
 		var deviceID, currentIP, currentStatus string
+		var currentWebPort, currentSSHPort int
 		match := `g.gateway_id=$1 AND d.current_ip=$2::inet`
-		args := []any{gatewayID, v.IP}
+		args := []any{gatewayID, host.ip}
 		if v.MAC != "" {
 			match = `g.gateway_id=$1 AND d.mac=$2::macaddr`
 			args = []any{gatewayID, v.MAC}
 		}
-		err := a.db.QueryRowContext(ctx, `SELECT d.id::text,COALESCE(d.current_ip::text,''),d.status FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE `+match+` ORDER BY d.last_seen_at DESC LIMIT 1`, args...).Scan(&deviceID, &currentIP, &currentStatus)
+		err := a.db.QueryRowContext(ctx, `SELECT d.id::text,COALESCE(d.current_ip::text,''),d.status,COALESCE(d.web_port,0),COALESCE(d.ssh_port,0) FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE `+match+` ORDER BY d.last_seen_at DESC LIMIT 1`, args...).Scan(&deviceID, &currentIP, &currentStatus, &currentWebPort, &currentSSHPort)
 		// A device can first be saved without a MAC and gain one from a later
 		// ARP observation. Keep the existing Gateway/IP identity in that case
 		// rather than creating a duplicate host and leaving the old record
 		// offline. MAC remains the preferred match for DHCP IP changes.
 		if err == sql.ErrNoRows && v.MAC != "" {
-			err = a.db.QueryRowContext(ctx, `SELECT d.id::text,COALESCE(d.current_ip::text,''),d.status FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE g.gateway_id=$1 AND d.current_ip=$2::inet ORDER BY d.last_seen_at DESC LIMIT 1`, gatewayID, v.IP).Scan(&deviceID, &currentIP, &currentStatus)
+			err = a.db.QueryRowContext(ctx, `SELECT d.id::text,COALESCE(d.current_ip::text,''),d.status,COALESCE(d.web_port,0),COALESCE(d.ssh_port,0) FROM devices d JOIN gateways g ON g.id=d.gateway_id WHERE g.gateway_id=$1 AND d.current_ip=$2::inet ORDER BY d.last_seen_at DESC LIMIT 1`, gatewayID, host.ip).Scan(&deviceID, &currentIP, &currentStatus, &currentWebPort, &currentSSHPort)
 		}
-		webPort, sshPort := 0, 0
-		if v.Port == 22 {
-			sshPort = v.Port
-		} else if v.Port == 80 || v.Port == 443 || v.Port == 8000 || v.Port == 8080 || v.Port == 8443 || v.Port == 8888 {
-			webPort = v.Port
+		webScanned := currentWebPort > 0 && hasScanPort(taskPortSet, currentWebPort)
+		sshScanned := currentSSHPort > 0 && hasScanPort(taskPortSet, currentSSHPort)
+		webOpen := webPort > 0 || currentWebPort > 0 && hasScanPort(host.openPorts, currentWebPort)
+		sshOpen := sshPort > 0 || currentSSHPort > 0 && hasScanPort(host.openPorts, currentSSHPort)
+		updateWeb := webPort > 0 || webScanned
+		updateSSH := sshPort > 0 || sshScanned
+		if webPort == 0 && webOpen {
+			webPort = currentWebPort
+		}
+		if sshPort == 0 && sshOpen {
+			sshPort = currentSSHPort
 		}
 		created, ipChanged := false, false
 		if err == sql.ErrNoRows {
@@ -2039,7 +2151,7 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 			if v.Port == 0 && v.Reachable {
 				deviceType = "icmp"
 			}
-			err = a.db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,type,mac,current_ip,web_protocol,web_port,web_enabled,ssh_port,ssh_enabled,http_title,http_server,redirect_location,ssh_banner,https_cert_subject,last_seen_at) SELECT g.id,$1,$2,NULLIF($3,'')::macaddr,$4::inet,NULLIF($7,''),NULLIF($5,0),$5>0,NULLIF($6,0),$6>0,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),now() FROM gateways g WHERE g.gateway_id=$8 RETURNING id::text`, v.IP, deviceType, v.MAC, v.IP, webPort, sshPort, v.Protocol, gatewayID, v.HTTPTitle, v.HTTPServer, v.RedirectLocation, v.SSHBanner, v.HTTPSCertSubject).Scan(&deviceID)
+			err = a.db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,type,mac,current_ip,web_protocol,web_port,web_enabled,ssh_port,ssh_enabled,http_title,http_server,redirect_location,ssh_banner,https_cert_subject,last_seen_at) SELECT g.id,$1,$2,NULLIF($3,'')::macaddr,$4::inet,NULLIF($7,''),NULLIF($5,0),$5>0,NULLIF($6,0),$6>0,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),now() FROM gateways g WHERE g.gateway_id=$8 RETURNING id::text`, host.ip, deviceType, v.MAC, host.ip, webPort, sshPort, v.Protocol, gatewayID, v.HTTPTitle, v.HTTPServer, v.RedirectLocation, v.SSHBanner, v.HTTPSCertSubject).Scan(&deviceID)
 			created = err == nil
 		} else if err == nil {
 			// PostgreSQL renders an inet column as address/prefix (for example
@@ -2047,9 +2159,9 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 			// Compare canonical addresses so an unchanged host does not generate a
 			// false DHCP/IP-change history entry on every scan.
 			currentIP = canonicalIPAddress(currentIP)
-			reportedIP := canonicalIPAddress(v.IP)
+			reportedIP := canonicalIPAddress(host.ip)
 			ipChanged = currentIP != "" && currentIP != reportedIP
-			_, err = a.db.ExecContext(ctx, `UPDATE devices SET current_ip=$2::inet,last_ip=CASE WHEN current_ip IS DISTINCT FROM $2::inet THEN current_ip ELSE last_ip END,last_seen_at=now(),status='online',status_changed_at=CASE WHEN status IS DISTINCT FROM 'online' THEN now() ELSE status_changed_at END,type=CASE WHEN type='icmp' AND $12 THEN 'tcp' ELSE type END,web_protocol=CASE WHEN web_settings_manual OR is_fixed THEN web_protocol ELSE COALESCE(NULLIF($3,''),web_protocol) END,web_port=CASE WHEN web_settings_manual OR is_fixed THEN web_port ELSE COALESCE(NULLIF($4,0),web_port) END,web_enabled=CASE WHEN web_settings_manual OR is_fixed THEN web_enabled ELSE ($4>0) END,ssh_port=CASE WHEN ssh_settings_manual OR is_fixed THEN ssh_port ELSE COALESCE(NULLIF($5,0),ssh_port) END,ssh_enabled=CASE WHEN ssh_settings_manual OR is_fixed THEN ssh_enabled ELSE ($5>0) END,name=COALESCE(NULLIF(name,''),$1),http_title=COALESCE(NULLIF($7,''),http_title),http_server=COALESCE(NULLIF($8,''),http_server),redirect_location=COALESCE(NULLIF($9,''),redirect_location),ssh_banner=COALESCE(NULLIF($10,''),ssh_banner),https_cert_subject=COALESCE(NULLIF($11,''),https_cert_subject) WHERE id=$6::uuid`, v.IP, v.IP, v.Protocol, webPort, sshPort, deviceID, v.HTTPTitle, v.HTTPServer, v.RedirectLocation, v.SSHBanner, v.HTTPSCertSubject, v.Port > 0)
+			_, err = a.db.ExecContext(ctx, `UPDATE devices SET current_ip=$2::inet,last_ip=CASE WHEN current_ip IS DISTINCT FROM $2::inet THEN current_ip ELSE last_ip END,last_seen_at=now(),status='online',status_changed_at=CASE WHEN status IS DISTINCT FROM 'online' THEN now() ELSE status_changed_at END,type=CASE WHEN type='icmp' AND $4 THEN 'tcp' ELSE type END,web_protocol=CASE WHEN web_settings_manual OR is_fixed OR NOT $5 OR $6=0 OR $11='' THEN web_protocol ELSE $11 END,web_port=CASE WHEN web_settings_manual OR is_fixed OR NOT $5 OR $6=0 THEN web_port ELSE $6 END,web_enabled=CASE WHEN web_settings_manual OR is_fixed OR NOT $5 THEN web_enabled ELSE $7 END,ssh_port=CASE WHEN ssh_settings_manual OR is_fixed OR NOT $8 OR $9=0 THEN ssh_port ELSE $9 END,ssh_enabled=CASE WHEN ssh_settings_manual OR is_fixed OR NOT $8 THEN ssh_enabled ELSE $10 END,name=COALESCE(NULLIF(name,''),$3),http_title=COALESCE(NULLIF($12,''),http_title),http_server=COALESCE(NULLIF($13,''),http_server),redirect_location=COALESCE(NULLIF($14,''),redirect_location),ssh_banner=COALESCE(NULLIF($15,''),ssh_banner),https_cert_subject=COALESCE(NULLIF($16,''),https_cert_subject) WHERE id=$1::uuid`, deviceID, host.ip, host.ip, v.Port > 0, updateWeb, webPort, webOpen, updateSSH, sshPort, sshOpen, v.Protocol, v.HTTPTitle, v.HTTPServer, v.RedirectLocation, v.SSHBanner, v.HTTPSCertSubject)
 		}
 		if err == nil && deviceID != "" {
 			if created {
@@ -2062,11 +2174,16 @@ func (a *app) saveScanResult(ctx context.Context, gatewayID string, m scanResult
 			if !created && currentStatus != "online" {
 				a.recordDiscoveryEvent(ctx, deviceID, m.TaskID, "online", map[string]any{"status": currentStatus}, map[string]any{"status": "online"})
 			}
-			if webPort > 0 {
-				a.observeDiscoveredService(ctx, deviceID, m.TaskID, "web", v.Protocol, webPort)
-			}
-			if sshPort > 0 {
-				a.observeDiscoveredService(ctx, deviceID, m.TaskID, "ssh", "ssh", sshPort)
+			for _, port := range taskPorts {
+				result, exists := host.services[port]
+				if !exists {
+					continue
+				}
+				if isDiscoveredWebPort(port) {
+					a.observeDiscoveredService(ctx, deviceID, m.TaskID, "web", result.Protocol, port)
+				} else if port == 22 {
+					a.observeDiscoveredService(ctx, deviceID, m.TaskID, "ssh", "ssh", port)
+				}
 			}
 		}
 	}

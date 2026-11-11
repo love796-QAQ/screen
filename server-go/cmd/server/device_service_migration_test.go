@@ -63,7 +63,7 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	suffix := fmt.Sprintf("service-it-%d", time.Now().UnixNano())
-	var orgA, orgB, deptA, deptB, user, role, gatewayA, gatewayB, device, crossIdentity string
+	var orgA, orgB, deptA, deptB, user, role, gatewayA, gatewayB, device, autoDevice, crossIdentity string
 	must := func(e error) {
 		if e != nil {
 			t.Fatal(e)
@@ -73,7 +73,7 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES($1) RETURNING id::text`, suffix+"-b").Scan(&orgB))
 	defer func() {
 		_, _ = db.ExecContext(ctx, `DELETE FROM remote_sessions WHERE user_id::text=$1`, user)
-		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text=$1`, device)
+		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text IN ($1,$2)`, device, autoDevice)
 		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text IN ($1,$2)`, gatewayA, gatewayB)
 		_, _ = db.ExecContext(ctx, `DELETE FROM canteens WHERE id::text IN ($1,$2)`, deptA, deptB)
 		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text IN ($1,$2)`, orgA, orgB)
@@ -88,7 +88,7 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	}())
 	must(db.QueryRowContext(ctx, `INSERT INTO organization_roles(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, orgA, suffix+"-r").Scan(&role))
 	must(func() error {
-		_, e := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1::uuid,'device.settings.manage','self_department'),($1::uuid,'device.read','self_department'),($1::uuid,'ssh_terminal','self_department')`, role)
+		_, e := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1::uuid,'device.settings.manage','self_department'),($1::uuid,'device.read','self_department'),($1::uuid,'ssh_terminal','self_department'),($1::uuid,'gateway.scan','self_department')`, role)
 		return e
 	}())
 	var membership string
@@ -107,6 +107,22 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	cipher, e := newSSHCredentialCipher()
 	must(e)
 	a := &app{db: db, sshCipher: cipher, operatorTokens: map[string]loginSession{credentialHash("service-token"): {UserID: user, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}}}
+	// Malformed or concatenated JSON must not be interpreted as a default scan.
+	for _, body := range []string{"", `null`, `{"ports":`, `{"ports":[80]} {"scope":"192.0.2.0/24"}`} {
+		var before, after int
+		must(db.QueryRowContext(ctx, `SELECT count(*) FROM network_scan_tasks t JOIN gateways g ON g.id=t.gateway_id WHERE g.gateway_id=$1`, suffix+"-ga").Scan(&before))
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/scans?gatewayId="+suffix+"-ga", bytes.NewBufferString(body))
+		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "service-token"})
+		w := httptest.NewRecorder()
+		a.scans(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid scan JSON status=%d body=%q", w.Code, w.Body.String())
+		}
+		must(db.QueryRowContext(ctx, `SELECT count(*) FROM network_scan_tasks t JOIN gateways g ON g.id=t.gateway_id WHERE g.gateway_id=$1`, suffix+"-ga").Scan(&after))
+		if after != before {
+			t.Fatalf("invalid scan JSON created task: before=%d after=%d", before, after)
+		}
+	}
 	call := func(body any) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(body)
 		r := httptest.NewRequest(http.MethodPut, "/", bytes.NewReader(b))
@@ -228,6 +244,41 @@ func TestDeviceServiceSettingsBehaviorPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `SELECT web_protocol,web_port,web_enabled,ssh_port,ssh_enabled FROM devices WHERE id::text=$1`, manual).Scan(&manualProtocol, &manualPort, &manualWeb, &manualSSHPort, &manualSSH))
 	if manualProtocol != "https" || manualPort != 9443 || manualWeb || manualSSHPort != 2222 || manualSSH {
 		t.Fatalf("manual settings changed on promotion")
+	}
+	var manualScan string
+	must(db.QueryRowContext(ctx, `INSERT INTO network_scan_tasks(user_id,gateway_id,status,started_at,scan_ports) VALUES($1::uuid,$2::uuid,'running',now()-interval '1 second','{9443,2222}') RETURNING id::text`, user, gatewayA).Scan(&manualScan))
+	a.saveScanResult(ctx, suffix+"-ga", scanResultMessage{TaskID: manualScan, Results: []scanResultMessageResult{{IP: "192.0.2.72", Port: 2222, Open: true}, {IP: "192.0.2.72", Port: 9443, Open: true}}})
+	must(db.QueryRowContext(ctx, `SELECT web_protocol,web_port,web_enabled,ssh_port,ssh_enabled FROM devices WHERE id::text=$1`, manual).Scan(&manualProtocol, &manualPort, &manualWeb, &manualSSHPort, &manualSSH))
+	if manualProtocol != "https" || manualPort != 9443 || manualWeb || manualSSHPort != 2222 || manualSSH {
+		t.Fatalf("scan overwrote manually configured endpoints: web=%s:%d/%v ssh=%d/%v", manualProtocol, manualPort, manualWeb, manualSSHPort, manualSSH)
+	}
+	// A scan result is delivered from parallel Agent workers. Both discovered
+	// services must survive either result ordering, and a later scan which
+	// reaches the host but no longer finds Web must disable only Web.
+	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,status,is_fixed,web_protocol,web_port,web_enabled,ssh_port,ssh_enabled) VALUES($1::uuid,'auto','192.0.2.80','online',false,'http',80,true,22,true) RETURNING id::text`, gatewayA).Scan(&autoDevice))
+	saveAutoScan := func(results []scanResultMessageResult) {
+		var task string
+		must(db.QueryRowContext(ctx, `INSERT INTO network_scan_tasks(user_id,gateway_id,status,started_at,scan_ports) VALUES($1::uuid,$2::uuid,'running',now()-interval '1 second','{80,22}') RETURNING id::text`, user, gatewayA).Scan(&task))
+		a.saveScanResult(ctx, suffix+"-ga", scanResultMessage{TaskID: task, Results: results})
+	}
+	web := scanResultMessageResult{IP: "192.0.2.80", Port: 80, Open: true, Protocol: "http"}
+	ssh := scanResultMessageResult{IP: "192.0.2.80", Port: 22, Open: true, Protocol: "ssh"}
+	saveAutoScan([]scanResultMessageResult{ssh, web})
+	var autoWeb, autoSSH bool
+	var autoName string
+	must(db.QueryRowContext(ctx, `SELECT name,web_enabled,ssh_enabled FROM devices WHERE id::text=$1`, autoDevice).Scan(&autoName, &autoWeb, &autoSSH))
+	if !autoWeb || !autoSSH || autoName != "auto" {
+		t.Fatalf("out-of-order scan state/name incorrect: name=%q web=%v ssh=%v", autoName, autoWeb, autoSSH)
+	}
+	saveAutoScan([]scanResultMessageResult{web, ssh})
+	must(db.QueryRowContext(ctx, `SELECT web_enabled,ssh_enabled FROM devices WHERE id::text=$1`, autoDevice).Scan(&autoWeb, &autoSSH))
+	if !autoWeb || !autoSSH {
+		t.Fatalf("reordered scan changed discovered service state: web=%v ssh=%v", autoWeb, autoSSH)
+	}
+	saveAutoScan([]scanResultMessageResult{ssh})
+	must(db.QueryRowContext(ctx, `SELECT web_enabled,ssh_enabled FROM devices WHERE id::text=$1`, autoDevice).Scan(&autoWeb, &autoSSH))
+	if autoWeb || !autoSSH {
+		t.Fatalf("closed Web service was not reflected independently: web=%v ssh=%v", autoWeb, autoSSH)
 	}
 	if w := fix(confirmed); w.Code != http.StatusOK {
 		t.Fatalf("repeat fix=%d", w.Code)
