@@ -1201,7 +1201,7 @@
       const ws = new URL('api/v1/terminal/remote/desktop', location.href);
       ws.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const client = new RFB($('desktopMount'), ws.href, { nativeCursor: true });
-      rfb = client; client.scaleViewport = true; client.resizeSession = false; client.qualityLevel = 5; client.compressionLevel = 6;
+      rfb = client; client.scaleViewport = true; client.resizeSession = false;
       client.addEventListener('connect', () => { if (rfb === client) { $('remotePlaceholder').hidden = true; $('remoteHelp').textContent = '实时画面，支持鼠标、键盘、触控和滚轮。离开本页自动断开。'; message('remoteStatus', '实时桌面已连接。'); } });
       client.addEventListener('disconnect', (event) => {
         if (rfb !== client) return;
