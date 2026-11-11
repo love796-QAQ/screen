@@ -55,6 +55,16 @@ oneshot restores interrupted transactions before application service startup.
 Persistent backup and events.jsonl remain for administrator inspection. It does not reboot or
 install system dependencies automatically. Packages requiring reboot are rejected; application updates use service restarts.
 
+The device's local web page also accepts a signed tar.gz through
+`POST /api/v1/terminal/updates/upload` with a 256 MiB limit. The root helper's
+`import` action verifies its signature, version, architecture and every payload
+digest before caching it privately. Status identifies this source as `local`.
+Installation requires a separate confirmed `install` request with `source=local`
+and the expected version, and revalidates the private archive before using the
+normal backup, health check and rollback transaction. This path works with an
+empty manager URL. Existing devices need the updated helper and terminal-control
+installed once by an administrator before the upload entry is available.
+
 Tests cover wrong signatures, old/minimum versions, wrong architecture,
 archive traversal, links, duplicates, digest mismatch, origin boundaries and
 idempotent file rollback/recovery. Sandboxed installer integration also covers

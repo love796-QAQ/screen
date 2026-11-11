@@ -15,6 +15,7 @@
   let updateTimer = null;
   let updateRequestBusy = false;
   let pendingInstallVersion = '';
+  let pendingInstallSource = '';
   let agentStatusTimer = null;
   let agentStatusGeneration = 0;
   let agentStatusInFlight = false;
@@ -88,7 +89,7 @@
 
   async function request(path, options = {}, terminalAPI = true) {
     const headers = new Headers(options.headers || {});
-    if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+    if (options.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const prefix = terminalAPI ? 'api/v1/terminal/' : 'api/v1/';
     const response = await fetch(prefix + path, { ...options, headers, credentials: 'same-origin' });
     if (!response.ok) {
@@ -731,6 +732,9 @@
     else $('updateProgress').value = Math.max(0, Math.min(100, Number(state.progress || 0)));
     $('checkUpdate').disabled = busy || !caps.manage;
     $('downloadUpdate').disabled = busy || !available || !!state.downloaded || !caps.manage;
+    $('uploadUpdate').hidden = platform;
+    $('uploadUpdate').disabled = busy || !caps.manage;
+    $('updateFile').disabled = busy || !caps.manage;
     $('installUpdate').disabled = busy || !available || !state.downloaded || !caps.manage;
     $('cancelUpdate').hidden = !(state.status === 'downloading' || state.phase === 'downloading');
     $('cancelUpdate').disabled = updateRequestBusy || !caps.manage;
@@ -743,7 +747,7 @@
     if (updateTimer) clearTimeout(updateTimer);
     updateTimer = null;
     if (activePage !== 'maintenance' || document.visibilityState !== 'visible') return;
-    void refreshUpdateState();
+    if (!updateRequestBusy) void refreshUpdateState();
     void refreshClock();
     updateTimer = setTimeout(syncUpdatePolling, 5000);
   }
@@ -753,22 +757,58 @@
     if (['download','install'].includes(action) && (!updateState.available || !version)) return;
     updateRequestBusy = true; renderUpdateState(updateState);
     try {
-      await request(`updates/${action}`, {method: 'POST', body: JSON.stringify({version: version || ''}), signal: AbortSignal.timeout(12000)});
+      await request(`updates/${action}`, {method: 'POST', body: JSON.stringify({version: version || '', source: updateState.source || ''}), signal: AbortSignal.timeout(12000)});
       await refreshUpdateState();
     } catch (error) { $('updateMessage').textContent = error.message || '更新请求失败'; }
     finally { updateRequestBusy = false; renderUpdateState({...updateState, message: $('updateMessage').textContent}); }
   }
   $('checkUpdate').addEventListener('click', () => requestUpdateAction('check'));
   $('downloadUpdate').addEventListener('click', () => requestUpdateAction('download'));
+  $('uploadUpdate').addEventListener('click', () => {
+    if (!$('uploadUpdate').disabled) $('updateFile').click();
+  });
+  $('updateFile').addEventListener('change', async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = '';
+    if (file.size > 256 * 1024 * 1024) {
+      $('updateMessage').textContent = '本地更新包不能超过 256 MiB。';
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith('.tar.gz')) {
+      $('updateMessage').textContent = '请选择 .tar.gz 格式的本地更新包。';
+      return;
+    }
+    if (updateRequestBusy || !caps.manage) return;
+    updateRequestBusy = true;
+    renderUpdateState({...updateState, message: '正在上传本地签名更新包…'});
+    try {
+      await request('updates/upload', {
+        method: 'POST', body: file,
+        headers: {'Content-Type': 'application/gzip'},
+        signal: AbortSignal.timeout(180000),
+      });
+      $('updateMessage').textContent = '本地更新包已上传，正在后台校验。';
+      await refreshUpdateState();
+    } catch (error) {
+      $('updateMessage').textContent = error.message || '本地更新包上传失败';
+    } finally {
+      updateRequestBusy = false;
+      input.value = '';
+      renderUpdateState({...updateState, message: $('updateMessage').textContent});
+    }
+  });
   $('cancelUpdate').addEventListener('click', () => requestUpdateAction('cancel'));
   $('installUpdate').addEventListener('click', () => {
     if ($('installUpdate').disabled) return;
     pendingInstallVersion = updateState.availableVersion;
+    pendingInstallSource = updateState.source || '';
     $('installUpdateDescription').textContent = `将从 ${updateState.currentVersion || '当前版本'} 更新至 ${updateState.availableVersion}。${updateState.requiresReboot ? '此更新需要重启设备。' : ''}`;
     $('installUpdateDialog').showModal();
   });
   $('dismissInstallUpdate').addEventListener('click', () => $('installUpdateDialog').close());
-  $('confirmInstallUpdate').addEventListener('click', () => { $('installUpdateDialog').close(); if (pendingInstallVersion !== updateState.availableVersion) { $('updateMessage').textContent = '可用版本已变化，请重新确认安装。'; return; } void requestUpdateAction('install'); });
+  $('confirmInstallUpdate').addEventListener('click', () => { $('installUpdateDialog').close(); if (pendingInstallVersion !== updateState.availableVersion || pendingInstallSource !== (updateState.source || '')) { $('updateMessage').textContent = '可用版本已变化，请重新确认安装。'; return; } void requestUpdateAction('install'); });
 
   async function loadKnownWifi() {
     if (knownWifiBusy || knownWifiLoading || !(caps.manage || caps.read)) return;

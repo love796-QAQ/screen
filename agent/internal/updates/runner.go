@@ -30,8 +30,10 @@ type Request struct {
 	ID      string `json:"id"`
 	Action  string `json:"action"`
 	Version string `json:"version"`
+	Source  string `json:"source,omitempty"`
 }
 type Status struct {
+	Source           string `json:"source,omitempty"`
 	ID               string `json:"id"`
 	Action           string `json:"action"`
 	Status           string `json:"status"`
@@ -187,8 +189,8 @@ func get(c *http.Client, u string) (*http.Response, error) {
 	return r, nil
 }
 
-// Runner is a root oneshot. Only the small request is read from the unprivileged
-// directory; archives, transaction journals and backup data remain root-owned.
+// Runner is a root oneshot. Requests and temporary local uploads are read from
+// the unprivileged directory. Validated caches, journals and backups are root-owned.
 func Run(recoverOnly bool) error { return run(recoverOnly, nil) }
 func Check() error {
 	if _, e := manager(); e != nil {
@@ -248,6 +250,9 @@ func run(recoverOnly bool, supplied *Request) (err error) {
 		s.Status = "cancelled"
 		s.Phase = "cancelled"
 		return nil
+	}
+	if req.Action == "import" || req.Source == "local" {
+		return runLocal(req, &s)
 	}
 	if req.Action != "check" && req.Action != "download" && req.Action != "install" && req.Action != "start" {
 		return fmt.Errorf("unknown action")

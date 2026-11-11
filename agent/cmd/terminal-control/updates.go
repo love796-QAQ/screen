@@ -40,7 +40,7 @@ func updatePermission(path, method string) string {
 	}
 	if method == http.MethodPost {
 		switch path {
-		case "/api/v1/terminal/updates/check", "/api/v1/terminal/updates/download", "/api/v1/terminal/updates/install", "/api/v1/terminal/updates/start", "/api/v1/terminal/updates/cancel":
+		case "/api/v1/terminal/updates/check", "/api/v1/terminal/updates/download", "/api/v1/terminal/updates/install", "/api/v1/terminal/updates/start", "/api/v1/terminal/updates/cancel", "/api/v1/terminal/updates/upload":
 			return "terminal.manage"
 		}
 	}
@@ -97,14 +97,31 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 			return
 		}
 		action := strings.TrimPrefix(r.URL.Path, "/api/v1/terminal/updates/")
+		if action == "upload" {
+			if internal {
+				http.Error(w, "请在设备本地页面上传升级包", 403)
+				return
+			}
+			if updateBusy(state) {
+				http.Error(w, "已有更新任务正在执行", 409)
+				return
+			}
+			uploadLocalUpdate(w, r)
+			return
+		}
 		if action == "start" && (!internal || !updateRemoteBound()) {
 			http.Error(w, "远程升级仅允许已绑定并在线的设备", 403)
 			return
 		}
 		var body struct {
 			Version string `json:"version"`
+			Source  string `json:"source"`
 		}
 		if decodeJSON(w, r, &body) != nil {
+			return
+		}
+		if body.Source != "" && body.Source != "local" {
+			http.Error(w, "更新来源无效", 400)
 			return
 		}
 		if action == "cancel" {
@@ -125,6 +142,10 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 				http.Error(w, "请先下载并校验更新包", 409)
 				return
 			}
+			if action == "install" && (state["source"] == "local") != (body.Source == "local") {
+				http.Error(w, "更新来源已变化，请重新确认安装", 409)
+				return
+			}
 		}
 		networkState.Lock()
 		networkPending := len(networkState.pending) > 0
@@ -143,6 +164,9 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 			return
 		}
 		request := map[string]any{"id": id, "action": action, "version": body.Version}
+		if action == "install" {
+			request["source"] = body.Source
+		}
 		data, _ := json.Marshal(request)
 		temp, err := os.CreateTemp(updateDirectory, ".request-*")
 		if err != nil {
