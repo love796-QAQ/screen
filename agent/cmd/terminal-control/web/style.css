@@ -421,7 +421,6 @@ button:disabled { cursor:default; }
 .interface-card summary::after { content:'⌄'; margin-left:auto; color:var(--muted); transition:transform .15s; }
 .interface-card details[open] summary::after { transform:rotate(180deg); }
 .detail-count { color:var(--muted); font-size:12px; font-weight:400; }
-.details-toolbar { display:flex; justify-content:flex-end; margin:16px 0 10px; }
 .interface-card .network-device { padding:10px 12px; }
 .interface-card .network-device span { overflow-wrap:anywhere; }
 .dialog-heading-actions { display:flex; align-items:center; flex-shrink:0; gap:8px; }
@@ -524,7 +523,10 @@ button:disabled { cursor:default; }
 /* Each desktop column flows independently; an expanded neighbour adds no gap. */
 .card-column {display:flex;flex-direction:column;gap:20px;min-width:0;}
 .card-column > .card {margin:0;min-width:0;}
-#networkStatusCard {margin-bottom:20px;}
+#networkStatusCard {position:relative;margin-bottom:20px;}
+#networkStatusCard > h2 {padding-right:84px;}
+#networkStatusCard > #refreshNetwork {position:absolute;top:24px;right:24px;}
+@media(max-width:700px) {#networkStatusCard > #refreshNetwork {top:16px;right:16px;}}
 .interface-card summary::after,.parameter-details > summary::after {content:'查看详情';transform:none;font-size:12px;font-weight:500;color:#2369c6;}
 .interface-card details[open] > summary::after,.parameter-details[open] > summary::after {content:'收起详情';transform:none;}
 .clock-extra > summary {display:flex;align-items:center;list-style:none;}
@@ -538,3 +540,36 @@ button:disabled { cursor:default; }
 .card summary:active {background:transparent;color:#2369c6;}
 .card summary:focus:not(:focus-visible) {outline:none;}
 .card summary:focus-visible {outline:2px solid #bdd5fa;outline-offset:3px;}
+
+#page-remote.remote-expanded .remote-grid {grid-template-columns:minmax(0,1fr);}
+#page-remote.remote-expanded .remote-frame.is-live {--desktop-height:85vh;}
+
+#remoteViewCard .card-heading {flex-wrap:wrap;}
+
+#page-remote.remote-expanded .remote-frame:not(.is-live), #page-remote.remote-expanded .remote-frame img {max-height:85vh;}
+
+#remoteViewCard:fullscreen {box-sizing:border-box;display:grid;place-items:center;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;overflow:hidden;background:#111827;}
+#remoteViewCard:fullscreen > .card-heading {position:absolute;top:8px;right:8px;z-index:10;margin:0;padding:4px;border-radius:12px;background:rgba(255,255,255,.9);}
+#remoteViewCard:fullscreen > .card-heading > div:not(.remote-view-actions),
+#remoteViewCard:fullscreen > #remoteHelp,
+#remoteViewCard:fullscreen > #remoteStatus,
+#remoteViewCard:fullscreen #expandRemote {display:none;}
+#remoteViewCard:fullscreen .remote-view-actions {gap:6px;}
+#remoteViewCard:fullscreen .remote-view-actions button {padding:8px 12px;min-height:36px;}
+#remoteViewCard:fullscreen #remoteFrame {margin:0;border:0;border-radius:0;box-shadow:none;min-height:0;max-height:100dvh;}
+#remoteViewCard:fullscreen #remoteFrame.is-live {--desktop-height:100dvh;width:min(100%, calc(100dvh * var(--desktop-ratio, 1.777777778)));height:auto;}
+#remoteViewCard:fullscreen #remoteFrame:not(.is-live) {width:100%;height:100%;background:#111827;}
+#remoteViewCard:fullscreen #remoteImage {width:100%;height:100%;max-width:100%;max-height:100dvh;object-fit:contain;}
+
+.remote-paste-input {position:absolute;left:0;top:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;}
+
+#dragRemoteToolbar {display:none;}
+#remoteViewCard:fullscreen #dragRemoteToolbar {display:inline-flex;align-items:center;justify-content:center;cursor:move;touch-action:none;user-select:none;font-size:22px;padding:4px 10px;}
+
+#remoteViewCard:fullscreen > .card-heading {width:max-content;max-width:calc(100vw - 8px);flex-wrap:nowrap;box-sizing:border-box;}
+#remoteViewCard:fullscreen .remote-view-actions {flex-wrap:nowrap;}
+#remoteViewCard:fullscreen .remote-view-actions button {flex:0 0 auto;white-space:nowrap;}
+
+.remote-keys.remote-key-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
+.remote-keys.remote-key-grid > button {box-sizing:border-box;width:100%;min-width:0;margin:0;padding:12px 4px;white-space:nowrap;}
+.remote-keys.remote-key-grid > .settings-shortcut {grid-column:auto;}

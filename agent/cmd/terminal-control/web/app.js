@@ -1184,7 +1184,7 @@
       rfb.sendKey(0xffe3, 'ControlLeft', true); rfb.sendKey(0xffe9, 'AltLeft', true);
       sendRFBKey(0x73, 'KeyS'); rfb.sendKey(0xffe9, 'AltLeft', false); rfb.sendKey(0xffe3, 'ControlLeft', false); return;
     }
-    const keys = { Return: [0xff0d, 'Enter'], Escape: [0xff1b, 'Escape'], Tab: [0xff09, 'Tab'], BackSpace: [0xff08, 'Backspace'] };
+    const keys = { Return: [0xff0d, 'Enter'], Escape: [0xff1b, 'Escape'], Tab: [0xff09, 'Tab'], BackSpace: [0xff08, 'Backspace'], F5: [0xffc2, 'F5'], Up: [0xff52, 'ArrowUp'], Down: [0xff54, 'ArrowDown'] };
     const entry = keys[name]; if (entry) sendRFBKey(...entry);
   }
   $('remoteMode').addEventListener('click', () => {
@@ -1273,6 +1273,113 @@
     if ($('remoteFrame').hasPointerCapture(pointer.id)) $('remoteFrame').releasePointerCapture(pointer.id);
   }
   const remoteFrame = $('remoteFrame');
+  function focusRemoteOnHover(event) {
+    if (event.pointerType !== 'mouse' || !remotePageVisible() || document.activeElement === remotePasteInput) return;
+    if (realtimeActive()) {
+      const canvas = $('desktopMount').querySelector('canvas');
+      if (canvas && document.activeElement !== canvas) rfb.focus({ preventScroll: true });
+    } else if (document.activeElement !== remoteFrame) {
+      remoteFrame.focus({ preventScroll: true });
+    }
+  }
+  remoteFrame.addEventListener('pointerenter', focusRemoteOnHover);
+  remoteFrame.addEventListener('pointermove', focusRemoteOnHover);
+  remoteFrame.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    if (rfb) rfb.blur();
+    releaseScreenshotInput();
+    const focused = document.activeElement;
+    if (remoteFrame.contains(focused) && focused !== remotePasteInput) focused.blur();
+  });
+
+
+  const remotePasteInput = document.createElement('textarea');
+  remotePasteInput.className = 'remote-paste-input';
+  remotePasteInput.tabIndex = -1;
+  remotePasteInput.setAttribute('aria-label', '粘贴文字到远端');
+  remoteFrame.append(remotePasteInput);
+  let remotePasteFocus = null;
+  remoteFrame.addEventListener('keydown', (event) => {
+    if (!remotePageVisible() || event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyV') {
+      event.stopImmediatePropagation();
+      remotePasteFocus = document.activeElement;
+      remotePasteInput.value = '';
+      remotePasteInput.focus({ preventScroll: true });
+    }
+  }, true);
+  remotePasteInput.addEventListener('paste', async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const text = event.clipboardData?.getData('text/plain') || '';
+    const target = remotePasteFocus;
+    remotePasteFocus = null;
+    remotePasteInput.value = '';
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else remoteFrame.focus({ preventScroll: true });
+    if (!text) { message('remoteStatus', '剪贴板中没有可粘贴的文字。', true); return; }
+    if (new TextEncoder().encode(text).length > 4096) {
+      message('remoteStatus', '粘贴内容超过 4096 字节，请分段粘贴。', true); return;
+    }
+    try {
+      await request('input', {
+        method: 'POST', headers: { 'Idempotency-Key': newIdempotencyKey() },
+        body: JSON.stringify({ text }),
+      });
+      message('remoteStatus', '剪贴板文字已粘贴到远端。');
+      refreshAfterRemoteAction();
+    } catch (error) { message('remoteStatus', error.message, true); }
+  });
+
+  const remoteViewCard = $('remoteViewCard');
+  const remoteToolbar = remoteViewCard.querySelector('.card-heading');
+  const toolbarHandle = $('dragRemoteToolbar');
+  let toolbarDrag = null;
+  toolbarHandle.addEventListener('pointerdown', (event) => {
+    if (document.fullscreenElement !== remoteViewCard || event.button !== 0) return;
+    event.preventDefault();
+    const bounds = remoteToolbar.getBoundingClientRect();
+    toolbarDrag = { id: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    toolbarHandle.setPointerCapture(event.pointerId);
+  });
+  toolbarHandle.addEventListener('pointermove', (event) => {
+    if (!toolbarDrag || toolbarDrag.id !== event.pointerId) return;
+    const bounds = remoteViewCard.getBoundingClientRect();
+    const left = Math.max(0, Math.min(bounds.width - remoteToolbar.offsetWidth, event.clientX - bounds.left - toolbarDrag.x));
+    const top = Math.max(0, Math.min(bounds.height - remoteToolbar.offsetHeight, event.clientY - bounds.top - toolbarDrag.y));
+    Object.assign(remoteToolbar.style, { left: left + 'px', top: top + 'px', right: 'auto' });
+  });
+  for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    toolbarHandle.addEventListener(eventName, () => { toolbarDrag = null; });
+  }
+  document.addEventListener('fullscreenchange', () => {
+    toolbarDrag = null;
+    remoteToolbar.style.removeProperty('left');
+    remoteToolbar.style.removeProperty('top');
+    remoteToolbar.style.removeProperty('right');
+  });
+
+  $('expandRemote').addEventListener('click', () => {
+    const expanded = $('page-remote').classList.toggle('remote-expanded');
+    $('expandRemote').textContent = expanded ? '恢复大小' : '放大';
+    $('expandRemote').setAttribute('aria-pressed', String(expanded));
+    remoteViewCard.scrollIntoView({ block: 'start' });
+    window.dispatchEvent(new Event('resize'));
+  });
+  $('fullscreenRemote').hidden = !remoteViewCard.requestFullscreen;
+  $('fullscreenRemote').addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement === remoteViewCard) await document.exitFullscreen();
+      else await remoteViewCard.requestFullscreen();
+    } catch (error) {
+      message('remoteStatus', '无法进入全屏，请使用放大按钮。', true);
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    $('fullscreenRemote').textContent = document.fullscreenElement === remoteViewCard ? '退出全屏' : '全屏';
+    window.dispatchEvent(new Event('resize'));
+  });
+
   // RFB changes the canvas bitmap dimensions when the remote desktop changes.
   // Follow those dimensions without changing the remote screen's resolution.
   new MutationObserver(() => {

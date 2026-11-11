@@ -95,7 +95,7 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 	defer passwordFile.Close()
 	// Inetd/reverse clients predate LibVNCServer's threaded accept loop and
 	// do not initialize its input thread correctly. Use a loopback-only accept.
-	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
+	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-wait", "100", "-defer", "40", "-noxrecord", "-nowf", "-repeat", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
 	cmd := exec.Command(desktopExecutable, args...)
 	cmd.ExtraFiles = []*os.File{passwordFile}
 	cmd.Env = desktopEnvironment()
