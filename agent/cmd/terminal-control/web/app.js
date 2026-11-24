@@ -740,8 +740,9 @@
     return kind;
   }
   function wifiSecure(security) { return !!String(security || '').trim() && !/^(open|none|[-–—]+|无|开放)$/i.test(String(security).trim()); }
-  function savedWifiFor(ssid) {
-    const matches = knownWifiNetworks.filter(item => item.ssid === ssid && item.uuid);
+  function savedWifiFor(network) {
+    const open = !wifiSecure(network.security);
+    const matches = knownWifiNetworks.filter(item => item.ssid === network.ssid && item.uuid && (item.open === true) === open);
     return matches.find(item => isCurrentWifiProfile(item)) || matches[0];
   }
   function networkChangePending() { return !$('networkCheckpoint').hidden && !wifiAutoFinished; }
@@ -787,7 +788,7 @@
         row = { container, button, meta };
         wifiScanRows.set(item.ssid, row);
       }
-      const isSaved = !!savedWifiFor(item.ssid);
+      const isSaved = !!savedWifiFor(item);
       row.meta.textContent = `${item.signal == null ? '信号未知' : `信号 ${item.signal}%`}${item.security ? ` · ${item.security}` : ' · 开放网络'}${isSaved ? ' · 已保存' : ''}${currentWifi()?.ssid === item.ssid ? ' · 当前连接' : ''}`;
       if (wifiSecure(item.security)) { const lock = document.createElement('span'); lock.className = 'wifi-lock'; lock.setAttribute('aria-label', '加密网络'); lock.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#748195" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>'; row.meta.prepend(lock); }
       row.button.onclick = () => {
@@ -806,7 +807,7 @@
       message('wifiConnectStatus', '');
     }
     wifiSelection = item;
-    wifiUseSaved = !!(item && !item.manual && !item.profile && savedWifiFor(item.ssid));
+    wifiUseSaved = !!(item && !item.manual && !item.profile && savedWifiFor(item));
     renderWifiSelection();
   }
   function renderWifiSelection() {
@@ -823,8 +824,9 @@
     $('wifiSelectedName').textContent = wifiSelection.ssid;
     $('wifiSelectedMeta').textContent = `${wifiSelection.security || '开放网络'}${wifiSelection.signal == null ? '' : ` · 信号 ${wifiSelection.signal}%`}`;
     const secured = wifiSecure(wifiSelection.security);
-    const saved = wifiSelection.profile || savedWifiFor(wifiSelection.ssid);
+    const saved = wifiSelection.profile || savedWifiFor(wifiSelection);
     $('wifiSavedNotice').hidden = !saved || !wifiUseSaved;
+    $('wifiSavedNotice').textContent = '此网络已保存，可直接使用已保存的配置连接。';
     $('wifiPasswordLabel').hidden = !secured || (!!saved && wifiUseSaved);
     $('wifiPassword').hidden = !secured || (!!saved && wifiUseSaved);
     if (!secured) $('wifiPassword').value = '';
@@ -983,9 +985,15 @@
     if (device.wifiMode === 'ap') return 'hotspot';
     if (device.wifiMode == null) return 'unknown';
     if (!['', 'infrastructure'].includes(device.wifiMode)) return 'disconnected';
-    return String(device.ipv4 || '').split(',').some(address =>
-      /^(?:\d{1,3}\.){3}\d{1,3}(?:\/\d+)?$/.test(address) && !/^(169\.254\.|127\.|0\.)/.test(address))
-      ? 'connected' : 'no_ipv4';
+    return String(device.ipv4 || '').split(',').some(usableWifiIPv4) ? 'connected' : 'no_ipv4';
+  }
+  function usableWifiIPv4(value) {
+    if (!/^(?:(?:0|[1-9]\d{0,2})\.){3}(?:0|[1-9]\d{0,2})(?:\/\d{1,2})?$/.test(value)) return false;
+    const [address, prefix = '32'] = value.split('/');
+    const [first, second, third, fourth] = address.split('.').map(Number);
+    return Number(prefix) <= 32 && [first, second, third, fourth].every(octet => octet <= 255) &&
+      first !== 127 && !(first === 169 && second === 254) && !(first >= 224 && first < 240) &&
+      address !== '0.0.0.0' && address !== '255.255.255.255';
   }
   function currentWifi() {
     const device = wifiDevice();
@@ -1007,7 +1015,7 @@
     const label = {
       unknown: '暂无法读取 Wi-Fi 连接状态', missing: '未检测到无线网卡', disconnected: '尚未连接 Wi‑Fi',
       connecting: '正在接入 Wi-Fi…', configuring: '正在获取 Wi-Fi 地址…', disconnecting: '正在断开 Wi-Fi…',
-      no_ipv4: 'Wi-Fi 已接入，暂无 IPv4 地址', hotspot: '尚未连接 Wi-Fi（维护热点已开启）',
+      no_ipv4: 'Wi-Fi 已接入，暂无可用 IPv4 地址', hotspot: '尚未连接 Wi-Fi（维护热点已开启）',
       connected: current?.ssid ? `已连接：${current.ssid}` : 'Wi-Fi 已连接',
     };
     $('currentWifiStatus').textContent = label[state];
@@ -1016,7 +1024,7 @@
       const active = isCurrentWifiProfile(item, current);
       const entry = knownWifiRows.get(item.uuid);
       if (!entry) continue;
-      const description = active ? (state === 'no_ipv4' ? '已接入，暂无 IPv4' : '已连接') :
+      const description = active ? (state === 'no_ipv4' ? '已接入，暂无可用 IPv4' : '已连接') :
         state === 'unknown' ? '连接状态未知' : '已保存';
       entry.meta.textContent = [description, item.autoconnect ? '自动连接' : '手动连接'].join(' · ');
       entry.connect.textContent = active ? '重新连接' : '连接';
@@ -1361,7 +1369,7 @@
     if (networkChangePending()) { message('wifiConnectStatus', '请先确认或恢复上方待确认的网络更改。', true); return; }
     if (button.disabled || !caps.manage || !wifiSelection) return;
     const choice = wifiSelection;
-    const saved = choice.profile || savedWifiFor(choice.ssid);
+    const saved = choice.profile || savedWifiFor(choice);
     if (saved) {
       const replacing = !wifiUseSaved && wifiSecure(choice.security);
       if (replacing && !$('wifiPassword').value) { message('wifiConnectStatus', '请输入 Wi-Fi 密码。', true); return; }
@@ -1401,7 +1409,13 @@
       renderWifiScan();
       const count = wifiScanRows.size;
       message('wifiStatus', result.message || (count ? `发现 ${count} 个网络。选择一个网络后再连接。` : '没有发现 Wi-Fi 网络，请重试或确认终端附近有可用网络。'));
-    } catch (error) { message('wifiStatus', error.message || '扫描失败。', true); }
+    } catch (error) {
+      if (device !== $('wifiNetDevice').value) return;
+      wifiScanResults = [];
+      if (wifiSelection && !wifiSelection.manual && !wifiSelection.profile) selectWifi(null);
+      renderWifiScan();
+      message('wifiStatus', error.message || '扫描失败。', true);
+    }
     finally { wifiScanning = false; syncWifiCheckpointControls(); }
   }
   $('scanWifi').addEventListener('click', scanWifiNetworks);
@@ -1440,7 +1454,7 @@
       hotspotGeneration += 1;
       renderHotspotStatus(result);
       if (action === 'credentials' && result.active) { $('hotspotCredentials').textContent = `网络：${result.ssid || '未提供'}　密码：${result.password || '未提供'}`; $('hotspotCredentials').hidden = false; }
-      const resultVerified = !result.changing && (action === 'stop' ? result.active === false : result.active === true);
+      const resultVerified = !result.changing && (action === 'stop' ? result.active === false && !result.broadcasting : result.active === true);
       message('hotspotMessage', !resultVerified ? '操作请求已返回，当前结果暂未确认。' :
         action === 'start' ? '热点已开启。' : action === 'stop' ? '热点已关闭，终端会尝试自动连接已保存的 Wi-Fi。' : '');
     } catch (error) { message('hotspotMessage', error.message || '热点操作失败。', true); }
@@ -1448,7 +1462,9 @@
   }
   function renderHotspotStatus(state) {
     const known = !state.changing && (state.supported === false || typeof state.active === 'boolean');
-    const status = state.supported ? [state.active ? '已开启' : '已关闭', state.interface, state.ssid].filter(Boolean).join(' · ') : '此设备不支持维护热点';
+    const broadcasting = state.broadcasting ?? state.active;
+    const hotspotStatus = state.active ? '已开启' : broadcasting ? '热点已开启，接入恢复中' : '已关闭';
+    const status = state.supported ? [hotspotStatus, state.interface, state.ssid].filter(Boolean).join(' · ') : '此设备不支持维护热点';
     $('hotspotStatus').textContent = known ? status : '当前热点状态暂未确认';
     const notice = $('hotspotNotice');
     notice.textContent = state.changing ? '网络正在切换，等待终端确认。' : state.error || '';
@@ -1464,8 +1480,8 @@
     if (available.some(iface => iface.name === prior)) select.value = prior;
     else if (available.some(iface => iface.name === state.interface)) select.value = state.interface;
     const blocked = !known || !state.supported || !caps.manage || hotspotBusy;
-    $('startHotspot').disabled = blocked || networkChangePending() || !!state.active || !available.length;
-    $('stopHotspot').disabled = blocked || networkChangePending() || !state.active;
+    $('startHotspot').disabled = blocked || networkChangePending() || !!broadcasting || !available.length;
+    $('stopHotspot').disabled = blocked || networkChangePending() || !broadcasting;
     $('revealHotspot').disabled = blocked || !state.active || !available.length;
     if (!known || !state.active) { $('hotspotCredentials').textContent = ''; $('hotspotCredentials').hidden = true; }
   }

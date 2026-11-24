@@ -2075,11 +2075,19 @@ def read_wifi_link(device):
             return WifiLink('hotspot')
         if not _is_infrastructure_wifi_mode(mode):
             return WifiLink('disconnected')
-        ipv4 = any(key.startswith('IP4.ADDRESS[') and value and value != '--'
-                   for key, value in fields.items())
+        ipv4 = any(usable_wifi_ipv4(value) for key, value in fields.items() if key.startswith('IP4.ADDRESS['))
         return WifiLink('connected' if ipv4 else 'no_ipv4', profile_uuid, ssid)
     except (OSError, subprocess.SubprocessError, ValueError):
         return WifiLink('unknown')
+
+
+def usable_wifi_ipv4(value):
+    try:
+        address = ipaddress.IPv4Interface(value).ip
+    except ValueError:
+        return False
+    return not (address.is_link_local or address.is_loopback or address.is_multicast
+                or address.is_unspecified or int(address) == 0xFFFFFFFF)
 
 
 def wait_for_wifi_operation(operation, closed, on_progress=None):
@@ -2211,7 +2219,9 @@ class PasswordEditor(Gtk.Box):
         if self.secured and not (8 <= len(password.encode('utf-8')) <= 63 or re.fullmatch(r'[0-9a-fA-F]{64}', password)):
             self.show_status("密码应为 8–63 个字符，或 64 位十六进制密钥", error=True)
             return
-        profile_uuid = self.profile_uuid or (self.parent_window.saved_ssids.get(self.ssid) if self.manual else None)
+        profile_uuid = self.profile_uuid
+        if self.manual:
+            profile_uuid = self.parent_window.saved_ssids.get(self.ssid, {}).get(not self.secured)
         message = "正在连接…"
         if self.replace_password:
             message = "正在使用新密码连接…"
@@ -2323,7 +2333,7 @@ class WifiChooser(SettingsPage):
         title.set_xalign(0)
         title.get_style_context().add_class("dialog-title")
         heading.pack_start(title, True, True, 0)
-        self.saved_button = Gtk.Button(label="已保存网络（0）")
+        self.saved_button = Gtk.Button(label="已保存网络")
         self.saved_button.get_style_context().add_class("wifi-action")
         self.saved_button.connect("clicked", self.open_saved_networks)
         heading.pack_end(self.saved_button, False, False, 0)
@@ -2386,6 +2396,7 @@ class WifiChooser(SettingsPage):
         GLib.idle_add(self.load_networks)
         self.status_poll_busy = False
         self.saved_snapshot = None
+        self.saved_read_failed = False
         self.wifi_status_poll = GLib.timeout_add_seconds(6, self.refresh_wifi_status)
         self.wifi_link_poll = GLib.timeout_add(1000, self.refresh_live_wifi_status)
         GLib.idle_add(self.read_initial_wifi_status)
@@ -2422,7 +2433,7 @@ class WifiChooser(SettingsPage):
                 'disconnected': '尚未连接 Wi-Fi',
                 'connecting': '正在接入 Wi-Fi…',
                 'configuring': '正在获取 Wi-Fi 地址…',
-                'no_ipv4': 'Wi-Fi 已接入，暂无 IPv4 地址',
+                'no_ipv4': 'Wi-Fi 已接入，暂无可用 IPv4 地址',
                 'disconnecting': '正在断开 Wi-Fi…',
                 'hotspot': '尚未连接 Wi-Fi（维护热点已开启）',
             }[link.state]
@@ -2453,9 +2464,14 @@ class WifiChooser(SettingsPage):
         self.status_poll_busy = False
         if self._closed or self.scan_busy or self.action_busy or self.device != device or self.saved_snapshot is not snapshot:
             return False
-        if saved is not None and (saved != snapshot or self.saved_window.rows.keys() != {item['uuid'] for item in saved}):
+        if saved is None:
+            return False
+        if saved != snapshot or self.saved_window.rows.keys() != {item['uuid'] for item in saved}:
             active = next((item for item in saved if item.get('active') and item.get('device', device) == device), {})
             self.show_saved_networks(device, saved, active.get('uuid', ''))
+        if self.saved_read_failed:
+            self.saved_read_failed = False
+            self.saved_window.status.set_text('已保存网络列表已更新。')
         return False
 
     def update_nearby_status(self, active_ssid=None):
@@ -2566,20 +2582,24 @@ class WifiChooser(SettingsPage):
         return False
 
     def scan_networks(self, cached=None, message=""):
+        device_error = ''
+        saved_message = message if cached is not None else ''
         try:
-            device = wifi_device()
-            query = '?device=' + quote(device, safe='') if device else ''
+            device = wifi_device(check=True)
+        except (OSError, subprocess.SubprocessError):
+            device, device_error = '', '暂无法读取无线网卡状态。'
+        query = '?device=' + quote(device, safe='') if device else ''
+        try:
             saved = terminal_network_request('network/known-wifi' + query, timeout=10)['networks']
-        except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-            GLib.idle_add(self.finish_scan, '', [], [], '', '无法读取 Wi-Fi 配置：' + str(error))
-            return
-        active = next((item for item in saved if item.get('active') and item.get('device', device) == device), {})
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            saved, saved_message = None, '无法读取已保存网络：' + str(error)
+        active = next((item for item in (saved or []) if item.get('active') and item.get('device', device) == device), {})
         active_uuid = active.get('uuid', '')
-        GLib.idle_add(self.show_saved_networks, device, saved, active_uuid)
+        if saved is not None:
+            GLib.idle_add(self.show_saved_networks, device, saved, active_uuid)
         if not device:
-            GLib.idle_add(self.finish_scan, "", [], saved, active_uuid, "未检测到可用的 Wi‑Fi 设备")
-            return
-        if cached is None:
+            names, message = [], device_error or '未检测到可用的 Wi‑Fi 设备'
+        elif cached is None:
             try:
                 result = terminal_network_request('network/wifi' + query, timeout=25)
                 names = [{'ssid': item['ssid'], 'signal': int(item['signal']), 'security': item['security'],
@@ -2589,20 +2609,13 @@ class WifiChooser(SettingsPage):
                 names, message = [], '无法读取附近网络：' + str(error)
         else:
             names = [dict(item, active=item['ssid'] == active.get('ssid')) for item in cached]
-        GLib.idle_add(self.finish_scan, device, names, saved, active_uuid, message)
+        GLib.idle_add(self.finish_scan, device, names, saved, active_uuid, message, saved_message)
         try:
             operation = terminal_network_request('network/confirm', timeout=5)
         except (OSError, RuntimeError, ValueError):
             return
         if operation.get('pending') and operation.get('token'):
             GLib.idle_add(self.resume_network_operation, operation)
-        elif operation.get('result') and operation.get('message'):
-            GLib.idle_add(self.show_wifi_operation_result, operation['message'])
-
-    def show_wifi_operation_result(self, message):
-        if not self._closed and not self.action_busy and not self.scan_busy:
-            self.status.set_text(message)
-        return False
 
     def show_saved_networks(self, device, saved, active_uuid):
         if self._closed:
@@ -2616,10 +2629,12 @@ class WifiChooser(SettingsPage):
         for profile in saved:
             profile_uuid, name = profile['uuid'], profile['ssid']
             if name:
+                by_security = self.saved_ssids.setdefault(name, {})
+                is_open = bool(profile.get('open'))
                 if profile_uuid == active_uuid:
-                    self.saved_ssids[name] = profile_uuid
+                    by_security[is_open] = profile_uuid
                 else:
-                    self.saved_ssids.setdefault(name, profile_uuid)
+                    by_security.setdefault(is_open, profile_uuid)
         self.update_nearby_status(active_name or None)
         manager = self.saved_window
         list_box = manager.list_box
@@ -2650,18 +2665,24 @@ class WifiChooser(SettingsPage):
             empty.show()
         return False
 
-    def finish_scan(self, device, names, saved, active_uuid, message):
+    def finish_scan(self, device, names, saved, active_uuid, message, saved_message=''):
         if self._closed:
             return False
         self.scan_busy = False
         self.scan_button.set_sensitive(not self.action_busy)
         self.saved_window.refresh_button.set_sensitive(not self.action_busy)
-        self.show_saved_networks(device, saved, active_uuid)
+        if saved is not None:
+            self.show_saved_networks(device, saved, active_uuid)
+        else:
+            self.device = device
+            self.manual_button.set_sensitive(bool(device) and not self.action_busy)
+            self._set_saved_actions_sensitive(not self.action_busy)
+        self.saved_read_failed = saved is None
         if message:
             self.status.set_text(message)
         else:
             self.status.set_text('选择附近网络进行连接。连接成功后自动保存。')
-        self.saved_window.status.set_text(message or "网络列表已更新")
+        self.saved_window.status.set_text(saved_message or "已保存网络列表已更新。")
         self.network_details = {}
         for row in self.nearby_box.get_children():
             row.destroy()
@@ -2722,7 +2743,7 @@ class WifiChooser(SettingsPage):
                 attached = profile['uuid'] == link.uuid
                 status = {
                     'connected': '已连接',
-                    'no_ipv4': '已接入，暂无 IPv4',
+                    'no_ipv4': '已接入，暂无可用 IPv4',
                     'connecting': '正在接入 Wi-Fi',
                     'configuring': '正在获取地址',
                 }[link.state] if attached else '已保存'
@@ -2944,7 +2965,8 @@ class WifiChooser(SettingsPage):
             return
         self.dismiss_password_editor(restore_focus=False)
         self.saved_window.dismiss_inline(restore_focus=False)
-        profile_uuid = profile_uuid or (None if manual else self.saved_ssids.get(ssid))
+        if not manual and not profile_uuid:
+            profile_uuid = self.saved_ssids.get(ssid, {}).get(not secured)
         editor = PasswordEditor(self, ssid, device, manual=manual, secured=secured, profile_uuid=profile_uuid, replace_password=replace_password)
         self.password_editor = editor
         self.selected_wifi_row = row
@@ -3667,7 +3689,7 @@ class HotspotWindow(SettingsPage):
             self.credentials.set_text('热点：%s\n密码：%s' % (value.get('ssid', ''), value['password']))
             self.credentials.show()
             self.show_action_status('')
-        elif action == 'stop' and value.get('active') is False and not value.get('changing'):
+        elif action == 'stop' and value.get('active') is False and not value.get('broadcasting') and not value.get('changing'):
             self.show_action_status('热点已关闭，终端会尝试自动连接已保存的 Wi-Fi。')
         elif action:
             self.show_action_status('' if action == 'start' and value.get('active') and not value.get('changing') else
@@ -3677,6 +3699,7 @@ class HotspotWindow(SettingsPage):
     def render_status(self, value):
         self.value = {key: item for key, item in value.items() if key != 'password'}
         active, supported = bool(value.get('active')), bool(value.get('supported'))
+        broadcasting = value.get('broadcasting', active)
         changing = bool(value.get('changing'))
         known = not changing and isinstance(value.get('supported'), bool)
         if not known:
@@ -3684,14 +3707,15 @@ class HotspotWindow(SettingsPage):
         elif not supported:
             status = '此设备不支持维护热点'
         else:
-            status = ' · '.join(filter(None, ('已开启' if active else '已关闭', value.get('interface'), value.get('ssid'))))
+            hotspot_status = '已开启' if active else '热点已开启，接入恢复中' if broadcasting else '已关闭'
+            status = ' · '.join(filter(None, (hotspot_status, value.get('interface'), value.get('ssid'))))
         self.status.set_text(status)
         notice = '网络正在切换，等待终端确认。' if changing else value.get('error', '')
         self.notice.set_text(notice)
         self.notice.set_visible(bool(notice))
         available = known and supported and not self.busy
-        self.buttons['start'].set_sensitive(available and not active)
-        self.buttons['stop'].set_sensitive(available and active)
+        self.buttons['start'].set_sensitive(available and not broadcasting)
+        self.buttons['stop'].set_sensitive(available and broadcasting)
         self.buttons['credentials'].set_sensitive(available and active)
         if not known or not active:
             self.credentials.set_text('')

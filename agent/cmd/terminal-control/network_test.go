@@ -95,53 +95,87 @@ func TestWiFiScanKeepsActiveMarkerAndStrongestSignal(t *testing.T) {
 	}
 }
 
-func TestWiFiScanUsesCacheOnHotspotInterface(t *testing.T) {
+func TestWiFiScanPrefersFreshResultsOnHotspotInterface(t *testing.T) {
 	previous, previousContext, previousBus := nmCommand, nmContextCommand, nmBusctl
 	t.Cleanup(func() { nmCommand, nmContextCommand, nmBusctl = previous, previousContext, previousBus })
-	nmCommand = func(args ...string) ([]byte, error) {
-		switch {
-		case len(args) > 1 && args[1] == "GENERAL.STATE":
-			return []byte("100 (connected)\n"), nil
-		case len(args) > 1 && args[1] == "GENERAL.CON-UUID":
-			return []byte("f02a2fed-344c-455f-9a13-dba079ea6111\n"), nil
-		case len(args) > 1 && args[1] == "802-11-wireless.mode":
-			return []byte("ap\n"), nil
-		case strings.Contains(strings.Join(args, " "), "--rescan no ifname wlan0"):
-			return []byte(`*:Screen-Local:F0\:42\:1C\:1C\:32\:E8:99:WPA2
+	const devicePath = "/org/freedesktop/NetworkManager/Devices/3"
+	const rows = `*:Screen-Local:F0\:42\:1C\:1C\:32\:E8:99:WPA2
  :Screen-Local:F0\:42\:1C\:1C\:32\:E9:98:WPA2
  :Screen-Local:F0\:42\:1C\:1C\:32\:EA:52:WPA2
  :Office:B0\:11\:22\:33\:44\:55:82:WPA2
-`), nil
-		default:
-			t.Fatalf("unexpected nmcli command: %v", args)
-			return nil, nil
-		}
-	}
-	nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) {
-		if !strings.Contains(strings.Join(args, " "), "GENERAL.TYPE,GENERAL.HWADDR,GENERAL.DBUS-PATH") {
-			t.Fatalf("unexpected device inventory request: %v", args)
-		}
-		return []byte("GENERAL.TYPE:ethernet\nGENERAL.HWADDR:B0:11:22:33:44:55\n\n" +
-			"GENERAL.TYPE:wifi\nGENERAL.HWADDR:F0:42:1C:1C:32:E8\nGENERAL.DBUS-PATH:/org/freedesktop/NetworkManager/Devices/3\n"), nil
-	}
-	nmBusctl = func(args ...string) (string, error) {
-		if args[len(args)-1] != "PermHwAddress" {
-			t.Fatalf("unexpected NetworkManager property: %v", args)
-		}
-		return `s "f0:42:1c:1c:32:e9"`, nil
-	}
-	response := httptest.NewRecorder()
-	(&service{}).networkWiFi(response, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network/wifi?device=wlan0", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Office") || !strings.Contains(response.Body.String(), "缓存") {
-		t.Fatalf("cached scan response = %d %s", response.Code, response.Body.String())
-	}
-	var scan struct {
-		Networks []map[string]string `json:"networks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &scan); err != nil || len(scan.Networks) != 2 ||
-		scan.Networks[1]["ssid"] != "Screen-Local" || scan.Networks[1]["bssid"] != "F0:42:1C:1C:32:EA" ||
-		scan.Networks[1]["inUse"] != "" {
-		t.Fatalf("local BSSIDs must be excluded before deduplication without hiding a same-name access point: %s", response.Body.String())
+`
+	for _, tc := range []struct {
+		name, wantMessage  string
+		refused, unchanged bool
+	}{
+		{name: "fresh scan"},
+		{name: "scan refused", refused: true, wantMessage: "缓存"},
+		{name: "scan did not complete", unchanged: true, wantMessage: "暂无法确认扫描已刷新"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var freshAttempts, cacheReads int
+			nmCommand = func(args ...string) ([]byte, error) {
+				command := strings.Join(args, " ")
+				switch {
+				case strings.HasPrefix(command, "-g GENERAL.STATE "):
+					return []byte("100 (connected)\n"), nil
+				case strings.HasPrefix(command, "-g GENERAL.CON-UUID "):
+					return []byte("f02a2fed-344c-455f-9a13-dba079ea6111\n"), nil
+				case strings.HasPrefix(command, "-g 802-11-wireless.mode "):
+					return []byte("ap\n"), nil
+				case strings.HasSuffix(command, "--rescan yes ifname wlan0"):
+					freshAttempts++
+					if tc.refused {
+						return nil, fmt.Errorf("scan unsupported in hotspot mode")
+					}
+					return []byte(rows), nil
+				case strings.HasSuffix(command, "--rescan no ifname wlan0"):
+					cacheReads++
+					return []byte(rows), nil
+				}
+				t.Fatalf("unexpected nmcli command: %v", args)
+				return nil, nil
+			}
+			nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) {
+				switch command := strings.Join(args, " "); {
+				case command == "-g GENERAL.DBUS-PATH device show wlan0":
+					return []byte(devicePath), nil
+				case strings.Contains(command, "GENERAL.TYPE,GENERAL.HWADDR,GENERAL.DBUS-PATH"):
+					return []byte("GENERAL.TYPE:ethernet\nGENERAL.HWADDR:B0:11:22:33:44:55\n\n" +
+						"GENERAL.TYPE:wifi\nGENERAL.HWADDR:F0:42:1C:1C:32:E8\nGENERAL.DBUS-PATH:" + devicePath + "\n"), nil
+				}
+				t.Fatalf("unexpected device inventory request: %v", args)
+				return nil, nil
+			}
+			nmBusctl = func(args ...string) (string, error) {
+				switch args[len(args)-1] {
+				case "LastScan":
+					if freshAttempts > 0 && !tc.unchanged {
+						return "x 200", nil
+					}
+					return "x 100", nil
+				case "PermHwAddress":
+					return `s "f0:42:1c:1c:32:e9"`, nil
+				}
+				t.Fatalf("unexpected NetworkManager property: %v", args)
+				return "", nil
+			}
+			response := httptest.NewRecorder()
+			(&service{}).networkWiFi(response, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network/wifi?device=wlan0", nil))
+			var scan struct {
+				Networks []map[string]string `json:"networks"`
+				Message  string              `json:"message"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &scan); err != nil || response.Code != http.StatusOK ||
+				len(scan.Networks) != 2 || scan.Networks[0]["ssid"] != "Office" || scan.Networks[1]["ssid"] != "Screen-Local" ||
+				scan.Networks[1]["bssid"] != "F0:42:1C:1C:32:EA" || scan.Networks[1]["inUse"] != "" {
+				t.Fatalf("scan must keep other access points but filter local BSSIDs before deduplication: %s", response.Body.String())
+			}
+			if freshAttempts != 1 || (cacheReads == 1) != tc.refused || (tc.wantMessage == "" && scan.Message != "") ||
+				(tc.wantMessage != "" && !strings.Contains(scan.Message, tc.wantMessage)) {
+				t.Fatalf("scan attempts=%d cache reads=%d message=%q", freshAttempts, cacheReads, scan.Message)
+			}
+		})
 	}
 }
 
@@ -440,6 +474,7 @@ func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 	oldNM := nmCommand
 	defer func() { nmCommand = oldNM }()
 	station, ap, adhoc := "12345678-1234-4234-8234-123456789abc", "22345678-1234-4234-8234-123456789abc", "32345678-1234-4234-8234-123456789abc"
+	open, wep := "42345678-1234-4234-8234-123456789abc", "52345678-1234-4234-8234-123456789abc"
 	nmCommand = func(args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
@@ -452,9 +487,15 @@ func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 		case strings.Contains(joined, "IP4.ADDRESS"):
 			return []byte("192.0.2.8/24"), nil
 		case strings.Contains(joined, "wifi-security.key-mgmt"), strings.Contains(joined, "802-11-wireless-security.key-mgmt"):
+			switch args[len(args)-1] {
+			case open:
+				return []byte("--\n"), nil
+			case wep:
+				return []byte("none\n"), nil
+			}
 			return []byte("wpa-psk"), nil
 		case strings.Contains(joined, "connection show") && args[0] == "-t":
-			return []byte(station + ":802-11-wireless\n" + ap + ":802-11-wireless\n" + adhoc + ":802-11-wireless"), nil
+			return []byte(strings.Join([]string{station, ap, adhoc, open, wep}, ":802-11-wireless\n") + ":802-11-wireless"), nil
 		case args[0] == "-g" && args[1] == "802-11-wireless.mode":
 			if args[len(args)-1] == ap {
 				return []byte("ap"), nil
@@ -482,8 +523,14 @@ func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Networks) != 1 || body.Networks[0].UUID != station || body.Networks[0].SSID != "Office" || !body.Networks[0].Active || !body.Networks[0].Autoconnect || !body.Networks[0].CanReplacePassword {
+	if len(body.Networks) != 3 || body.Networks[0].UUID != station || body.Networks[0].SSID != "Office" || !body.Networks[0].Active || !body.Networks[0].Autoconnect || !body.Networks[0].CanReplacePassword || body.Networks[0].Open {
 		t.Fatalf("unexpected known Wi-Fi list: %#v", body.Networks)
+	}
+	if profile := body.Networks[1]; profile.UUID != open || !profile.Open || profile.CanReplacePassword {
+		t.Fatalf("open Wi-Fi misclassified: %#v", profile)
+	}
+	if profile := body.Networks[2]; profile.UUID != wep || profile.Open || profile.CanReplacePassword {
+		t.Fatalf("WEP Wi-Fi misclassified: %#v", profile)
 	}
 	if strings.Contains(w.Body.String(), "psk") || strings.Contains(w.Body.String(), "password") {
 		t.Fatalf("response exposed a secret: %s", w.Body.String())

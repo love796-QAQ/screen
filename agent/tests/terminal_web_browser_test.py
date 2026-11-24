@@ -370,6 +370,9 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#openKnownWifi').click()
             row = page.locator('#knownWifiList .known-wifi-row').filter(has_text='Office')
             row.filter(has_text='已连接').wait_for()
+            status['activeInterfaces'][0]['addresses'] = ['169.254.18.42/16']
+            row.filter(has_text='暂无可用 IPv4').wait_for(timeout=9000)
+            self.assertIn('暂无可用 IPv4', page.locator('#currentWifiStatus').text_content())
             fail_saved = True
             status['devices'][0].update(deviceState='30 (disconnected)', activeProfile='', ssid='')
             status['activeInterfaces'] = [{'device': 'eth0', 'wifi': False, 'addresses': ['192.168.1.86/24']}]
@@ -567,6 +570,28 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('#hotspotCredentials').is_visible())
             self.assertIn('test-password', page.locator('#hotspotCredentials').inner_text())
             self.assertIn('已开启', page.locator('#hotspotStatus').inner_text())
+            browser.close()
+
+    def test_hotspot_can_be_stopped_while_client_access_recovers(self):
+        status = {'supported': True, 'active': False, 'broadcasting': True, 'ssid': 'Screen-test',
+                  'interface': 'wlan0', 'interfaces': [{'name': 'wlan0', 'ap': True, 'state': 'connected'}]}
+        actions = []
+        def hotspot_route(route):
+            if route.request.method == 'POST':
+                actions.append(route.request.post_data_json['action'])
+                status['broadcasting'] = False
+            route.fulfill(json=status)
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/network/hotspot', hotspot_route)
+            page.goto(self.url + '#page=network')
+            page.locator('#hotspotStatus').filter(has_text='接入恢复中').wait_for()
+            self.assertTrue(page.locator('#startHotspot').is_disabled())
+            self.assertTrue(page.locator('#revealHotspot').is_disabled())
+            page.locator('#stopHotspot').click()
+            page.locator('#hotspotStatus').filter(has_text='已关闭').wait_for()
+            self.assertEqual(actions, ['stop'])
             browser.close()
 
     def test_direct_ip_confirmation_fragment_recovery_without_link_button(self):
@@ -906,14 +931,16 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertTrue(any(endpoint == 'network/known-wifi' and body.get('uuid') == '11111111-1111-4111-8111-111111111111' and body.get('password') == 'new-office-password' for endpoint, body in POSTS))
             self.assertTrue(page.locator('#confirmNetwork').is_hidden())
             page.locator('#showManualWifi').click()
-            page.locator('#manualWifiSSID').fill('Guest')
+            page.locator('#manualWifiSSID').fill('Office')
             page.locator('#manualWifiSecurity').select_option('open')
             page.locator('#useManualWifi').click()
             self.assertTrue(page.locator('#wifiPassword').is_hidden())
-            page.locator('#connectWifi').click()
-            page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
-            body = [body for endpoint, body in POSTS if endpoint == 'network/apply'][-1]
-            self.assertEqual((body['ssid'], body['password']), ('Guest', ''))
+            with page.expect_request(lambda req: req.method == 'POST' and '/network/' in req.url) as sent:
+                page.locator('#connectWifi').click()
+            request = sent.value
+            self.assertTrue(request.url.endswith('/network/apply'))
+            body = request.post_data_json
+            self.assertEqual((body['ssid'], body['password'], body['hidden']), ('Office', '', True))
             self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
             browser.close()
 
@@ -1039,6 +1066,36 @@ class TerminalBrowserTest(unittest.TestCase):
                 self.assertTrue(password.is_visible())
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
                 page.close()
+            browser.close()
+
+    def test_failed_wifi_scan_clears_nearby_rows_and_preserves_manual_entry(self):
+        fail = False
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/network/wifi*', lambda route: route.fulfill(status=503, body='scan failed')
+                       if fail else route.continue_())
+            page.goto(self.url + '#page=network')
+            self.select_network_view(page, 'wifi')
+            nearby = page.locator('#wifiChoices .wifi-row')
+            nearby.click()
+            page.locator('#wifiPassword').fill('old-scan-password')
+            fail = True
+            page.locator('#scanWifi').click()
+            page.locator('#wifiStatus').filter(has_text='scan failed').wait_for()
+            self.assertEqual(nearby.count(), 0)
+            self.assertTrue(page.locator('#wifiSelection').is_hidden())
+            page.locator('#showManualWifi').click()
+            page.locator('#manualWifiSSID').fill('Hidden')
+            page.locator('#useManualWifi').click()
+            page.locator('#wifiPassword').fill('manual-password')
+            with page.expect_response(lambda response: '/network/wifi?' in response.url and response.status == 503):
+                page.locator('#scanWifi').click()
+            self.assertTrue(page.locator('#wifiSelection').is_visible())
+            self.assertEqual(page.locator('#wifiPassword').input_value(), 'manual-password')
+            fail = False
+            page.locator('#scanWifi').click()
+            nearby.wait_for()
             browser.close()
 
     def test_wifi_active_marker_is_not_whitespace_and_manual_network_is_hidden(self):

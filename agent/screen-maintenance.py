@@ -443,7 +443,7 @@ def status():
         setup_addresses.append({'id': 'wireless', 'type': 'hotspot', 'interface': active,
                                 'address': interface_addresses[active]})
     return {'supported': any(device['ap'] for device in devices), 'interfaces': devices,
-            'active': bool(active), 'interface': active, 'ssid': state['ssid'],
+            'active': bool(active), 'broadcasting': bool(active_ap), 'interface': active_ap, 'ssid': state['ssid'],
             'address': 'http://' + ADDRESS + '/', 'addresses': addresses, 'lanAddress': lan_address,
              'setupAddresses': setup_addresses, 'automatic': AUTO, 'manual': bool(active and state.get('manual')),
              'error': ERROR or ('维护热点正在恢复地址或 DHCP' if active_ap and not active else '')}

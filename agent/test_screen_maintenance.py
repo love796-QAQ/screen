@@ -340,6 +340,20 @@ class MaintenanceTests(unittest.TestCase):
                 self.assertTrue(value['active'])
                 self.assertEqual(value['address'], 'http://192.168.50.1/')
 
+    def test_broadcasting_hotspot_can_be_unready_for_client_access(self):
+        with patch.object(maintenance, 'load_state', return_value={'ssid': 'test'}), \
+             patch.object(maintenance, 'interfaces', return_value=[{'ap': True}]), \
+             patch.object(maintenance, 'active_interface', return_value='wlan0'), \
+             patch.object(maintenance, 'hotspot_ready', return_value=False), \
+             patch.object(maintenance, 'nm', return_value='wlan0:wifi:connected'), \
+             patch.object(maintenance, 'command', return_value='[]'), patch.object(maintenance, 'ERROR', ''):
+            value = maintenance.status()
+        self.assertTrue(value['broadcasting'])
+        self.assertFalse(value['active'])
+        self.assertEqual(value['interface'], 'wlan0')
+        self.assertIn('DHCP', value['error'])
+        self.assertEqual(value['setupAddresses'], [])
+
     def test_setup_links_cover_wired_wireless_and_real_hotspot_addresses(self):
         addresses = [
             {'ifname': 'eth0', 'addr_info': [{'local': '192.168.1.85'}]},

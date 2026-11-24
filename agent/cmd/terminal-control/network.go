@@ -497,39 +497,53 @@ func writeNetworkOverview(w http.ResponseWriter, r *http.Request, devices []map[
 	})
 }
 
-func wifiScanDeferred(device string) string {
+func wifiScanPolicy(device string) (cachedReason string, onHotspot bool) {
 	networkState.Lock()
 	loadNetworkPendingLocked()
 	pending := len(networkState.pending) != 0
 	networkState.Unlock()
 	if pending {
-		return "网络变更处理中，显示缓存的 Wi-Fi 列表。"
+		return "网络变更处理中，显示缓存的 Wi-Fi 列表。", false
 	}
 	if device == "" {
-		return "暂时无法确定无线网卡，显示缓存的 Wi-Fi 列表。"
+		return "暂时无法确定无线网卡，显示缓存的 Wi-Fi 列表。", false
 	}
 	state, err := nmCommand("-g", "GENERAL.STATE", "device", "show", device)
 	if err != nil {
-		return "暂时无法读取无线网卡状态，显示缓存的 Wi-Fi 列表。"
+		return "暂时无法读取无线网卡状态，显示缓存的 Wi-Fi 列表。", false
 	}
 	code, _, _ := strings.Cut(strings.TrimSpace(string(state)), " ")
 	if value, _ := strconv.Atoi(code); value >= 40 && value < 100 || value == 110 {
-		return "Wi-Fi 正在切换，显示缓存的网络列表。"
+		return "Wi-Fi 正在切换，显示缓存的网络列表。", false
 	}
 	output, err := nmCommand("-g", "GENERAL.CON-UUID", "device", "show", device)
 	if err != nil {
-		return "暂时无法读取无线连接，显示缓存的网络列表。"
+		return "暂时无法读取无线连接，显示缓存的网络列表。", false
 	}
 	if uuid := strings.TrimSpace(string(output)); validNetworkUUID(uuid) {
 		mode, err := nmCommand("-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid)
 		if err != nil {
-			return "暂时无法读取无线连接，显示缓存的网络列表。"
+			return "暂时无法读取无线连接，显示缓存的网络列表。", false
 		}
 		if strings.TrimSpace(string(mode)) == "ap" {
-			return "维护热点正在使用此网卡，显示缓存的 Wi-Fi 列表，也可手动输入网络名称。"
+			return "", true
 		}
 	}
-	return ""
+	return "", false
+}
+
+func wifiLastScan(path string) (int64, bool) {
+	if !strings.HasPrefix(path, networkManagerPath+"/Devices/") {
+		return 0, false
+	}
+	data, err := nmBusctl("--system", "--timeout=1s", "get-property", "org.freedesktop.NetworkManager",
+		path, "org.freedesktop.NetworkManager.Device.Wireless", "LastScan")
+	value, ok := strings.CutPrefix(strings.TrimSpace(data), "x ")
+	if err != nil || !ok {
+		return 0, false
+	}
+	timestamp, err := strconv.ParseInt(value, 10, 64)
+	return timestamp, err == nil
 }
 
 func localWiFiBSSIDs(ctx context.Context) map[string]bool {
@@ -584,19 +598,46 @@ func (s *service) networkWiFi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "网卡名称无效", 400)
 		return
 	}
-	deferred := wifiScanDeferred(device)
+	message, onHotspot := wifiScanPolicy(device)
 	rescan := "yes"
-	if deferred != "" {
+	wait := "20"
+	if message != "" {
 		rescan = "no"
 	}
-	args := []string{"--wait", "20", "-t", "--escape", "yes", "-f", "IN-USE,SSID,BSSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", rescan}
-	if device != "" {
-		args = append(args, "ifname", device)
+	var path string
+	var before int64
+	var beforeKnown bool
+	if onHotspot {
+		wait = "15"
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		raw, err := nmContextCommand(ctx, "-g", "GENERAL.DBUS-PATH", "device", "show", device)
+		cancel()
+		if err == nil {
+			path = strings.TrimSpace(string(raw))
+			before, beforeKnown = wifiLastScan(path)
+		}
 	}
-	b, err := nmCommand(args...)
+	scan := func(wait, rescan string) ([]byte, error) {
+		args := []string{"--wait", wait, "-t", "--escape", "yes", "-f", "IN-USE,SSID,BSSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", rescan}
+		if device != "" {
+			args = append(args, "ifname", device)
+		}
+		return nmCommand(args...)
+	}
+	b, err := scan(wait, rescan)
+	if onHotspot {
+		// NetworkManager can scan on some AP adapters while leaving the AP
+		// active. Keep a cache fallback for drivers that do not refresh it.
+		if err != nil {
+			message = "热点开启期间未能实时扫描，显示缓存的 Wi-Fi 列表。"
+			b, err = scan("2", "no")
+		} else if after, known := wifiLastScan(path); !beforeKnown || !known || after <= before {
+			message = "热点开启期间暂无法确认扫描已刷新，显示最近可读取的 Wi-Fi 列表。"
+		}
+	}
 	if err != nil {
-		if deferred != "" {
-			jsonReply(w, map[string]any{"networks": []map[string]string{}, "message": deferred})
+		if message != "" {
+			jsonReply(w, map[string]any{"networks": []map[string]string{}, "message": "暂时无法读取附近 Wi-Fi 列表，可手动输入网络名称。"})
 			return
 		}
 		http.Error(w, "Wi-Fi 扫描失败", 503)
@@ -606,7 +647,11 @@ func (s *service) networkWiFi(w http.ResponseWriter, r *http.Request) {
 	if len(b) > 0 {
 		localBSSIDs = localWiFiBSSIDs(r.Context())
 	}
-	jsonReply(w, map[string]any{"networks": parseWiFiScan(string(b), localBSSIDs), "message": deferred})
+	networks := parseWiFiScan(string(b), localBSSIDs)
+	if onHotspot && message != "" && len(networks) == 0 {
+		message = "热点开启期间暂未取得附近 Wi-Fi 扫描结果，可手动输入网络名称。"
+	}
+	jsonReply(w, map[string]any{"networks": networks, "message": message})
 }
 
 func parseWiFiScan(output string, localBSSIDs map[string]bool) []map[string]string {
@@ -663,6 +708,7 @@ type knownWiFiNetwork struct {
 	Device             string `json:"device,omitempty"`
 	Autoconnect        bool   `json:"autoconnect"`
 	CanReplacePassword bool   `json:"canReplacePassword"`
+	Open               bool   `json:"open,omitempty"`
 	IPv4Method         string `json:"ipv4Method"`
 	ConfiguredIPv4     string `json:"configuredIPv4"`
 	ConfiguredGateway  string `json:"configuredGateway"`
@@ -714,7 +760,12 @@ func knownWiFiProfiles() ([]knownWiFiNetwork, error) {
 		}
 		device := active[f[0]]
 		network := knownWiFiNetwork{UUID: f[0], SSID: ssidValue, Device: device, Active: device != "" && networkDeviceReady(device, f[0]) && networkHasIPv4(device), Autoconnect: strings.TrimSpace(string(auto)) == "yes"}
-		network.CanReplacePassword = wifiCanReplacePassword(f[0])
+		security, err := nmCommand("-g", "802-11-wireless-security.key-mgmt", "connection", "show", "uuid", f[0])
+		if err == nil {
+			keyManagement := strings.TrimSpace(string(security))
+			network.Open = keyManagement == "" || keyManagement == "--"
+			network.CanReplacePassword = keyManagement == "wpa-psk" || keyManagement == "sae"
+		}
 		settings, e := nmCommand("--escape", "no", "-g", "ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns", "connection", "show", "uuid", f[0])
 		if fields := strings.Split(networkScalarValue(settings), "\n"); e == nil && len(fields) == 4 {
 			network.IPv4Method, network.ConfiguredIPv4, network.ConfiguredGateway, network.ConfiguredDNS = fields[0], fields[1], fields[2], fields[3]
@@ -722,12 +773,6 @@ func knownWiFiProfiles() ([]knownWiFiNetwork, error) {
 		networks = append(networks, network)
 	}
 	return networks, nil
-}
-
-func wifiCanReplacePassword(profile string) bool {
-	value, err := nmCommand("-g", "802-11-wireless-security.key-mgmt", "connection", "show", "uuid", profile)
-	mode := strings.TrimSpace(string(value))
-	return err == nil && (mode == "wpa-psk" || mode == "sae")
 }
 
 func activeConnectionDevices() (map[string]string, error) {

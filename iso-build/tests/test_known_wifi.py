@@ -18,6 +18,7 @@ class KnownWifiTests(unittest.TestCase):
             (active + 'IP4.ADDRESS[1]:192.168.1.8/24\n', 'infrastructure\n Office:East \n',
              settings.WifiLink('connected', 'profile-id', ' Office:East ')),
             (active, '\nOffice\n', settings.WifiLink('no_ipv4', 'profile-id', 'Office')),
+            (active + 'IP4.ADDRESS[1]:169.254.18.42/16\n', '\nOffice\n', settings.WifiLink('no_ipv4', 'profile-id', 'Office')),
             (active + 'IP4.ADDRESS[1]:10.42.0.1/24\n', 'ap\nMaintenance\n', settings.WifiLink('hotspot')),
             ('GENERAL.STATE:30 (disconnected)\nGENERAL.CON-UUID:--\n', None, settings.WifiLink('disconnected')),
             ('GENERAL.STATE:70 (getting IP configuration)\nGENERAL.CON-UUID:profile-id\n', None,
@@ -58,7 +59,7 @@ class KnownWifiTests(unittest.TestCase):
              patch.object(settings.GLib, 'idle_add') as idle:
             settings.WifiChooser.scan_networks(chooser, cached, 'Connected')
         self.assertEqual([call.args[0] for call in api.call_args_list], ['network/known-wifi?device=wlan0', 'network/confirm'])
-        self.assertEqual(idle.call_args.args, (chooser.finish_scan, 'wlan0', cached, saved, 'home', 'Connected'))
+        self.assertEqual(idle.call_args.args, (chooser.finish_scan, 'wlan0', cached, saved, 'home', 'Connected', 'Connected'))
 
     def test_scan_timeout_still_publishes_saved_networks_first(self):
         saved = [{'uuid': 'home', 'ssid': 'Home', 'active': True}]
@@ -69,7 +70,62 @@ class KnownWifiTests(unittest.TestCase):
             settings.WifiChooser.scan_networks(chooser)
         self.assertEqual(idle.call_args_list[0].args, (chooser.show_saved_networks, 'wlan0', saved, 'home'))
         self.assertEqual(idle.call_args.args[1:5], ('wlan0', [], saved, 'home'))
-        self.assertIn('超时', idle.call_args.args[-1])
+        self.assertIn('超时', idle.call_args.args[-2])
+        self.assertEqual(idle.call_args.args[-1], '')
+
+    def test_saved_read_failure_preserves_rows_and_scans_without_replaying_old_result(self):
+        with patch.object(settings.GLib, 'idle_add'), patch.object(settings.WifiChooser, 'load_networks'):
+            root = settings.Settings()
+            root.show_all()
+            root.activate(None, 'network')
+            root.network_window.open_wifi()
+        try:
+            chooser = root.network_window.wifi_window
+            saved = [{'uuid': 'home', 'ssid': 'Home'}]
+            chooser.finish_scan('wlan0', [], saved, '', '')
+            row = chooser.saved_window.rows['home']
+            chooser.scan_busy = True
+            results = [TimeoutError('已保存网络读取超时'), {
+                'networks': [{'ssid': 'Office', 'signal': '82', 'security': 'WPA2'}],
+                'message': '附近列表已刷新。',
+            }, {'result': 'failed', 'message': '上一次连接失败。'}]
+            with patch.object(settings, 'wifi_device', return_value='wlan0'), \
+                 patch.object(settings, 'terminal_network_request', side_effect=results) as api, \
+                 patch.object(settings.GLib, 'idle_add', side_effect=lambda callback, *args: callback(*args)):
+                chooser.scan_networks()
+            self.assertEqual(api.call_args_list[1].args, ('network/wifi?device=wlan0',))
+            self.assertIn('Office', chooser.network_details)
+            self.assertEqual(chooser.status.get_text(), '附近列表已刷新。')
+            self.assertIs(chooser.saved_window.rows['home'], row)
+            self.assertIn('（1）', chooser.saved_button.get_label())
+            self.assertIn('读取超时', chooser.saved_window.status.get_text())
+            chooser.finish_wifi_status_refresh('wlan0', saved, saved)
+            self.assertEqual(chooser.saved_window.status.get_text(), '已保存网络列表已更新。')
+        finally:
+            root.destroy()
+
+    def test_manual_open_wifi_only_reuses_an_open_profile(self):
+        for profiles in ({False: 'secured'}, {False: 'secured', True: 'open'}):
+            with self.subTest(profiles=profiles):
+                chooser = SimpleNamespace(action_busy=False, saved_ssids={'Office': profiles},
+                                          set_action_busy=Mock(), set_wifi_progress=Mock(), queue_wifi_progress=Mock())
+                editor = SimpleNamespace(parent_window=chooser, manual=True, secured=False, profile_uuid=None,
+                                         replace_password=False, device='wlan0', form=Mock(), _connect_finished=Mock(),
+                                         ssid_entry=Mock(get_text=Mock(return_value='Office')))
+                with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), \
+                     patch.object(settings, 'wait_for_wifi_operation'), \
+                     patch.object(settings, 'terminal_network_request', return_value={}) as api:
+                    settings.PasswordEditor.connect_wifi(editor, None)
+                    thread.call_args.kwargs['target']()
+                if True in profiles:
+                    api.assert_called_once_with('network/known-wifi', {
+                        'action': 'connect', 'uuid': 'open', 'device': 'wlan0', 'password': '',
+                    }, timeout=15)
+                else:
+                    api.assert_called_once_with('network/apply', {
+                        'type': 'wifi', 'device': 'wlan0', 'mode': 'dhcp', 'ssid': 'Office', 'password': '',
+                        'hidden': True, 'autoConfirm': True,
+                    }, timeout=15)
 
     def test_forget_requires_explicit_confirmation(self):
         with patch.object(settings.GLib, 'idle_add'):
