@@ -267,8 +267,11 @@ export default class RFB extends EventTargetMixin {
         }
 
         this._keyboard = new Keyboard(this._canvas);
+        this._keyboard.syncPhysicalShift = options.syncPhysicalShift === true;
         this._keyboard.onkeyevent = this._handleKeyEvent.bind(this);
-        this._remoteCapsLock = null; // Null indicates unknown or irrelevant
+        this._trackRemoteCapsLock = typeof options.remoteCapsLock === 'boolean';
+        this._remoteCapsLock = this._trackRemoteCapsLock ? options.remoteCapsLock : null;
+        this._capsLockKeyDown = false;
         this._remoteNumLock = null;
 
         this._gestures = new GestureHandler();
@@ -1028,17 +1031,19 @@ export default class RFB extends EventTargetMixin {
         // If we just pressed CapsLock, or we toggled it remotely due to it being out of sync
         // we clear the remote state so that we don't send duplicate or spurious fixes,
         // since it may take some time to receive the new remote CapsLock state.
-        if (code == 'CapsLock' && down) {
-            this._remoteCapsLock = null;
-        }
-        if (this._remoteCapsLock !== null && capslock !== null && this._remoteCapsLock !== capslock && down) {
+        if (code === 'CapsLock') {
+            if (down && !this._capsLockKeyDown) {
+                this._remoteCapsLock = this._trackRemoteCapsLock ? !this._remoteCapsLock : null;
+            }
+            this._capsLockKeyDown = down;
+        } else if (!this._capsLockKeyDown && this._remoteCapsLock !== null && capslock !== null && this._remoteCapsLock !== capslock && down) {
             Log.Debug("Fixing remote caps lock");
 
             this.sendKey(KeyTable.XK_Caps_Lock, 'CapsLock', true);
             this.sendKey(KeyTable.XK_Caps_Lock, 'CapsLock', false);
             // We clear the remote capsLock state when we do this to prevent issues with doing this twice
             // before we receive an update of the the remote state.
-            this._remoteCapsLock = null;
+            this._remoteCapsLock = this._trackRemoteCapsLock ? capslock : null;
         }
 
         // Logic for numlock is exactly the same.

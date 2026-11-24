@@ -41,6 +41,7 @@ func TestTerminalNetworkAndRemotePermissions(t *testing.T) {
 		{"/api/v1/terminal/network/confirm", http.MethodGet, "terminal.manage"},
 		{"/api/v1/terminal/network/confirm", http.MethodPost, "terminal.manage"},
 		{"/api/v1/terminal/remote/screen", http.MethodGet, "terminal.input"},
+		{"/api/v1/terminal/remote/keyboard-state", http.MethodGet, "terminal.input"},
 		{"/api/v1/terminal/remote/desktop", http.MethodGet, "terminal.input"},
 		{"/api/v1/terminal/remote/input-stream", http.MethodGet, "terminal.input"},
 		{"/api/v1/terminal/remote/input-stream", http.MethodPost, ""},

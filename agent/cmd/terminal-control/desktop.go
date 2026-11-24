@@ -27,6 +27,7 @@ const desktopBytesPerSecond = 8_000_000 / 8 // 8 Mbps (1 MB/s) of RFB payload, n
 
 var desktopSlot = make(chan struct{}, 1)
 var desktopActive atomic.Bool
+var desktopInputOwner string // protected by inputLock
 var desktopEnvironment = remoteXEnvironment
 var desktopExecutable = "x11vnc"
 var desktopConnections sync.Map
@@ -95,7 +96,9 @@ func startDesktopProcess(ctx context.Context) (*desktopProcess, []byte, error) {
 	defer passwordFile.Close()
 	// Inetd/reverse clients predate LibVNCServer's threaded accept loop and
 	// do not initialize its input thread correctly. Use a loopback-only accept.
-	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-nowf", "-repeat", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
+	// noVNC sends Shift and lock keys explicitly. XKB must apply those states
+	// once; x11vnc's modifier adjustment otherwise reverses Caps Lock case.
+	args := []string{"-threads", "-localhost", "-listen", "127.0.0.1", "-q", "-o", "/dev/stderr", "-norc", "-rfbauth", "/proc/self/fd/3", "-once", "-display", ":0", "-auth", "/home/screen/.Xauthority", "-nolookup", "-no6", "-rfbport", port, "-nowf", "-repeat", "-nomodtweak", "-input", "KMBC", "-nosel", "-noprimary", "-scale", fmt.Sprintf("%dx%d", width, height)}
 	cmd := exec.Command(desktopExecutable, args...)
 	cmd.ExtraFiles = []*os.File{passwordFile}
 	cmd.Env = desktopEnvironment()
@@ -255,8 +258,21 @@ func (s *service) desktop(w http.ResponseWriter, r *http.Request, internal bool)
 		http.Error(w, "desktop already in use", 409)
 		return
 	}
+	inputLock.Lock()
+	for _, protocol := range websocket.Subprotocols(r) {
+		if session, ok := strings.CutPrefix(protocol, "screen-input."); ok && validPointerSession(session) {
+			desktopInputOwner = session
+			break
+		}
+	}
 	desktopActive.Store(true)
-	defer desktopActive.Store(false)
+	inputLock.Unlock()
+	defer func() {
+		inputLock.Lock()
+		desktopInputOwner = ""
+		desktopActive.Store(false)
+		inputLock.Unlock()
+	}()
 	releaseAllRemotePointer()
 	p, banner, err := startDesktopProcess(r.Context())
 	if err != nil {

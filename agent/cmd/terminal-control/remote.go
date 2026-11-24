@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	remoteScreenPath = "/api/v1/terminal/remote/screen"
-	remoteInputPath  = "/api/v1/terminal/remote/input"
-	remoteMaxJPEG    = 4 << 20
-	remoteMaxWidth   = 1600
-	remoteMaxHeight  = 900
+	remoteScreenPath        = "/api/v1/terminal/remote/screen"
+	remoteInputPath         = "/api/v1/terminal/remote/input"
+	remoteKeyboardStatePath = "/api/v1/terminal/remote/keyboard-state"
+	remoteMaxJPEG           = 4 << 20
+	remoteMaxWidth          = 1600
+	remoteMaxHeight         = 900
 )
 
 var remoteActionLock sync.Mutex
@@ -40,7 +41,7 @@ var remotePointerLeaseDuration = 5 * time.Second
 
 func remotePermission(path, method string) string {
 	switch {
-	case (path == remoteScreenPath || path == remoteInputStreamPath || path == desktopPath || path == desktopPath+"/status") && method == http.MethodGet:
+	case (path == remoteScreenPath || path == remoteInputStreamPath || path == remoteKeyboardStatePath || path == desktopPath || path == desktopPath+"/status") && method == http.MethodGet:
 		return "terminal.input"
 	case path == remoteInputPath && method == http.MethodPost:
 		return "terminal.input"
@@ -54,6 +55,7 @@ func (s *service) installRemoteHandlers(mux *http.ServeMux, internal bool) {
 	mux.HandleFunc(remoteInputStreamPath, s.auth(internal, func(w http.ResponseWriter, r *http.Request) { s.remoteInputStream(w, r, internal) }))
 	mux.HandleFunc(remoteScreenPath, s.auth(internal, s.remoteScreen))
 	mux.HandleFunc(remoteInputPath, s.auth(internal, s.remoteInput))
+	mux.HandleFunc(remoteKeyboardStatePath, s.auth(internal, remoteKeyboardState))
 }
 
 func (s *service) remoteScreen(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +142,7 @@ type remoteInputRequest struct {
 	Phase     string   `json:"phase"`
 	Button    int      `json:"button"`
 	Modifiers []string `json:"modifiers"`
+	CapsLock  *bool    `json:"capsLock,omitempty"`
 }
 
 func (s *service) remoteInput(w http.ResponseWriter, r *http.Request) {
@@ -544,6 +547,13 @@ var remoteAllowedKeys = map[string]bool{
 	"Return": true, "Escape": true, "Tab": true, "BackSpace": true, "Delete": true,
 	"space": true, "Left": true, "Right": true, "Up": true, "Down": true,
 	"Home": true, "End": true, "Page_Up": true, "Page_Down": true,
+	"Caps_Lock": true, "Num_Lock": true, "Scroll_Lock": true,
+	"Print": true, "Pause": true, "Menu": true,
+	"KP_Insert": true, "KP_End": true, "KP_Down": true, "KP_Next": true,
+	"KP_Left": true, "KP_Begin": true, "KP_Right": true, "KP_Home": true,
+	"KP_Up": true, "KP_Prior": true, "KP_Delete": true,
+	"KP_Divide": true, "KP_Multiply": true, "KP_Subtract": true, "KP_Add": true,
+	"KP_Enter": true, "KP_Equal": true, "KP_Separator": true,
 	"F5": true, "ctrl+r": true, "ctrl+l": true, "ctrl+alt+s": true,
 }
 

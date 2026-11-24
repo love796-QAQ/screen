@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,14 +43,30 @@ type networkPending struct {
 	AutoConfirm         bool      `json:"autoConfirm,omitempty"`
 	OriginalAutoconnect string    `json:"originalAutoconnect,omitempty"`
 	UsesWiFiIPDraft     bool      `json:"usesWiFiIPDraft,omitempty"`
+	WiFi                bool      `json:"wifi,omitempty"`
+	Kind                string    `json:"kind,omitempty"`
+	Committing          bool      `json:"committing,omitempty"`
+	Restoring           bool      `json:"restoring,omitempty"`
+	RecoveryReady       bool      `json:"recoveryReady,omitempty"`
+	FinalStatus         string    `json:"finalStatus,omitempty"`
+	FinalMessage        string    `json:"finalMessage,omitempty"`
+	DevicePath          string    `json:"devicePath,omitempty"`
+	PreviousProfile     string    `json:"previousProfile,omitempty"`
+	PreviousHotspot     bool      `json:"previousHotspot,omitempty"`
+	Replaces            string    `json:"replaces,omitempty"`
 	ExpiresAt           time.Time `json:"expiresAt"`
+	BootID              string    `json:"bootID,omitempty"`
+	ExpiresBootMillis   int64     `json:"expiresBootMillis,omitempty"`
 	activationInFlight  bool
+	cancelActivation    context.CancelFunc
 }
 
 type networkOperationResult struct {
 	Token     string    `json:"token"`
 	Status    string    `json:"status"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	Message   string    `json:"message,omitempty"`
+	Recovery  string    `json:"recovery,omitempty"`
 }
 
 var networkState = struct {
@@ -125,20 +142,33 @@ func loadNetworkPendingLocked() {
 		return
 	}
 	var p networkPending
-	if json.Unmarshal(b, &p) != nil || !netTokenPattern.MatchString(p.Token) || p.Checkpoint == "" {
+	if json.Unmarshal(b, &p) != nil || !netTokenPattern.MatchString(p.Token) || p.Checkpoint == "" && p.Kind != "forget" {
 		return
 	}
-	if !time.Now().Before(p.ExpiresAt) {
-		if p.AutoConfirm {
-			recordNetworkResultLocked(p.Token, "expired")
-			_ = os.WriteFile(networkWiFiFailedFile, []byte(fmt.Sprintf("%d", time.Now().Unix())), 0600)
+	if now := networkBootMillis(); p.BootID != "" && now > 0 {
+		if p.BootID == networkBootID {
+			p.ExpiresAt = time.Now().Add(time.Duration(p.ExpiresBootMillis-now) * time.Millisecond)
+		} else {
+			p.ExpiresAt = time.Now()
 		}
-		_ = os.Remove(networkPendingFile)
-		return
+	}
+	if p.AutoConfirm {
+		p.WiFi = true
 	}
 	networkState.pending[p.Token] = p
-	armNetworkExpiryLocked(p)
-	if p.AutoConfirm {
+	switch {
+	case p.Restoring && p.RecoveryReady:
+		go finishWiFiRecovery(p, p.FinalStatus, p.FinalMessage)
+	case p.Kind == "forget":
+		go resumeForget(p.Token)
+	case p.Committing && !p.Restoring:
+		go resumeNetworkCommit(p.Token)
+	case p.Restoring || !time.Now().Before(p.ExpiresAt):
+		go expireNetworkOperation(p.Token, p.ExpiresAt)
+	default:
+		armNetworkExpiryLocked(p)
+	}
+	if p.AutoConfirm && !p.Restoring && !p.Committing && p.Kind != "forget" && time.Now().Before(p.ExpiresAt) {
 		go resumeAutoNetwork(p)
 	}
 }
@@ -154,9 +184,14 @@ func resumeAutoNetwork(saved networkPending) {
 			return
 		}
 		if networkDeviceReady(current.Device, current.Profile) {
-			err := completeAutoNetworkLocked(current)
-			networkState.Unlock()
+			var err error
+			release, err := acquireNetworkGate()
 			if err == nil {
+				err = completeAutoNetworkLocked(current)
+				release()
+			}
+			networkState.Unlock()
+			if err == nil || err == errNetworkCommitUncertain {
 				return
 			}
 		} else {
@@ -167,6 +202,10 @@ func resumeAutoNetwork(saved networkPending) {
 }
 
 func saveNetworkPendingLocked(p networkPending) error {
+	if now := networkBootMillis(); networkBootID != "" && now > 0 {
+		p.BootID = networkBootID
+		p.ExpiresBootMillis = now + time.Until(p.ExpiresAt).Milliseconds()
+	}
 	if err := writeAtomic(networkPendingFile, p, 0600); err != nil {
 		return err
 	}
@@ -183,10 +222,14 @@ func clearNetworkPendingLocked(token string) {
 }
 
 func recordNetworkResultLocked(token, status string) {
-	if !netTokenPattern.MatchString(token) || status != "connected" && status != "failed" && status != "expired" {
+	recordNetworkOutcomeLocked(token, status, "", "")
+}
+
+func recordNetworkOutcomeLocked(token, status, message, recovery string) {
+	if !netTokenPattern.MatchString(token) {
 		return
 	}
-	result := networkOperationResult{Token: token, Status: status, ExpiresAt: time.Now().Add(networkResultLifetime)}
+	result := networkOperationResult{Token: token, Status: status, ExpiresAt: time.Now().Add(networkResultLifetime), Message: message, Recovery: recovery}
 	_ = writeAtomic(networkResultFile, result, 0600)
 }
 
@@ -203,17 +246,10 @@ func loadNetworkResultLocked(token string) (networkOperationResult, bool) {
 }
 
 func completeAutoNetworkLocked(p networkPending) error {
-	if !p.AutoConfirm || !networkDeviceReady(p.Device, p.Profile) {
+	if !p.AutoConfirm || !pendingNetworkReady(p) {
 		return fmt.Errorf("automatic network is not active")
 	}
-	args := []string{"connection", "modify", p.Profile, "connection.autoconnect", "yes"}
-	if !p.PreserveProfile {
-		args = append(args, "connection.autoconnect-priority", "100")
-	}
-	if _, err := nmCommand(args...); err != nil {
-		return err
-	}
-	if _, err := nmBusctl("--system", "call", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "CheckpointDestroy", "o", p.Checkpoint); err != nil {
+	if err := commitNetwork(p); err != nil {
 		return err
 	}
 	recordNetworkResultLocked(p.Token, "connected")
@@ -222,23 +258,13 @@ func completeAutoNetworkLocked(p networkPending) error {
 }
 
 func armNetworkExpiryLocked(p networkPending) {
-	time.AfterFunc(time.Until(p.ExpiresAt), func() {
-		networkState.Lock()
-		defer networkState.Unlock()
-		if current, ok := networkState.pending[p.Token]; ok && current.Checkpoint == p.Checkpoint {
-			if current.AutoConfirm {
-				recordNetworkResultLocked(current.Token, "expired")
-				_ = os.WriteFile(networkWiFiFailedFile, []byte(fmt.Sprintf("%d", time.Now().Unix())), 0600)
-			}
-			clearNetworkPendingLocked(p.Token)
-		}
-	})
+	time.AfterFunc(time.Until(p.ExpiresAt), func() { expireNetworkOperation(p.Token, p.ExpiresAt) })
 }
 
 func refreshNetworkPendingLocked(p networkPending) networkPending {
 	// A live worker owns activation. This check recovers its result after a restart.
 	if p.Applying && !p.activationInFlight && p.Profile != "" && p.Device != "" {
-		if networkDeviceReady(p.Device, p.Profile) {
+		if !p.Restoring && pendingNetworkReady(p) {
 			p.Applying = false
 			_ = saveNetworkPendingLocked(p)
 		}
@@ -401,9 +427,15 @@ func (s *service) networkStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "网卡名称无效", 400)
 		return
 	}
-	b, err := nmCommand("-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status")
+	inventoryContext, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	b, err := nmContextCommand(inventoryContext, "-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status")
+	cancel()
 	if err != nil {
-		http.Error(w, "无法读取网络设备状态", 503)
+		if device != "" {
+			http.Error(w, "无法读取网络设备状态", 503)
+			return
+		}
+		writeNetworkOverview(w, r, []map[string]string{}, "NetworkManager 暂时不可用，网络配置暂时无法读取。")
 		return
 	}
 	devices := []map[string]string{}
@@ -432,10 +464,12 @@ func (s *service) networkStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			if validNetworkUUID(uuid) {
 				if f[1] == "wifi" {
-					for _, field := range []struct{ nm, key string }{{"802-11-wireless.ssid", "ssid"}, {"802-11-wireless.mode", "wifiMode"}} {
-						if cfg, e := nmCommand("-g", field.nm, "connection", "show", uuid); e == nil {
-							dev[field.key] = strings.TrimSpace(string(cfg))
-						}
+					dev["activeProfile"] = uuid
+					if cfg, e := nmCommand("--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", uuid); e == nil {
+						dev["ssid"] = networkScalarValue(cfg)
+					}
+					if cfg, e := nmCommand("-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid); e == nil {
+						dev["wifiMode"] = strings.TrimSpace(string(cfg))
 					}
 				}
 				for _, field := range []struct{ nm, key string }{{"ipv4.method", "ipv4Method"}, {"ipv4.addresses", "configuredIPv4"}, {"ipv4.gateway", "configuredGateway"}, {"ipv4.dns", "configuredDNS"}} {
@@ -448,7 +482,96 @@ func (s *service) networkStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		devices = append(devices, dev)
 	}
-	jsonReply(w, map[string]any{"devices": devices})
+	if device != "" {
+		jsonReply(w, map[string]any{"devices": devices})
+		return
+	}
+	writeNetworkOverview(w, r, devices, "")
+}
+
+func writeNetworkOverview(w http.ResponseWriter, r *http.Request, devices []map[string]string, configurationError string) {
+	active, dns := readActiveNetworkStatus(r.Context(), devices)
+	jsonReply(w, map[string]any{
+		"devices": devices, "activeInterfaces": active, "systemDNS": dns, "addresses": terminalIPv4Addresses(),
+		"configurationError": configurationError,
+	})
+}
+
+func wifiScanDeferred(device string) string {
+	networkState.Lock()
+	loadNetworkPendingLocked()
+	pending := len(networkState.pending) != 0
+	networkState.Unlock()
+	if pending {
+		return "网络变更处理中，显示缓存的 Wi-Fi 列表。"
+	}
+	if device == "" {
+		return "暂时无法确定无线网卡，显示缓存的 Wi-Fi 列表。"
+	}
+	state, err := nmCommand("-g", "GENERAL.STATE", "device", "show", device)
+	if err != nil {
+		return "暂时无法读取无线网卡状态，显示缓存的 Wi-Fi 列表。"
+	}
+	code, _, _ := strings.Cut(strings.TrimSpace(string(state)), " ")
+	if value, _ := strconv.Atoi(code); value >= 40 && value < 100 || value == 110 {
+		return "Wi-Fi 正在切换，显示缓存的网络列表。"
+	}
+	output, err := nmCommand("-g", "GENERAL.CON-UUID", "device", "show", device)
+	if err != nil {
+		return "暂时无法读取无线连接，显示缓存的网络列表。"
+	}
+	if uuid := strings.TrimSpace(string(output)); validNetworkUUID(uuid) {
+		mode, err := nmCommand("-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid)
+		if err != nil {
+			return "暂时无法读取无线连接，显示缓存的网络列表。"
+		}
+		if strings.TrimSpace(string(mode)) == "ap" {
+			return "维护热点正在使用此网卡，显示缓存的 Wi-Fi 列表，也可手动输入网络名称。"
+		}
+	}
+	return ""
+}
+
+func localWiFiBSSIDs(ctx context.Context) map[string]bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	output, err := nmContextCommand(ctx, "-t", "--escape", "no", "-f",
+		"GENERAL.TYPE,GENERAL.HWADDR,GENERAL.DBUS-PATH", "device", "show")
+	if err != nil {
+		return nil
+	}
+	addresses := map[string]bool{}
+	add := func(value string) {
+		if mac, err := net.ParseMAC(value); err == nil && len(mac) == 6 && mac.String() != "00:00:00:00:00:00" {
+			addresses[mac.String()] = true
+		}
+	}
+	for _, section := range strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n\n") {
+		fields := map[string]string{}
+		for _, line := range strings.Split(section, "\n") {
+			if key, value, ok := strings.Cut(line, ":"); ok {
+				fields[key] = strings.TrimSpace(value)
+			}
+		}
+		if fields["GENERAL.TYPE"] != "wifi" {
+			continue
+		}
+		add(fields["GENERAL.HWADDR"])
+		// The cache may still hold the AP's hardware address after a change
+		// to a client profile that uses a different MAC address.
+		path := fields["GENERAL.DBUS-PATH"]
+		if ctx.Err() != nil || !strings.HasPrefix(path, networkManagerPath+"/Devices/") {
+			continue
+		}
+		property, err := nmBusctl("--system", "--timeout=1s", "get-property", "org.freedesktop.NetworkManager",
+			path, "org.freedesktop.NetworkManager.Device.Wireless", "PermHwAddress")
+		if value, ok := strings.CutPrefix(property, "s "); err == nil && ok {
+			if address, err := strconv.Unquote(value); err == nil {
+				add(address)
+			}
+		}
+	}
+	return addresses
 }
 
 func (s *service) networkWiFi(w http.ResponseWriter, r *http.Request) {
@@ -456,39 +579,94 @@ func (s *service) networkWiFi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	args := []string{"--wait", "20", "-t", "--escape", "yes", "-f", "IN-USE,SSID,BSSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes"}
-	if device := r.URL.Query().Get("device"); device != "" {
-		if !validDeviceName(device) {
-			http.Error(w, "网卡名称无效", 400)
-			return
-		}
+	device := r.URL.Query().Get("device")
+	if device != "" && !validDeviceName(device) {
+		http.Error(w, "网卡名称无效", 400)
+		return
+	}
+	deferred := wifiScanDeferred(device)
+	rescan := "yes"
+	if deferred != "" {
+		rescan = "no"
+	}
+	args := []string{"--wait", "20", "-t", "--escape", "yes", "-f", "IN-USE,SSID,BSSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", rescan}
+	if device != "" {
 		args = append(args, "ifname", device)
 	}
 	b, err := nmCommand(args...)
 	if err != nil {
+		if deferred != "" {
+			jsonReply(w, map[string]any{"networks": []map[string]string{}, "message": deferred})
+			return
+		}
 		http.Error(w, "Wi-Fi 扫描失败", 503)
 		return
 	}
+	var localBSSIDs map[string]bool
+	if len(b) > 0 {
+		localBSSIDs = localWiFiBSSIDs(r.Context())
+	}
+	jsonReply(w, map[string]any{"networks": parseWiFiScan(string(b), localBSSIDs), "message": deferred})
+}
+
+func parseWiFiScan(output string, localBSSIDs map[string]bool) []map[string]string {
 	networks := []map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	index := map[string]int{}
+	for _, line := range strings.Split(output, "\n") {
 		f := splitNMCLI(line)
-		if len(f) < 5 || f[1] == "" {
+		if len(f) < 5 || f[1] == "" || localBSSIDs[strings.ToLower(f[2])] {
 			continue
 		}
-		networks = append(networks, map[string]string{"inUse": strings.TrimSpace(f[0]), "ssid": f[1], "bssid": f[2], "signal": f[3], "security": f[4]})
+		signal, _ := strconv.Atoi(f[3])
+		security := strings.TrimSpace(f[4])
+		if security == "--" {
+			security = ""
+		}
+		row := map[string]string{"ssid": f[1], "bssid": f[2], "signal": strconv.Itoa(max(0, min(100, signal))), "security": security, "inUse": strings.TrimSpace(f[0])}
+		if i, ok := index[f[1]]; ok {
+			previous := networks[i]
+			active := row["inUse"] == "*" || previous["inUse"] == "*"
+			if wifiSignal(previous) >= wifiSignal(row) {
+				row = previous
+			}
+			if active {
+				row["inUse"] = "*"
+			}
+			networks[i] = row
+		} else {
+			index[f[1]] = len(networks)
+			networks = append(networks, row)
+		}
 	}
-	jsonReply(w, map[string]any{"networks": networks})
+	sort.SliceStable(networks, func(i, j int) bool {
+		a, b := networks[i], networks[j]
+		if (a["inUse"] == "*") != (b["inUse"] == "*") {
+			return a["inUse"] == "*"
+		}
+		if sa, sb := wifiSignal(a), wifiSignal(b); sa != sb {
+			return sa > sb
+		}
+		return a["ssid"] < b["ssid"]
+	})
+	return networks
+}
+
+func wifiSignal(row map[string]string) int {
+	signal, _ := strconv.Atoi(row["signal"])
+	return signal
 }
 
 type knownWiFiNetwork struct {
-	UUID              string `json:"uuid"`
-	SSID              string `json:"ssid"`
-	Active            bool   `json:"active"`
-	Autoconnect       bool   `json:"autoconnect"`
-	IPv4Method        string `json:"ipv4Method"`
-	ConfiguredIPv4    string `json:"configuredIPv4"`
-	ConfiguredGateway string `json:"configuredGateway"`
-	ConfiguredDNS     string `json:"configuredDNS"`
+	UUID               string `json:"uuid"`
+	SSID               string `json:"ssid"`
+	Active             bool   `json:"active"`
+	Device             string `json:"device,omitempty"`
+	Autoconnect        bool   `json:"autoconnect"`
+	CanReplacePassword bool   `json:"canReplacePassword"`
+	IPv4Method         string `json:"ipv4Method"`
+	ConfiguredIPv4     string `json:"configuredIPv4"`
+	ConfiguredGateway  string `json:"configuredGateway"`
+	ConfiguredDNS      string `json:"configuredDNS"`
 }
 
 var networkUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -510,12 +688,9 @@ func knownWiFiProfiles() ([]knownWiFiNetwork, error) {
 	if err != nil {
 		return nil, err
 	}
-	activeOut, _ := nmCommand("-t", "--escape", "yes", "-f", "UUID", "connection", "show", "--active")
-	active := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(activeOut)), "\n") {
-		if id := strings.TrimSpace(line); validNetworkUUID(id) {
-			active[id] = true
-		}
+	active, err := activeConnectionDevices()
+	if err != nil {
+		return nil, err
 	}
 	networks := []knownWiFiNetwork{}
 	for _, line := range strings.Split(strings.TrimSpace(string(profiles)), "\n") {
@@ -537,7 +712,9 @@ func knownWiFiProfiles() ([]knownWiFiNetwork, error) {
 		if e != nil {
 			continue
 		}
-		network := knownWiFiNetwork{UUID: f[0], SSID: ssidValue, Active: active[f[0]], Autoconnect: strings.TrimSpace(string(auto)) == "yes"}
+		device := active[f[0]]
+		network := knownWiFiNetwork{UUID: f[0], SSID: ssidValue, Device: device, Active: device != "" && networkDeviceReady(device, f[0]) && networkHasIPv4(device), Autoconnect: strings.TrimSpace(string(auto)) == "yes"}
+		network.CanReplacePassword = wifiCanReplacePassword(f[0])
 		settings, e := nmCommand("--escape", "no", "-g", "ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns", "connection", "show", "uuid", f[0])
 		if fields := strings.Split(networkScalarValue(settings), "\n"); e == nil && len(fields) == 4 {
 			network.IPv4Method, network.ConfiguredIPv4, network.ConfiguredGateway, network.ConfiguredDNS = fields[0], fields[1], fields[2], fields[3]
@@ -545,6 +722,27 @@ func knownWiFiProfiles() ([]knownWiFiNetwork, error) {
 		networks = append(networks, network)
 	}
 	return networks, nil
+}
+
+func wifiCanReplacePassword(profile string) bool {
+	value, err := nmCommand("-g", "802-11-wireless-security.key-mgmt", "connection", "show", "uuid", profile)
+	mode := strings.TrimSpace(string(value))
+	return err == nil && (mode == "wpa-psk" || mode == "sae")
+}
+
+func activeConnectionDevices() (map[string]string, error) {
+	output, err := nmCommand("-t", "--escape", "yes", "-f", "UUID,DEVICE", "connection", "show", "--active")
+	if err != nil {
+		return nil, err
+	}
+	devices := map[string]string{}
+	for _, line := range nonEmptyLines(string(output)) {
+		fields := splitNMCLI(line)
+		if len(fields) == 2 && validNetworkUUID(fields[0]) && validDeviceName(fields[1]) && fields[1] != "--" {
+			devices[fields[0]] = fields[1]
+		}
+	}
+	return devices, nil
 }
 
 func (s *service) networkKnownWiFi(w http.ResponseWriter, r *http.Request) {
@@ -573,13 +771,16 @@ func (s *service) networkKnownWiFi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Action string `json:"action"`
-		UUID   string `json:"uuid"`
+		Action        string `json:"action"`
+		UUID          string `json:"uuid"`
+		Password      string `json:"password,omitempty"`
+		Device        string `json:"device,omitempty"`
+		ConfirmActive bool   `json:"confirmActive,omitempty"`
 	}
 	if decodeJSON(w, r, &body) != nil {
 		return
 	}
-	if (body.Action != "forget" && body.Action != "connect") || !validNetworkUUID(body.UUID) {
+	if (body.Action != "forget" && body.Action != "connect") || !validNetworkUUID(body.UUID) || body.Device != "" && !validDeviceName(body.Device) || body.Action == "forget" && body.Password != "" {
 		http.Error(w, "已保存的 Wi-Fi 操作无效", 400)
 		return
 	}
@@ -608,11 +809,52 @@ func (s *service) networkKnownWiFi(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "已有网络变更等待确认", 409)
 			return
 		}
-		if _, err := nmCommand("connection", "delete", body.UUID); err != nil {
-			http.Error(w, "无法删除已保存的 Wi-Fi", 503)
+		release, err := acquireNetworkGate()
+		if err != nil {
+			http.Error(w, "设备正在切换网络，请稍后重试", 409)
 			return
 		}
-		jsonReply(w, map[string]bool{"forgotten": true})
+		active, err := activeConnectionDevices()
+		if err != nil {
+			release()
+			http.Error(w, "无法核对 Wi-Fi 是否正在使用，请刷新后重试", 503)
+			return
+		}
+		device := active[body.UUID]
+		if device == "" {
+			defer release()
+			if err := deleteSavedWiFi(body.UUID); err != nil {
+				http.Error(w, err.Error(), 503)
+				return
+			}
+			jsonReply(w, map[string]bool{"forgotten": true})
+			return
+		}
+		if !body.ConfirmActive {
+			release()
+			http.Error(w, "此 Wi-Fi 正在使用。请刷新已保存列表，确认会断开后再忘记", 409)
+			return
+		}
+		token, err := randomHex(16)
+		if err != nil {
+			release()
+			http.Error(w, "无法创建网络操作", 500)
+			return
+		}
+		p := networkPending{Token: token, Profile: body.UUID, Device: device, WiFi: true, Kind: "forget",
+			AutoConfirm: true, Restoring: true, ExpiresAt: time.Now().Add(networkRecoveryWindow)}
+		if err := saveNetworkPendingLocked(p); err != nil {
+			release()
+			http.Error(w, "无法记录网络操作", 503)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"pending": true, "kind": "forget", "token": token, "expiresInSeconds": remainingNetworkSeconds(p.ExpiresAt)})
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			completeForget(p, release)
+		}()
 		return
 	}
 	devices, err := nmCommand("-t", "--escape", "yes", "-f", "DEVICE,TYPE", "device", "status")
@@ -623,6 +865,9 @@ func (s *service) networkKnownWiFi(w http.ResponseWriter, r *http.Request) {
 	device := ""
 	iface, _ := nmCommand("-g", "connection.interface-name", "connection", "show", body.UUID)
 	wantedDevice := strings.TrimSpace(string(iface))
+	if wantedDevice == "" {
+		wantedDevice = body.Device
+	}
 	for _, line := range strings.Split(strings.TrimSpace(string(devices)), "\n") {
 		f := splitNMCLI(line)
 		if len(f) >= 2 && f[1] == "wifi" && validDeviceName(f[0]) && (wantedDevice == "" || wantedDevice == f[0]) {
@@ -637,7 +882,7 @@ func (s *service) networkKnownWiFi(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "没有可用的 Wi-Fi 网卡", 503)
 		return
 	}
-	applyBody, _ := json.Marshal(networkApplyRequest{Device: device, Type: "wifi", Profile: body.UUID, AutoConfirm: true})
+	applyBody, _ := json.Marshal(networkApplyRequest{Device: device, Type: "wifi", Profile: body.UUID, Password: body.Password, AutoConfirm: true})
 	s.networkApply(w, requestForNetworkApply(r, applyBody))
 }
 
@@ -676,7 +921,8 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 	if decodeJSON(w, r, &req) != nil {
 		return
 	}
-	if req.Profile != "" && (req.Type != "wifi" || !validNetworkUUID(req.Profile) || req.SSID != "" || req.Password != "" || req.Hidden) {
+	replaceCredentials := req.Profile != "" && req.Password != "" && req.AutoConfirm && req.Mode == ""
+	if req.Profile != "" && (req.Type != "wifi" || !validNetworkUUID(req.Profile) || req.SSID != "" || req.Hidden || req.Password != "" && (!replaceCredentials || !validWiFiPassword(req.Password))) {
 		http.Error(w, "已保存的 Wi-Fi 配置无效", 400)
 		return
 	}
@@ -720,6 +966,14 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "仅支持已保存的基础设施 Wi-Fi", 400)
 			return
 		}
+		if replaceCredentials {
+			security, err := nmCommand("-g", "802-11-wireless-security.key-mgmt", "connection", "show", "uuid", req.Profile)
+			mode := strings.TrimSpace(string(security))
+			if err != nil || mode != "wpa-psk" && mode != "sae" {
+				http.Error(w, "重新输入密码仅适用于个人密码 Wi-Fi", 400)
+				return
+			}
+		}
 	}
 	originalAutoconnect := ""
 	if profileApply && req.AutoConfirm {
@@ -742,6 +996,18 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "已有网络变更等待确认", 409)
 		return
 	}
+	gate, err := acquireNetworkGate()
+	if err != nil {
+		http.Error(w, "设备正在切换网络，请稍后重试", 409)
+		return
+	}
+	releaseGate := sync.OnceFunc(gate)
+	workerStarted := false
+	defer func() {
+		if !workerStarted {
+			releaseGate()
+		}
+	}()
 	if saveWiFiIPDraft {
 		path := wifiIPDraftPath(req.Device)
 		if req.Mode == "dhcp" {
@@ -827,6 +1093,12 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 			jsonReply(w, map[string]bool{"saved": true, "pending": false})
 			return
 		}
+		value, e := nmCommand("-g", "connection.autoconnect", "connection", "show", req.Profile)
+		originalAutoconnect = strings.TrimSpace(string(value))
+		if e != nil || originalAutoconnect != "yes" && originalAutoconnect != "no" {
+			http.Error(w, "无法读取已保存网络的自动连接设置", 503)
+			return
+		}
 	}
 	if req.Type == "ethernet" && wiredWithoutCarrier(req.Device) {
 		profile, err := preferredWiredProfile(req.Device)
@@ -856,12 +1128,19 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := "screen-terminal-" + nameSuffix
-	// Restrict the checkpoint to the selected device so rollback cannot disturb
-	// unrelated NetworkManager devices. DELETE_NEW_CONNECTIONS cleans temporary
-	// profiles created by regular networkApply requests.
+	wait := 20
 	lifetime := networkCheckpointLifetime
 	if req.AutoConfirm {
 		lifetime = networkAutoConnectLifetime
+	}
+	if req.Type == "wifi" {
+		wait = wifiActivationWait(req.Profile, req.Mode)
+		activation := time.Duration(wait+10) * time.Second
+		if req.AutoConfirm {
+			lifetime = max(lifetime, activation+networkCheckpointSafety)
+		} else {
+			lifetime += activation
+		}
 	}
 	expires := time.Now().Add(lifetime)
 	path, pathErr := nmCommand("-g", "GENERAL.DBUS-PATH", "device", "show", req.Device)
@@ -870,7 +1149,9 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无法确认网卡检查点", 503)
 		return
 	}
-	checkpointArgs := []string{"--system", "call", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "CheckpointCreate", "aouu", "1", devicePath, fmt.Sprintf("%d", int(lifetime/time.Second)), "2"}
+	// Remove only the candidate we created. Broad checkpoint flags can delete
+	// unrelated profiles added by an administrator during confirmation.
+	checkpointArgs := []string{"--system", "call", "org.freedesktop.NetworkManager", networkManagerPath, "org.freedesktop.NetworkManager", "CheckpointCreate", "aouu", "1", devicePath, fmt.Sprintf("%d", int(lifetime/time.Second)), "0"}
 	cp, err := nmBusctl(checkpointArgs...)
 	if err != nil {
 		http.Error(w, "NetworkManager 无法建立自动回滚检查点", 503)
@@ -887,16 +1168,29 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pendingProfile := name
-	if profileApply {
+	if profileApply && !replaceCredentials {
 		pendingProfile = req.Profile
 	}
+	previous, _ := nmCommand("-g", "GENERAL.CON-UUID", "device", "show", req.Device)
+	previousProfile := strings.TrimSpace(string(previous))
+	var previousHotspot bool
+	if req.Type == "wifi" && validNetworkUUID(previousProfile) {
+		mode, _ := nmCommand("-g", "802-11-wireless.mode", "connection", "show", "uuid", previousProfile)
+		previousHotspot = strings.TrimSpace(string(mode)) == "ap"
+	}
+	workerCtx, cancelWorker := context.WithDeadline(context.Background(), minTime(expires.Add(-networkCheckpointSafety), time.Now().Add(time.Duration(wait+10)*time.Second)))
 	pending := networkPending{
 		Token: token, Checkpoint: checkpoint, Profile: pendingProfile, Device: req.Device,
 		Applying: true, activationInFlight: true, ExpiresAt: expires,
-		PreserveProfile: profileApply, AutoConfirm: req.AutoConfirm, OriginalAutoconnect: originalAutoconnect,
-		UsesWiFiIPDraft: usesWiFiIPDraft,
+		PreserveProfile: profileApply && !replaceCredentials, AutoConfirm: req.AutoConfirm, OriginalAutoconnect: originalAutoconnect,
+		UsesWiFiIPDraft: usesWiFiIPDraft, WiFi: req.Type == "wifi", Kind: "connect", DevicePath: devicePath,
+		PreviousProfile: previousProfile, PreviousHotspot: previousHotspot, cancelActivation: cancelWorker,
+	}
+	if profileEdit || replaceCredentials {
+		pending.Replaces = req.Profile
 	}
 	if err = saveNetworkPendingLocked(pending); err != nil {
+		cancelWorker()
 		_, _ = nmBusctl("--system", "call", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "CheckpointRollback", "o", checkpoint)
 		http.Error(w, "无法记录网络回滚期限", 503)
 		return
@@ -905,147 +1199,58 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{"pending": true, "confirmationRequired": !req.AutoConfirm, "operationStatus": "applying", "token": token, "expiresAt": expires.UTC().Format(time.RFC3339), "expiresInSeconds": remainingNetworkSeconds(expires)})
-	workerCtx, cancelWorker := context.WithDeadline(context.Background(), expires.Add(-networkCheckpointSafety))
+	_ = json.NewEncoder(w).Encode(map[string]any{"pending": true, "applying": true, "confirmationRequired": !req.AutoConfirm, "operationStatus": "applying", "token": token, "expiresAt": expires.UTC().Format(time.RFC3339), "expiresInSeconds": remainingNetworkSeconds(expires)})
+	workerStarted = true
 	go func() {
 		defer cancelWorker()
-		workerCommand := func(args ...string) ([]byte, error) { return nmContextCommand(workerCtx, args...) }
+		defer releaseGate()
 		// Let the accepted response leave the old interface before activating a new profile.
 		time.Sleep(350 * time.Millisecond)
-		args := []string{}
-		if req.Type == "ethernet" {
-			active, e := workerCommand("-g", "GENERAL.CON-UUID", "device", "show", req.Device)
-			uuid := strings.TrimSpace(string(active))
-			if e == nil && regexp.MustCompile(`^[0-9a-fA-F-]{36}$`).MatchString(uuid) {
-				args = []string{"connection", "clone", uuid, name}
-			} else {
-				args = []string{"connection", "add", "type", req.Type, "ifname", req.Device, "con-name", name, "connection.autoconnect", "no"}
-			}
-		} else if profileApply {
-			args = []string{"--wait", "20", "connection", "up", req.Profile, "ifname", req.Device}
-		} else if profileEdit {
-			active, err := workerCommand("-g", "GENERAL.CON-UUID", "device", "show", req.Device)
-			if err == nil && strings.TrimSpace(string(active)) == req.Profile {
-				args = []string{"connection", "clone", "uuid", req.Profile, name}
-			}
-		} else {
-			active, e := workerCommand("-g", "GENERAL.CON-UUID", "device", "show", req.Device)
-			activeUUID := strings.TrimSpace(string(active))
-			if e == nil && regexp.MustCompile(`^[0-9a-fA-F-]{36}$`).MatchString(activeUUID) && req.Password == "" {
-				ssid, _ := workerCommand("--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", activeUUID)
-				mode, _ := workerCommand("-g", "802-11-wireless.mode", "connection", "show", activeUUID)
-				if strings.TrimSpace(string(ssid)) == req.SSID && strings.TrimSpace(string(mode)) != "ap" {
-					args = []string{"connection", "clone", activeUUID, name}
-				}
-			}
-			if len(args) == 0 {
-				args = wifiAddArgs(req, name)
-			}
-		}
-		if len(args) != 0 {
-			if _, e := workerCommand(args...); e != nil {
-				goto applyFailed
-			}
-			if workerCtx.Err() != nil {
-				goto applyFailed
-			}
-			if profileApply {
-				if req.AutoConfirm {
-					networkState.Lock()
-					p, stillPending := networkState.pending[token]
-					if !stillPending {
-						result, completed := loadNetworkResultLocked(token)
-						networkState.Unlock()
-						if completed && result.Status == "connected" {
-							return
-						}
-						goto applyFailed
-					}
-					err := completeAutoNetworkLocked(p)
-					networkState.Unlock()
-					if err != nil {
-						goto applyFailed
-					}
-					return
-				}
-				if workerCtx.Err() == nil && time.Now().Before(expires) {
-					networkState.Lock()
-					p, stillPending := networkState.pending[token]
-					if stillPending && time.Now().Before(expires) {
-						p.Applying = false
-						p.activationInFlight = false
-						_ = saveNetworkPendingLocked(p)
-						networkState.Unlock()
-						return
-					}
-					networkState.Unlock()
-				}
-				goto applyFailed
-			}
-			modify := []string{"connection", "modify", name, "connection.autoconnect", "no"}
-			if req.Type == "wifi" && req.Hidden {
-				modify = append(modify, "802-11-wireless.hidden", "yes")
-			}
-			modify = append(modify, ipv4Settings(req)...)
-			_, e := workerCommand(modify...)
-			if e == nil && workerCtx.Err() == nil {
-				_, e = workerCommand("--wait", "20", "connection", "up", name, "ifname", req.Device)
-			}
-			if e == nil && workerCtx.Err() == nil && time.Now().Before(expires) {
-				networkState.Lock()
-				p, stillPending := networkState.pending[token]
-				if !stillPending {
-					result, completed := loadNetworkResultLocked(token)
-					networkState.Unlock()
-					if completed && result.Status == "connected" {
-						return
-					}
-					goto applyFailed
-				}
-				if stillPending && time.Now().Before(expires) {
-					if req.AutoConfirm {
-						autoErr := completeAutoNetworkLocked(p)
-						networkState.Unlock()
-						if autoErr != nil {
-							goto applyFailed
-						}
-						return
-					}
-					p.Applying = false
-					p.activationInFlight = false
-					_ = saveNetworkPendingLocked(p)
-					networkState.Unlock()
-					return
-				}
-				networkState.Unlock()
-			}
-		}
-	applyFailed:
-		_, rollbackErr := nmBusctl("--system", "call", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "CheckpointRollback", "o", checkpoint)
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 8*time.Second)
-		if !profileApply {
-			_, _ = nmContextCommand(cleanupCtx, "connection", "delete", name)
-		}
-		if req.AutoConfirm && profileApply && originalAutoconnect != "" {
-			_, _ = nmContextCommand(cleanupCtx, "connection", "modify", req.Profile, "connection.autoconnect", originalAutoconnect)
-		}
-		cleanupCancel()
-		if rollbackErr == nil || !time.Now().Before(expires) {
-			networkState.Lock()
-			if req.AutoConfirm {
-				status := "failed"
-				if !time.Now().Before(expires) {
-					status = "expired"
-				}
-				recordNetworkResultLocked(token, status)
-			}
-			clearNetworkPendingLocked(token)
+		err := activateNetworkRequest(workerCtx, req, pending, wait)
+		networkState.Lock()
+		current, ok := networkState.pending[token]
+		if !ok {
 			networkState.Unlock()
-			if req.Type == "wifi" && rollbackErr == nil {
-				// Tell the AP monitor that this attempt failed, rather than a live Wi-Fi link dropping.
-				_ = os.WriteFile(networkWiFiFailedFile, []byte(fmt.Sprintf("%d", time.Now().Unix())), 0600)
+			return
+		}
+		if err == nil && workerCtx.Err() == nil && !current.Restoring {
+			if req.AutoConfirm {
+				err = completeAutoNetworkLocked(current)
+				if err == nil || err == errNetworkCommitUncertain {
+					networkState.Unlock()
+					return
+				}
+			} else {
+				current.Applying, current.activationInFlight = false, false
+				current.cancelActivation = nil
+				if current.WiFi {
+					_, adjustErr := nmBusctl("--system", "call", "org.freedesktop.NetworkManager", networkManagerPath,
+						"org.freedesktop.NetworkManager", "CheckpointAdjustRollbackTimeout", "ou", current.Checkpoint,
+						strconv.Itoa(int(networkCheckpointLifetime/time.Second)+3))
+					if adjustErr == nil {
+						current.ExpiresAt = time.Now().Add(networkCheckpointLifetime)
+					}
+				}
+				if saveErr := saveNetworkPendingLocked(current); saveErr == nil {
+					armNetworkExpiryLocked(current)
+					networkState.Unlock()
+					return
+				} else {
+					err = saveErr
+				}
 			}
 		}
+		status, reason := "failed", "网络连接失败"
+		if current.Restoring {
+			status, reason = "rolled_back", "已取消连接"
+		} else if workerCtx.Err() == context.DeadlineExceeded {
+			status, reason = "expired", "等待连接或地址超时"
+		} else if err != nil {
+			reason = err.Error()
+		}
+		current = markNetworkRestoringLocked(current)
+		networkState.Unlock()
+		runNetworkRollback(current, status, reason, releaseGate)
 	}()
 }
 
@@ -1080,21 +1285,25 @@ func (s *service) networkConfirm(w http.ResponseWriter, r *http.Request) {
 		operationStatus := "none"
 		confirmationRequired := false
 		if ok {
-			if p.AutoConfirm {
+			if p.Restoring {
+				operationStatus = "recovering"
+			} else if p.AutoConfirm {
 				operationStatus = "applying"
 			} else {
 				operationStatus = "awaiting_confirmation"
 				confirmationRequired = true
 			}
 		}
-		if hasResult {
+		if hasResult && !ok {
 			operationStatus = result.Status
 		}
 		resultStatus := ""
-		if hasResult {
+		if hasResult && !ok {
 			resultStatus = result.Status
 		}
-		jsonReply(w, map[string]any{"pending": ok, "applying": ok && p.Applying, "confirmationRequired": confirmationRequired, "operationStatus": operationStatus, "result": resultStatus, "token": token, "expiresAt": p.ExpiresAt.UTC().Format(time.RFC3339), "expiresInSeconds": remainingNetworkSeconds(p.ExpiresAt)})
+		jsonReply(w, map[string]any{"pending": ok, "applying": ok && (p.Applying || p.Committing), "confirmationRequired": confirmationRequired,
+			"operationStatus": operationStatus, "result": resultStatus, "message": result.Message, "recovery": result.Recovery,
+			"kind": p.Kind, "token": token, "expiresAt": p.ExpiresAt.UTC().Format(time.RFC3339), "expiresInSeconds": remainingNetworkSeconds(p.ExpiresAt)})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1120,50 +1329,84 @@ func (s *service) networkConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "网络变更已过期或令牌无效", 410)
 		return
 	}
-	if p.AutoConfirm {
+	if p.Kind == "forget" || p.Restoring {
+		http.Error(w, "设备正在恢复接入，请稍后查看结果", 409)
+		return
+	}
+	if p.Committing {
+		http.Error(w, "网络配置正在保存，请稍后查看结果", 409)
+		return
+	}
+	if p.AutoConfirm && req.Confirmed {
 		http.Error(w, "Wi-Fi 正在自动连接，无需手动确认", 409)
 		return
 	}
 	p = refreshNetworkPendingLocked(p)
 	if !time.Now().Before(p.ExpiresAt) {
-		clearNetworkPendingLocked(req.Token)
+		go expireNetworkOperation(p.Token, p.ExpiresAt)
 		http.Error(w, "网络变更已过期", 410)
 		return
 	}
-	if p.Applying {
+	if p.Applying && req.Confirmed {
 		http.Error(w, "网络配置仍在切换，请稍后确认", 409)
 		return
 	}
+	if !req.Confirmed && p.activationInFlight && p.cancelActivation != nil {
+		p.Restoring = true
+		if err := saveNetworkPendingLocked(p); err != nil {
+			http.Error(w, "无法记录恢复请求", 503)
+			return
+		}
+		p.cancelActivation()
+		writeRecoveryAccepted(w, p)
+		return
+	}
+	release, err := acquireNetworkGate()
+	if err != nil {
+		http.Error(w, "设备正在切换网络，请稍后重试", 409)
+		return
+	}
+	if !req.Confirmed && p.WiFi {
+		p = markNetworkRestoringLocked(p)
+		writeRecoveryAccepted(w, p)
+		go runNetworkRollback(p, "rolled_back", "已请求恢复原配置", release)
+		return
+	}
+	defer release()
 	if req.Confirmed {
-		if !networkDeviceReady(p.Device, p.Profile) {
+		if !pendingNetworkReady(p) {
 			http.Error(w, "新网络尚未确认处于活动状态", 409)
 			return
 		}
-		if p.PreserveProfile {
-			if _, err := nmCommand("connection", "modify", p.Profile, "connection.autoconnect", "yes"); err != nil {
-				http.Error(w, "无法保存网络配置", 503)
-				return
+		if err := commitNetwork(p); err != nil {
+			message := "无法保存并确认网络配置"
+			if err == errNetworkCommitUncertain {
+				message = err.Error()
 			}
-		} else {
-			if _, err := nmCommand("connection", "modify", p.Profile, "connection.autoconnect", "yes", "connection.autoconnect-priority", "100"); err != nil {
-				http.Error(w, "无法保存网络配置", 503)
-				return
-			}
+			http.Error(w, message, 503)
+			return
 		}
-	}
-	method := "CheckpointRollback"
-	if req.Confirmed {
-		method = "CheckpointDestroy"
-	}
-	if _, err := nmBusctl("--system", "call", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", method, "o", p.Checkpoint); err != nil {
-		http.Error(w, "NetworkManager 未确认检查点操作", 503)
-		return
-	}
-	if req.Confirmed && p.UsesWiFiIPDraft && validDeviceName(p.Device) {
-		_ = os.Remove(wifiIPDraftPath(p.Device))
+		if p.WiFi {
+			recordNetworkOutcomeLocked(p.Token, "connected", "网络配置已确认保存。", "wifi")
+		}
+	} else {
+		if err := rollbackCheckpoint(p); err != nil {
+			http.Error(w, err.Error(), 503)
+			return
+		}
+		if !p.PreserveProfile && p.Profile != "" {
+			_, _ = nmCommand("connection", "delete", p.Profile)
+		}
 	}
 	clearNetworkPendingLocked(req.Token)
 	jsonReply(w, map[string]bool{"confirmed": req.Confirmed, "rolledBack": !req.Confirmed})
+}
+
+func writeRecoveryAccepted(w http.ResponseWriter, p networkPending) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"pending": true, "operationStatus": "recovering", "token": p.Token, "expiresInSeconds": int(networkRecoveryWindow / time.Second)})
 }
 
 func (s *service) networkHotspot(w http.ResponseWriter, r *http.Request) {
@@ -1171,36 +1414,37 @@ func (s *service) networkHotspot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	var body map[string]string
+	var body struct {
+		Action            string `json:"action"`
+		Interface         string `json:"interface"`
+		ConfirmDisruption bool   `json:"confirmDisruption,omitempty"`
+	}
 	if r.Method == http.MethodPost {
 		if decodeJSON(w, r, &body) != nil {
 			return
 		}
-		if body["action"] != "start" && body["action"] != "stop" && body["action"] != "credentials" {
+		if body.Action != "start" && body.Action != "stop" && body.Action != "credentials" {
 			http.Error(w, "热点操作无效", 400)
 			return
 		}
-		if body["action"] != "credentials" && !validDeviceName(body["interface"]) {
+		if body.Interface != "" && !validDeviceName(body.Interface) {
 			http.Error(w, "网卡名称无效", 400)
 			return
 		}
 	}
 	path := "/status"
-	forward := map[string]string{}
+	forward := map[string]any{}
 	if r.Method == http.MethodPost {
-		path = "/" + body["action"]
-		forward["interface"] = body["interface"]
+		path = "/" + body.Action
+		forward["interface"] = body.Interface
+		if body.ConfirmDisruption && hotspotDisruptionAllowed(r) {
+			forward["allowDisruption"] = true
+		}
 	}
 	payload, _ := json.Marshal(forward)
-	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 110*time.Second)
 	defer cancel()
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", networkHelperSocket)
-	}}
-	defer tr.CloseIdleConnections()
-	req, _ := http.NewRequestWithContext(ctx, r.Method, "http://maintenance"+path, bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Transport: tr, Timeout: 65 * time.Second}).Do(req)
+	resp, err := maintenanceRequest(ctx, r.Method, path, payload)
 	if err != nil {
 		http.Error(w, "维护热点服务不可用", 503)
 		return

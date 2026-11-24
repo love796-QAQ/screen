@@ -291,6 +291,7 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	a.forgetLoginClass(r.Context(), p.token, p.UserID, p.ClientClass)
+	a.cancelTerminalInputsForLogin(p.token)
 	for _, uses := range a.sessionUses {
 		for use := range uses {
 			if use.token == p.token {

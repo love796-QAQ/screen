@@ -62,7 +62,10 @@ class Handler(BaseHTTPRequestHandler):
             'kiosk': {'url': 'https://example.org'},
             'agent': {'url': 'https://ops.example.org', 'connectionStatus': 'connected', 'bindingStatus': 'bound'},
             'time': {'unixMillis': int(time.time() * 1000) + type(self).device_time_offset, 'timezone': 'Asia/Shanghai', 'ntpEnabled': True, 'ntpSynchronized': type(self).device_ntp_synchronized, 'ntpServer': 'ntp.aliyun.com'},
-            'network': {'devices': [{'device': 'eth0', 'type': 'ethernet', 'state': 'connected', 'connection': 'Wired', 'ipv4': '192.168.1.90/24', 'gateway': '192.168.1.1', 'dns': ['1.1.1.1'], 'mode': 'dhcp'}, {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'connection': 'Office', 'ssid': 'Office', 'wifiMode': 'infrastructure', 'ipv4': '', 'dns': [], 'mode': 'dhcp'}]},
+            'network': {
+                'devices': [{'device': 'eth0', 'type': 'ethernet', 'state': 'connected', 'connection': 'Wired', 'ipv4': '192.168.1.90/24', 'gateway': '192.168.1.1', 'dns': ['1.1.1.1'], 'mode': 'dhcp'}, {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'connection': 'Office', 'ssid': 'Office', 'wifiMode': 'infrastructure', 'ipv4': '192.168.1.91/24', 'dns': [], 'mode': 'dhcp'}],
+                'activeInterfaces': [{'device': 'eth0', 'wifi': False, 'addresses': ['192.168.1.90/24'], 'masks': ['255.255.255.0'], 'gateways': ['192.168.1.1'], 'dns': ['1.1.1.1']}],
+            },
             'network/wifi': {'networks': [{'ssid': 'Office <safe>', 'signal': '85', 'security': 'WPA2', 'inUse': ''}]},
             'network/known-wifi': {'networks': type(self).known_networks},
             'network/hotspot': {'supported': True, 'interfaces': [{'name': 'wlan0', 'ap': True}], 'active': getattr(type(self), 'hotspot_active', False), 'ssid': 'Screen-test', 'address': 'http://192.168.50.1/'},
@@ -104,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload = json.dumps({'sequence': item['sequence'], 'sent': True}).encode()
                     self.wfile.write(bytes([0x81, len(payload)]) + payload)
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
+            except (OSError, ValueError):
                 pass
         threading.Thread(target=writer, daemon=True).start()
         try:
@@ -173,6 +176,72 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class TerminalBrowserTest(unittest.TestCase):
+    def test_agent_save_preserves_new_draft(self):
+        pending = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/agent', lambda route: pending.append(route)
+                       if route.request.method == 'PUT' else route.continue_())
+            page.route('**/api/v1/terminal/jobs/*', lambda route: route.fulfill(
+                json={'status': 'completed', 'message': '地址已保存'}))
+            page.goto(self.url + '#page=maintenance')
+            field = page.locator('#agentUrl')
+            page.wait_for_function("document.getElementById('agentUrl').value === 'https://ops.example.org'")
+            field.fill('192.0.2.10:18080')
+            with page.expect_request(lambda request: request.method == 'PUT' and request.url.endswith('/agent')):
+                page.locator('#saveAgent').click()
+            field.fill('https://next.example.org')
+            submitted = pending.pop()
+            self.assertEqual(submitted.request.post_data_json['url'], '192.0.2.10:18080')
+            submitted.fulfill(status=202, json={'id': 'agent-job', 'url': 'http://192.0.2.10:18080', 'message': '地址已保存'})
+            page.locator('#agentStatus').filter(has_text='地址已保存').wait_for()
+            self.assertEqual(field.input_value(), 'https://next.example.org')
+            browser.close()
+
+    def test_agent_address_can_be_cleared_and_set_again(self):
+        address = 'https://ops.example.org'
+        submitted = []
+        job_message = ''
+
+        def agent(route):
+            nonlocal address, job_message
+            if route.request.method == 'PUT':
+                submitted.append(route.request.post_data_json['url'])
+                address = submitted[-1]
+                if address and '://' not in address:
+                    address = 'http://' + address
+                job_message = '运维平台地址已清空' if not address else '地址已保存'
+                route.fulfill(status=202, json={'id': str(len(submitted)), 'url': address, 'message': job_message})
+            else:
+                connection = 'connected' if address else 'disconnected'
+                binding = 'bound' if address else 'unknown'
+                route.fulfill(json={'url': address, 'connectionStatus': connection, 'bindingStatus': binding})
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/agent', agent)
+            page.route('**/api/v1/terminal/jobs/*', lambda route: route.fulfill(json={
+                'status': 'completed', 'message': job_message + '，Agent 重启请求已发送',
+            }))
+            page.goto(self.url + '#page=maintenance')
+            field = page.locator('#agentUrl')
+            status = page.locator('#agentStatus')
+            page.wait_for_function("document.getElementById('agentUrl').value === 'https://ops.example.org'")
+            field.fill('')
+            page.locator('#saveAgent').click()
+            status.filter(has_text='运维平台地址已清空，Agent 重启请求已发送').wait_for()
+            page.locator('#agentConnectionState').filter(has_text='未连接').wait_for()
+            self.assertEqual(field.input_value(), '')
+
+            field.fill('192.168.1.85:18080')
+            page.locator('#saveAgent').click()
+            status.filter(has_text='地址已保存，Agent 重启请求已发送').wait_for()
+            self.assertEqual(field.input_value(), 'http://192.168.1.85:18080')
+            self.assertEqual(submitted, ['', '192.168.1.85:18080'])
+            browser.close()
+
     def test_desktop_columns_expand_independently_without_arrow_controls(self):
         with sync_playwright() as p:
             browser = p.chromium.launch()
@@ -249,6 +318,173 @@ class TerminalBrowserTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+
+    def test_network_status_shows_active_interfaces_and_keeps_wired_config(self):
+        status = {
+            'devices': [
+                {'device': 'wlp1s0', 'type': 'wifi', 'state': 'connected', 'connection': 'screen-terminal-internal', 'ssid': 'Office', 'wifiMode': 'infrastructure'},
+                {'device': 'enp2s0', 'type': 'ethernet', 'state': 'unavailable', 'ipv4Method': 'auto'},
+            ],
+            'activeInterfaces': [{'device': 'wlp1s0', 'wifi': True, 'addresses': ['192.168.1.85/24'], 'masks': ['255.255.255.0'], 'gateways': ['192.168.1.1']}],
+            'systemDNS': ['192.168.1.1'],
+        }
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            page.route('**/api/v1/terminal/network', lambda route: route.fulfill(json=status))
+            page.goto(self.url + '#page=network')
+            page.get_by_text('检测到 1 个活动网卡').wait_for()
+            page.locator('#interfaceDetails > summary').click()
+            details = page.locator('#networkDevices').inner_text()
+            for value in ('wlp1s0', '已连接 Wi‑Fi', '192.168.1.85/24', '子网掩码', '255.255.255.0', '默认网关', '未获取到：DNS', '系统 DNS'):
+                self.assertIn(value, details)
+            for value in ('enp2s0', 'unavailable', 'screen-terminal-internal'):
+                self.assertNotIn(value, details)
+            self.assertEqual(page.locator('#currentWifiStatus').inner_text(), '已连接：Office')
+            self.assertEqual(page.locator('#topIp').inner_text(), '192.168.1.85')
+            self.assertIn('连接：未连接', page.locator('#connectionSummary').inner_text())
+            self.assertEqual(page.locator('#netDevice').input_value(), 'enp2s0')
+            self.assertEqual(page.locator('#netMode').input_value(), 'dhcp')
+            browser.close()
+
+    def test_wifi_status_updates_all_views_even_when_saved_list_cannot_refresh(self):
+        profile = Handler.known_networks[0]['uuid']
+        status = {
+            'devices': [{'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'deviceState': '100 (connected)',
+                         'activeProfile': profile, 'ssid': 'Office', 'wifiMode': 'infrastructure'}],
+            'activeInterfaces': [{'device': 'wlan0', 'wifi': True, 'addresses': ['192.168.1.85/24']}],
+        }
+        fail_network = False
+        fail_saved = False
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/network', lambda route: route.fulfill(status=503, body='network unavailable')
+                       if fail_network else route.fulfill(json=status))
+            page.route('**/api/v1/terminal/network/known-wifi*', lambda route: route.fulfill(status=503, body='saved list unavailable')
+                       if fail_saved else route.continue_())
+            page.route('**/api/v1/terminal/network/wifi*', lambda route: route.fulfill(json={'networks': [
+                {'ssid': 'Office', 'signal': '80', 'security': 'WPA2'}]}))
+            page.goto(self.url + '#page=network')
+            page.locator('#wifiChoices').filter(has_text='当前连接').wait_for()
+            page.locator('#openKnownWifi').click()
+            row = page.locator('#knownWifiList .known-wifi-row').filter(has_text='Office')
+            row.filter(has_text='已连接').wait_for()
+            fail_saved = True
+            status['devices'][0].update(deviceState='30 (disconnected)', activeProfile='', ssid='')
+            status['activeInterfaces'] = [{'device': 'eth0', 'wifi': False, 'addresses': ['192.168.1.86/24']}]
+            row.filter(has_text='已保存').wait_for(timeout=9000)
+            self.assertIn('尚未连接', page.locator('#currentWifiStatus').text_content())
+            self.assertNotIn('当前连接', page.locator('#wifiChoices').text_content())
+            self.assertEqual(page.locator('#topIp').text_content(), '192.168.1.86')
+            page.locator('#closeKnownWifi').click()
+            fail_network = True
+            page.locator('#refreshNetwork').click()
+            page.locator('#currentWifiStatus').filter(has_text='暂无法读取').wait_for()
+            self.assertEqual(page.locator('#networkDevices').text_content(), '')
+            self.assertEqual(page.locator('#topIp').text_content(), '暂无法读取')
+            browser.close()
+
+    def test_current_kiosk_url_uses_saved_response_without_overwriting_new_draft(self):
+        pending = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.route('**/api/v1/terminal/kiosk', lambda route: pending.append(route)
+                       if route.request.method == 'PUT' else route.continue_())
+            page.goto(self.url)
+            page.locator('#currentUrl').filter(has_text='https://example.org').wait_for()
+            field = page.locator('#kioskUrl')
+            field.fill('https://submitted.example.org')
+            with page.expect_request(lambda request: request.method == 'PUT' and request.url.endswith('/kiosk')):
+                page.locator('#saveKiosk').click()
+            field.fill('https://draft.example.org')
+            submitted = pending.pop()
+            self.assertEqual(submitted.request.post_data_json['url'], 'https://submitted.example.org')
+            submitted.fulfill(json={'saved': True, 'url': 'https://submitted.example.org/'})
+            page.locator('#currentUrl').filter(has_text='https://submitted.example.org/').wait_for()
+            self.assertEqual(field.input_value(), 'https://draft.example.org')
+            browser.close()
+
+    def test_maintenance_read_failure_clears_previous_confirmed_status(self):
+        Handler.update_state.update(status='downloaded', available=True, downloaded=True, availableVersion='1.2.0')
+        Handler.device_ntp_synchronized = True
+        fail = False
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            for endpoint in ('updates', 'time'):
+                page.route('**/api/v1/terminal/' + endpoint, lambda route: route.fulfill(status=503, body='unavailable')
+                           if fail else route.continue_())
+            page.goto(self.url + '#page=maintenance')
+            page.locator('#updateAvailable').filter(has_text='1.2.0').wait_for()
+            page.locator('#clockNtpState').filter(has_text='NTP 已同步').wait_for()
+            self.assertTrue(page.locator('#installUpdate').is_enabled())
+            fail = True
+            page.locator('#updateBadge').filter(has_text='状态未知').wait_for(timeout=9000)
+            page.locator('#clockNtpState').filter(has_text='暂不可用').wait_for()
+            self.assertTrue(page.locator('#installUpdate').is_disabled())
+            browser.close()
+
+    def test_network_refresh_updates_clean_fields_and_preserves_conflicting_drafts(self):
+        values = {'wired': '192.0.2.30', 'wifi': '192.0.2.50', 'error': ''}
+        scans = []
+
+        def network(route):
+            address = values['wired'] + '/24'
+            devices = [{'device': 'eth0', 'type': 'ethernet', 'ipv4Method': 'manual', 'configuredIPv4': address},
+                       {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'ssid': 'Office'}]
+            route.fulfill(json={'activeInterfaces': [{'device': 'eth0', 'addresses': [address]}],
+                                'devices': [] if values['error'] else devices, 'configurationError': values['error']})
+
+        def known(route):
+            route.fulfill(json={'networks': [{'uuid': 'office', 'ssid': 'Office', 'active': True, 'ipv4Method': 'manual',
+                                              'configuredIPv4': values['wifi'] + '/24'}]})
+
+        def scan(route):
+            scans.append(route.request.url)
+            route.fulfill(json={'networks': []})
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            page.route('**/api/v1/terminal/network', network)
+            page.route('**/api/v1/terminal/network/known-wifi*', known)
+            page.route('**/api/v1/terminal/network/wifi*', scan)
+            page.route('**/api/v1/terminal/network/hotspot', lambda route: route.fulfill(json={'supported': True, 'error': '热点错误'}))
+            page.goto(self.url + '#page=network')
+            page.locator('#wifiParameters > summary').click()
+            page.wait_for_function("document.getElementById('wifiNetAddress').value === '192.0.2.50'")
+
+            values.update(wired='192.0.2.31', wifi='192.0.2.51')
+            page.locator('#refreshNetwork').click()
+            page.wait_for_function("document.getElementById('wifiNetAddress').value === '192.0.2.51'")
+            self.assertEqual(page.locator('#netAddress').input_value(), '192.0.2.31')
+            page.locator('#netAddress').fill('192.0.2.39')
+            page.locator('#wifiNetAddress').fill('192.0.2.59')
+
+            values.update(wired='192.0.2.32', wifi='192.0.2.52')
+            page.locator('#refreshNetwork').click()
+            page.locator('#ethernetConfigConflict').wait_for()
+            page.locator('#wifiConfigConflict').wait_for()
+            self.assertEqual(page.locator('#netAddress').input_value(), '192.0.2.39')
+            self.assertEqual(page.locator('#wifiNetAddress').input_value(), '192.0.2.59')
+            page.locator('#ethernetReloadConfig').click()
+            page.locator('#wifiReloadConfig').click()
+            self.assertEqual(page.locator('#netAddress').input_value(), '192.0.2.32')
+            self.assertEqual(page.locator('#wifiNetAddress').input_value(), '192.0.2.52')
+
+            values.update(error='NetworkManager 暂时不可用')
+            page.locator('#refreshNetwork').click()
+            page.locator('#networkConfigurationError').wait_for()
+            page.locator('#interfaceDetails > summary').click()
+            self.assertIn('192.0.2.32/24', page.locator('#networkDevices').inner_text())
+            self.assertTrue(page.locator('#applyNetwork').is_disabled())
+            self.assertTrue(page.locator('#wifiApplyNetwork').is_disabled())
+            self.assertIn('状态暂未确认', page.locator('#hotspotStatus').inner_text())
+            self.assertIn('热点错误', page.locator('#hotspotNotice').inner_text())
+            self.assertEqual(len(scans), 1)
+            browser.close()
 
     def test_mobile_network_and_remote(self):
         POSTS.clear()
@@ -425,6 +661,14 @@ class TerminalBrowserTest(unittest.TestCase):
                 page = browser.new_page(viewport={'width': width, 'height': 900})
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
+                def network(route):
+                    wired = {'device': 'eth0', 'type': 'ethernet', 'state': 'connected', 'ipv4Method': 'auto'}
+                    if any(endpoint == 'network/confirm' and body.get('confirmed') for endpoint, body in POSTS):
+                        params = next(body for endpoint, body in POSTS if endpoint == 'network/apply' and body['type'] == 'ethernet')
+                        wired.update(ipv4Method='manual', configuredIPv4=f"{params['address']}/{params['prefix']}")
+                    route.fulfill(json={'devices': [wired, {'device': 'wlan0', 'type': 'wifi', 'state': 'connected', 'ssid': 'Office'}],
+                                        'activeInterfaces': [{'device': 'eth0', 'addresses': ['192.168.1.90/24']}]})
+                page.route('**/api/v1/terminal/network', network)
                 page.goto(self.url)
                 page.locator('[data-page="network"]').click()
                 page.wait_for_function("document.getElementById('wifiNetDevice').value === 'wlan0'")
@@ -597,7 +841,7 @@ class TerminalBrowserTest(unittest.TestCase):
                 saved = page.locator('#knownWifiList .known-wifi-row').filter(has_text='Lab <safe>')
                 saved.get_by_role('button', name='连接', exact=True).click()
                 page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
-                self.assertTrue(any(endpoint == 'network/known-wifi' and body == {'action': 'connect', 'uuid': '22222222-2222-4222-8222-222222222222'} for endpoint, body in POSTS))
+                self.assertTrue(any(endpoint == 'network/known-wifi' and body == {'action': 'connect', 'uuid': '22222222-2222-4222-8222-222222222222', 'device': 'wlan0', 'password': ''} for endpoint, body in POSTS))
                 self.assertTrue(page.locator('#confirmNetwork').is_hidden())
                 self.assertFalse(any(endpoint == 'network/confirm' for endpoint, _ in POSTS))
                 self.assertEqual(page.locator('#newAddressLink').count(), 0)
@@ -654,11 +898,12 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#showManualWifi').click()
             page.locator('#manualWifiSSID').fill('Office')
             page.locator('#useManualWifi').click()
-            self.assertTrue(page.locator('#wifiPassword').is_hidden())
-            self.assertTrue(page.locator('#wifiSavedNotice').is_visible())
+            self.assertTrue(page.locator('#wifiPassword').is_visible())
+            self.assertTrue(page.locator('#wifiSavedNotice').is_hidden())
+            page.locator('#wifiPassword').fill('new-office-password')
             page.locator('#connectWifi').click()
             page.wait_for_function("document.getElementById('checkpointMessage').textContent.includes('已连接')")
-            self.assertTrue(any(endpoint == 'network/known-wifi' and body.get('uuid') == '11111111-1111-4111-8111-111111111111' for endpoint, body in POSTS))
+            self.assertTrue(any(endpoint == 'network/known-wifi' and body.get('uuid') == '11111111-1111-4111-8111-111111111111' and body.get('password') == 'new-office-password' for endpoint, body in POSTS))
             self.assertTrue(page.locator('#confirmNetwork').is_hidden())
             page.locator('#showManualWifi').click()
             page.locator('#manualWifiSSID').fill('Guest')
@@ -682,7 +927,7 @@ class TerminalBrowserTest(unittest.TestCase):
             page.goto(self.url)
             page.locator('#networkCheckpoint').wait_for(state='visible')
             self.assertTrue(page.locator('#confirmNetwork').is_hidden())
-            self.assertTrue(page.locator('#restoreNetwork').is_hidden())
+            self.assertTrue(page.locator('#restoreNetwork').is_visible())
             self.assertTrue(page.locator('#page-network').is_visible())
             page.reload()
             page.locator('#networkCheckpoint').wait_for(state='visible')
@@ -692,6 +937,27 @@ class TerminalBrowserTest(unittest.TestCase):
             self.assertTrue(page.locator('#confirmNetwork').is_hidden())
             self.assertFalse(any(endpoint == 'network/confirm' for endpoint, _ in POSTS))
             self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+            browser.close()
+
+    def test_cancel_wifi_waits_for_verified_hotspot_recovery(self):
+        token = 'b' * 32
+        state = {'pending': True, 'applying': True, 'confirmationRequired': False,
+                 'token': token, 'expiresInSeconds': 90}
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            def operation(route):
+                if route.request.method == 'POST':
+                    self.assertEqual(route.request.post_data_json, {'token': token, 'confirmed': False})
+                    state.update(operationStatus='recovering', applying=False)
+                route.fulfill(json=state)
+            page.route('**/api/v1/terminal/network/confirm*', operation)
+            page.goto(self.url + '#page=network')
+            page.locator('#restoreNetwork').click()
+            page.locator('#checkpointTitle').filter(has_text='正在恢复网络接入').wait_for()
+            self.assertTrue(page.locator('#restoreNetwork').is_hidden())
+            state.update(pending=False, result='rolled_back', message='已取消连接。维护热点已恢复，可重新接入。')
+            page.locator('#checkpointMessage').filter(has_text='维护热点已恢复').wait_for()
             browser.close()
 
     def test_network_choices_keyboard_mobile_and_confirmation_style(self):
@@ -785,7 +1051,10 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#wifiChoices button.wifi-row').filter(has_text='Guest').wait_for()
             self.assertEqual(page.locator('#wifiChoices button.wifi-row').count(), 2)
             self.assertEqual(page.locator('#wifiChoices button.wifi-row').filter(has_text='当前连接').count(), 1)
-            self.assertIn('信号 98%', page.locator('#wifiChoices button.wifi-row').filter(has_text='Office').inner_text())
+            office = page.locator('#wifiChoices button.wifi-row').filter(has_text='Office')
+            self.assertIn('信号 98%', office.inner_text())
+            office.click()
+            self.assertTrue(page.locator('#connectWifi').is_enabled())
             page.locator('#showManualWifi').click(); page.locator('#manualWifiSSID').fill('Hidden Guest')
             page.locator('#manualWifiForm [role=radio]').last.click(); page.locator('#useManualWifi').click()
             with page.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/network/apply')) as applied:
@@ -822,6 +1091,7 @@ class TerminalBrowserTest(unittest.TestCase):
             page.locator('#showManualWifi').click()
             page.locator('#manualWifiSSID').fill('Lab <safe>')
             page.locator('#useManualWifi').click()
+            page.locator('#wifiPassword').fill('new-test-password')
             page.route('**/api/v1/terminal/network/known-wifi', lambda route: route.fulfill(status=503, content_type='text/plain', body='fixture-connect-failed') if route.request.method == 'POST' else route.continue_())
             page.locator('#connectWifi').click()
             page.locator('#wifiConnectStatus').filter(has_text='fixture-connect-failed').wait_for()
@@ -1104,6 +1374,164 @@ class TerminalBrowserTest(unittest.TestCase):
         finally:
             Handler.input_delay = 0
 
+    def test_screenshot_lock_keypad_and_function_keys(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.goto(self.url + '#page=remote')
+            page.locator('#remoteMode').filter(has_text='切换截图模式').click()
+            page.locator('#remoteImage').wait_for(state='visible')
+            frame = page.locator('#remoteFrame')
+            frame.focus()
+            keys = [
+                ('CapsLock', 'CapsLock', 'Caps_Lock'),
+                ('KeyA', 'A', 'a'),
+                ('NumLock', 'NumLock', 'Num_Lock'),
+                ('Numpad1', '1', 'KP_End'),
+                ('Numpad1', 'End', 'KP_End'),
+                ('NumpadAdd', '+', 'KP_Add'),
+                ('NumpadEnter', 'Enter', 'KP_Enter'),
+                ('PrintScreen', 'PrintScreen', 'Print'),
+                ('ScrollLock', 'ScrollLock', 'Scroll_Lock'),
+                ('Pause', 'Pause', 'Pause'),
+                ('ContextMenu', 'ContextMenu', 'Menu'),
+                ('F5', 'F5', 'F5'),
+                ('ArrowLeft', 'ArrowLeft', 'Left'),
+            ]
+            POSTS.clear()
+            frame.evaluate('''(frame, keys) => {
+                for (const [code, key] of keys) {
+                    const types = code === 'PrintScreen' ? ['keyup'] : ['keydown', 'keyup'];
+                    for (const type of types) frame.dispatchEvent(new KeyboardEvent(type, {
+                        code, key, bubbles: true, cancelable: true, modifierCapsLock: true,
+                    }));
+                }
+            }''', keys)
+            page.wait_for_timeout(600)
+            edges = [(body['phase'], body['key']) for endpoint, body in POSTS
+                     if endpoint == 'remote/input' and body.get('action') == 'keyboard']
+            self.assertEqual(edges, [(phase, key) for _, _, key in keys for phase in ('down', 'up')])
+            browser.close()
+
+    def test_screenshot_fullscreen_excludes_letterbox_and_hover_keeps_editor_focus(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 900, 'height': 1050})
+            page.goto(self.url + '#page=remote')
+            page.locator('#remoteMode').filter(has_text='切换截图模式').click()
+            image = page.locator('#remoteImage')
+            image.wait_for(state='visible')
+            page.locator('#inputText').fill('keep this focus')
+            bounds = image.bounding_box()
+            page.mouse.move(bounds['x'] + 30, bounds['y'] + 30)
+            self.assertEqual(page.evaluate('document.activeElement.id'), 'inputText')
+            page.locator('#fullscreenRemote').click()
+            page.wait_for_function('document.fullscreenElement?.id === "remoteViewCard"')
+            box = image.evaluate('''image => {
+                const r = image.getBoundingClientRect();
+                return {x: r.x, y: r.y, width: r.width, height: r.height,
+                        drawnHeight: image.naturalHeight * Math.min(r.width / image.naturalWidth, r.height / image.naturalHeight)};
+            }''')
+            POSTS.clear()
+            center_x = box['x'] + box['width'] / 2
+            first_pixel = box['y'] + (box['height'] - box['drawnHeight']) / 2
+            page.mouse.click(center_x, first_pixel + box['drawnHeight'] / 4)
+            page.mouse.click(center_x, box['y'] + 100)
+            page.wait_for_timeout(500)
+            downs = [body for route, body in POSTS if route == 'remote/input' and body.get('phase') == 'down']
+            self.assertEqual(len(downs), 1)
+            self.assertEqual(downs[0]['y'], 270)
+            browser.close()
+
+    def test_screenshot_input_recovers_without_replaying_clicks_or_hiding_failure(self):
+        original = Handler.input_stream
+        Handler.input_stream = lambda self: self.send_error(503)
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page()
+                page.goto(self.url + '#page=remote')
+                page.locator('#remoteMode').filter(has_text='切换截图模式').click()
+                image = page.locator('#remoteImage')
+                image.wait_for(state='visible')
+                status = page.locator('#remoteStatus')
+                status.filter(has_text='无法连接截图键鼠').wait_for()
+                POSTS.clear()
+                image.click()
+                with page.expect_response(lambda response: '/remote/screen' in response.url):
+                    page.locator('#refreshScreen').click()
+                self.assertIn('无法连接截图键鼠', status.inner_text())
+                self.assertFalse(any(body.get('phase') == 'down' for _, body in POSTS))
+                Handler.input_stream = original
+                status.filter(has_text='截图键鼠已重新连接').wait_for()
+                self.assertFalse(any(body.get('phase') == 'down' for _, body in POSTS))
+                image.click()
+                status.filter(has_text='操作已发送').wait_for()
+                self.assertEqual(sum(body.get('phase') == 'down' for _, body in POSTS), 1)
+                browser.close()
+        finally:
+            Handler.input_stream = original
+
+    def test_screenshot_status_tracks_only_the_displayed_frame(self):
+        result = 'server-error'
+        pending = []
+
+        def capture(route):
+            if result == 'timeout':
+                pending.append(route)
+                return
+            if result == 'server-error':
+                route.fulfill(status=503, body='capture unavailable')
+                return
+            image = b'invalid image' if result == 'invalid' else screen_fixture()
+            route.fulfill(body=image, content_type='image/png')
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page()
+            page.clock.install()
+            page.route('**/api/v1/terminal/remote/screen', capture)
+            page.goto(self.url + '#page=remote')
+            page.locator('#remoteMode').filter(has_text='切换截图模式').click()
+            status = page.locator('#screenshotStatus')
+            image = page.locator('#remoteImage')
+            refresh = page.locator('#refreshScreen')
+            status.filter(has_text='截图读取失败（HTTP 503），尚未收到画面').wait_for()
+            self.assertTrue(image.is_hidden())
+            self.assertEqual(page.locator('#remotePlaceholder').inner_text(), '暂无可显示的截图')
+
+            result = 'ok'
+            refresh.click()
+            status.filter(has_text='当前画面接收于').wait_for()
+            self.assertGreater(image.evaluate('img => img.naturalWidth'), 0)
+            previous_frame = image.get_attribute('src')
+            page.locator('#fullscreenRemote').click()
+            page.wait_for_function('document.fullscreenElement?.id === "remoteViewCard"')
+
+            result = 'timeout'
+            refresh.click()
+            status.filter(has_text='正在刷新，当前显示上一帧').wait_for()
+            page.clock.fast_forward(10_100)
+            status.filter(has_text='截图刷新超时，当前显示上一帧').wait_for()
+            pending.pop().abort()
+            self.assertEqual(image.get_attribute('src'), previous_frame)
+            self.assertTrue(image.is_visible())
+
+            result = 'invalid'
+            refresh.click()
+            status.filter(has_text='截图无法解码，当前显示上一帧').wait_for()
+            self.assertEqual(image.get_attribute('src'), previous_frame)
+            self.assertGreater(image.evaluate('img => img.naturalWidth'), 0)
+
+            result = 'ok'
+            refresh.click()
+            status.filter(has_text='当前画面接收于').wait_for()
+            self.assertNotEqual(image.get_attribute('src'), previous_frame)
+            self.assertGreater(image.evaluate('img => img.naturalWidth'), 0)
+            page.locator('#remoteMode').click()
+            self.assertTrue(status.is_hidden())
+            browser.close()
+
     def test_unified_remote_workflow_desktop_and_mobile(self):
         artifacts = Path(__file__).parent / 'artifacts-terminal-ui-20261019'
         artifacts.mkdir(exist_ok=True)
@@ -1142,18 +1570,21 @@ class TerminalBrowserTest(unittest.TestCase):
                 self.assertEqual(page.locator('#inputText').input_value(), '保留的输入草稿')
                 page.locator('#sendText').click()
                 page.wait_for_function("document.getElementById('inputText').value === ''")
-                self.assertEqual([body for endpoint, body in POSTS if endpoint == 'input' and 'text' in body], [{'text': '保留的输入草稿'}])
+                sent_text = [body for endpoint, body in POSTS if endpoint == 'input' and 'text' in body]
+                self.assertEqual([body['text'] for body in sent_text], ['保留的输入草稿'])
                 page.locator('[data-key="ctrl+alt+s"]').click()
                 page.wait_for_function("!document.getElementById('clearInput').disabled")
                 shortcuts = [body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('key') == 'ctrl+alt+s']
                 self.assertEqual([(body['action'], body['key']) for body in shortcuts], [('key', 'ctrl+alt+s')])
                 self.assertTrue(shortcuts[0]['session'])
+                self.assertEqual(sent_text[0]['session'], shortcuts[0]['session'])
                 page.locator('[data-key="Return"]').click()
                 page.wait_for_function("!document.getElementById('clearInput').disabled")
                 page.locator('#clearInput').click()
                 page.wait_for_function("document.getElementById('inputStatus').textContent.includes('已清空')")
                 self.assertEqual(len([body for endpoint, body in POSTS if endpoint == 'remote/input' and body.get('key') == 'Return']), 1)
-                self.assertEqual(len([body for endpoint, body in POSTS if endpoint == 'input' and body.get('action') == 'clear']), 1)
+                clear_sessions = [body['session'] for endpoint, body in POSTS if endpoint == 'input' and body.get('action') == 'clear']
+                self.assertEqual(clear_sessions, [sent_text[0]['session']])
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
                 page.locator('#remoteImage').wait_for(state='visible')
                 if width > 700:

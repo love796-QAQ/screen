@@ -156,6 +156,9 @@ func (s *service) remoteInputStream(w http.ResponseWriter, r *http.Request, inte
 }
 
 func (s *service) applyRemoteStreamInput(ctx context.Context, req remoteInputRequest) error {
+	if req.CapsLock != nil && (req.Action != "keyboard" || req.Phase != "down" || len(req.Key) != 1 || req.Key[0] < 'a' || req.Key[0] > 'z') {
+		return fmt.Errorf("invalid keyboard lock state")
+	}
 	if req.Action == "heartbeat" {
 		if remotePointerOwner == req.Session && len(remotePointerHeld) > 0 {
 			refreshRemotePointerLease(req.Session)
@@ -199,6 +202,11 @@ func (s *service) applyRemoteStreamInput(ctx context.Context, req remoteInputReq
 			}
 			if len(remoteKeyboardHeld) >= 64 || !remoteInputRateAllowed() {
 				return fmt.Errorf("remote action rate limited")
+			}
+			if req.CapsLock != nil && !remoteKeyboardHeld["Caps_Lock"] {
+				if err := syncRemoteCapsLock(ctx, *req.CapsLock); err != nil {
+					return fmt.Errorf("无法同步远程大写锁定状态")
+				}
 			}
 			// Record before execution: a failed command may already have reached X.
 			remoteKeyboardHeld[req.Key] = true

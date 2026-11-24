@@ -14,7 +14,7 @@ import time
 import weakref
 import uuid
 from typing import NamedTuple
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -61,8 +61,19 @@ button {
   min-height: 30px;
   box-shadow: none;
 }
-button:hover { background-color: #f5f8fc; border-color: #b9c7d9; }
+button:hover, button:focus { background-color: #f5f8fc; border-color: #b9c7d9; }
 button:disabled { background-image: none; background-color: #f7f9fc; color: #a1abba; border-color: #e5eaf1; }
+/* Keep focus feedback in the control's background or border. GTK's theme
+ * also draws a dotted outline on plain buttons and compound form controls. */
+button:focus, combobox:focus, entry:focus, radiobutton:focus, menuitem:focus {
+  outline: none;
+  outline-width: 0;
+  box-shadow: none;
+}
+radiobutton:focus {
+  background-color: #eef4fd;
+  border-radius: 8px;
+}
 window, window.settings-window, window.dialog-window {
   /* The X11 Shape mask below removes the outside pixels. Keep the GTK
      drawable opaque so anti-aliased CSS corners blend with the panel instead
@@ -107,7 +118,7 @@ window, window.settings-window, window.dialog-window {
   background-color: #d5e5fc;
 }
 .back-link {background-image:none;background-color:transparent;border:0;color:#2e6fce;padding:6px 8px;min-height:28px;}
-.back-link:hover {background-color:#eef4fd;border:0;}
+.back-link:hover, .back-link:focus {background-color:#eef4fd;border:0;}
 .settings-shell { padding: 20px 22px; }
 .settings-shell .icon-badge { min-width: 36px; min-height: 36px; border-radius: 18px; }
 .settings-shell .glyph { font-size: 20px; }
@@ -135,7 +146,7 @@ window, window.settings-window, window.dialog-window {
   background-color: #ffffff;
   color: #182334;
 }
-.card:hover {
+.card:hover, .card:focus {
   border-color: #a8c7f2;
   background-color: #f9fbff;
 }
@@ -222,20 +233,6 @@ window, window.settings-window, window.dialog-window {
 .primary-button:hover, .primary-button:focus {
   background-color: #245eaf;
 }
-/* GTK draws an extra native focus ring around clicked buttons.  The panels
- * already provide their own borders and active/hover feedback, so suppress
- * only that ring while keeping the :active visual response intact. */
-.settings-nav:focus,
-.card:focus,
-.option-card:focus,
-.close-button:focus,
-.secondary-button:focus,
-.dialog-ok:focus,
-.primary-button:focus {
-  outline: none;
-  outline-width: 0;
-  box-shadow: none;
-}
 .network-scroll {
   background-color: transparent;
   border: 0;
@@ -271,6 +268,10 @@ progressbar progress { min-height: 7px; background-color: #2e6fce; background-im
   border-radius: 12px;
   background-color: #f8fafc;
 }
+.wifi-row.selected {
+  border-color: #78a5df;
+  background-color: #f0f6ff;
+}
 .wifi-current {
   min-height: 42px;
   padding: 0 12px;
@@ -295,7 +296,7 @@ progressbar progress { min-height: 7px; background-color: #2e6fce; background-im
   background-image: none;
   background-color: #ffffff;
 }
-.wifi-nearby-row:hover { background-color: #f5f8fc; }
+.wifi-nearby-row:hover, .wifi-nearby-row:focus { background-color: #f5f8fc; }
 .wifi-nearby-row.selected {
   border-color: #78a5df;
   background-color: #f0f6ff;
@@ -306,7 +307,6 @@ progressbar progress { min-height: 7px; background-color: #2e6fce; background-im
   border-radius: 12px;
   background-color: #f8fbff;
 }
-.wifi-action:focus, .wifi-nearby-row:focus { outline: none; box-shadow: none; }
 .network-card {
   padding: 14px 16px;
   border: 1px solid #e0e7f0;
@@ -400,11 +400,12 @@ menu menuitem {
   min-height: 34px;
   padding: 5px 10px;
 }
-menu menuitem:hover {
-  background-color: #f0f6ff;
-}
-menu menuitem:selected,
 menu menuitem:hover,
+menu menuitem:focus,
+menu menuitem:selected {
+  background-color: #f0f6ff;
+  color: #26364b;
+}
 menu menuitem label,
 combobox cellview:selected {
   color: #26364b;
@@ -422,7 +423,7 @@ combobox cellview:selected {
   background-color: #ffffff;
   color: #1d2a3b;
 }
-.option-card:hover, .network-row:hover {
+.option-card:hover, .option-card:focus, .network-row:hover, .network-row:focus {
   border-color: #a8c7f2;
   background-color: #f9fbff;
 }
@@ -898,6 +899,8 @@ def close_window(window, *_args):
 
 class SettingsPage(Gtk.Box):
     """A settings route: content belongs to the single Settings window."""
+    scroll_page = True
+
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.get_style_context().add_class("settings-page")
@@ -1008,10 +1011,12 @@ class InfoWindow(SettingsPage):
         return False
 
 
-def _command_text(args):
+def _command_text(args, *, required=False):
     try:
-        result = subprocess.run(args, capture_output=True, text=True, check=False)
-    except OSError:
+        result = subprocess.run(args, capture_output=True, text=True, check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        if required:
+            raise
         return ""
     return result.stdout.strip()
 
@@ -1034,7 +1039,7 @@ def collect_network_status():
     # populating its device details. Keep the interface/IP pair as the
     # primary information, just as the previous status view did.
     address_re = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)\b")
-    for line in _command_text(["ip", "-o", "-4", "addr", "show", "scope", "global"]).splitlines():
+    for line in _command_text(["ip", "-o", "-4", "addr", "show", "scope", "global"], required=True).splitlines():
         match = address_re.match(line)
         if not match:
             continue
@@ -1072,7 +1077,7 @@ def collect_network_status():
         if profile and profile.mode == "ap":
             del interfaces[device]
             continue
-        if profile and _is_infrastructure_wifi_mode(profile.mode):
+        if profile and _is_infrastructure_wifi_mode(profile.mode) and read_wifi_link(device).state == 'connected':
             info["role"] = "已连接 Wi‑Fi"
         for line in _command_text(["nmcli", "-g", "IP4.DNS", "device", "show", device]).splitlines():
             value = line.strip()
@@ -1101,6 +1106,9 @@ def collect_network_status():
 class NetworkStatusWindow(SettingsPage):
     def __init__(self, parent):
         super().__init__()
+        self._closed = False
+        self._reading = False
+        self._snapshot = None
         self.set_title("当前网络状态")
         self.set_resizable(False)
         self.set_decorated(False)
@@ -1119,23 +1127,59 @@ class NetworkStatusWindow(SettingsPage):
         title.get_style_context().add_class("dialog-title")
         panel.pack_start(title, False, False, 0)
 
-        interfaces, system_dns = collect_network_status()
-        # A single interface fits comfortably without a large empty viewport;
-        # reserve the taller size only when several cards may need scrolling.
-        self.set_default_size(640, 400 if len(interfaces) <= 1 else 520)
-        summary = Gtk.Label(
-            label="检测到 %d 个活动网卡；内容较多时可滚动查看" % len(interfaces)
-            if interfaces
-            else "暂未检测到活动的 IPv4 网卡"
-        )
-        summary.set_xalign(0)
-        summary.set_margin_top(7)
-        summary.get_style_context().add_class("dialog-text")
-        panel.pack_start(summary, False, False, 0)
+        self.summary = Gtk.Label(label="正在读取网络状态…")
+        self.summary.set_xalign(0)
+        self.summary.set_margin_top(7)
+        self.summary.get_style_context().add_class("dialog-text")
+        panel.pack_start(self.summary, False, False, 0)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.content.set_margin_top(16)
+        panel.pack_start(self.content, False, False, 0)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        content.set_margin_top(16)
+        self.connect("key-press-event", self.on_key_press)
+        self.connect("delete-event", close_window)
+        self.connect("destroy", self.stop_status_polling)
+        self._poll_source = GLib.timeout_add_seconds(2, self.poll_status)
 
+    def on_page_shown(self):
+        self.refresh_status()
+
+    def poll_status(self):
+        if self.get_visible():
+            self.refresh_status()
+        return True
+
+    def stop_status_polling(self, *_args):
+        self._closed = True
+        GLib.source_remove(self._poll_source)
+
+    def refresh_status(self):
+        if self._closed or self._reading:
+            return
+        self._reading = True
+
+        def worker():
+            try:
+                snapshot = collect_network_status()
+            except (OSError, subprocess.SubprocessError):
+                snapshot = None
+            GLib.idle_add(self.render_status, snapshot)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def render_status(self, snapshot):
+        self._reading = False
+        if self._closed or (snapshot is not None and snapshot == self._snapshot):
+            return False
+        self._snapshot = snapshot
+        content = self.content
+        for child in content.get_children():
+            child.destroy()
+        if snapshot is None:
+            self.summary.set_text('暂无法读取当前网络状态')
+            return False
+        interfaces, system_dns = snapshot
+        self.summary.set_text("检测到 %d 个活动网卡" % len(interfaces) if interfaces else "暂未检测到活动的 IPv4 网卡")
         if not interfaces:
             empty = Gtk.Label(label="请检查网线、Wi‑Fi 或 DHCP 配置。")
             empty.set_xalign(0)
@@ -1152,24 +1196,8 @@ class NetworkStatusWindow(SettingsPage):
                 note.get_style_context().add_class("network-note")
                 content.pack_start(note, False, False, 0)
 
-        # Do not show a fixed-height empty scrolling viewport for the common
-        # one-NIC case. With multiple cards, keep the bounded scrolling area
-        # so the dialog remains usable on smaller displays.
-        if len(interfaces) <= 1:
-            panel.pack_start(content, False, False, 0)
-        else:
-            scroll = Gtk.ScrolledWindow()
-            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
-            scroll.set_shadow_type(Gtk.ShadowType.NONE)
-            scroll.set_min_content_height(330)
-            scroll.set_margin_top(16)
-            scroll.get_style_context().add_class("network-scroll")
-            content.set_margin_top(0)
-            scroll.add(content)
-            panel.pack_start(scroll, True, True, 0)
-
-        self.connect("key-press-event", self.on_key_press)
-        self.connect("delete-event", close_window)
+        content.show_all()
+        return False
 
     @staticmethod
     def simple_row(key, value):
@@ -1359,15 +1387,17 @@ class Settings(Gtk.Window):
         if self._closing or page._page_destroyed:
             return
         if page.get_parent() is None:
-            # The scroll viewport bounds long forms to the fixed card.
-            scroll = Gtk.ScrolledWindow()
-            scroll.get_style_context().add_class("settings-route")
-            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
-            scroll.add(page)
-            self.stack.add_named(scroll, str(id(page)))
-            page.route_container = scroll
+            route = page
+            if page.scroll_page:
+                # List pages already own their viewport and keep controls outside it.
+                route = Gtk.ScrolledWindow()
+                route.get_style_context().add_class("settings-route")
+                route.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
+                route.add(page)
+            self.stack.add_named(route, str(id(page)))
+            page.route_container = route
             self.pages.append(page)
-            Gtk.Widget.show_all(scroll)
+            Gtk.Widget.show_all(route)
         self.stack.set_visible_child(page.route_container)
         self.stack.queue_draw()
         self.set_default(getattr(page, "default_widget", None))
@@ -1407,7 +1437,7 @@ class Settings(Gtk.Window):
             if isinstance(page, WifiChooser) and page.dismiss_password_editor():
                 return
             if isinstance(page, SavedWifiWindow):
-                page.hide_manager()
+                page.go_back()
             else:
                 page.destroy()
 
@@ -1442,8 +1472,10 @@ class Settings(Gtk.Window):
         current = self.active_page()
         if current is not None and ((action == "url" and current is self.url_window) or (action == "network" and current is self.network_window)):
             return
+        wifi = current.chooser if isinstance(current, SavedWifiWindow) else current
         if isinstance(current, NetworkConfirmationWindow) or (
-            isinstance(current, WifiChooser) and current.password_editor and current.password_editor.confirmation
+            isinstance(wifi, WifiChooser) and (wifi.pending_confirmation or
+                                               wifi.password_editor and wifi.password_editor.confirmation)
         ):
             return
         # Leaving a category disposes its routes and async callbacks together.
@@ -1616,22 +1648,32 @@ class SystemUpdatePage(SettingsPage):
         threading.Thread(target=worker, daemon=True).start()
         return False
 
-    def confirm_install(self):
-        if self._request_busy or not (self.value.get('available') and self.value.get('availableVersion') and self.value.get('downloaded')):
-            return
-        SystemUpdateConfirmPage(self, self.value.get('availableVersion', '')).show_all()
+    def install_request(self):
+        version = self.value.get('availableVersion')
+        source = self.value.get('source') or ''
+        digest = self.value.get('packageSha256') or ''
+        if not (self.value.get('available') and version and self.value.get('downloaded')):
+            return None
+        if source == 'local' and not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+            return None
+        return {'version': version, 'source': source, 'packageSha256': digest}
 
-    def install_confirmed(self, expected_version=None):
-        if expected_version and expected_version != self.value.get('availableVersion'):
-            self.status.set_text('可用版本已变化，请重新确认安装。')
+    def confirm_install(self):
+        request = self.install_request()
+        if not self._request_busy and request:
+            SystemUpdateConfirmPage(self, request).show_all()
+
+    def install_confirmed(self, expected):
+        if self._request_busy:
             return False
-        if self._request_busy or not (self.value.get('available') and self.value.get('availableVersion') and self.value.get('downloaded')):
+        if self.install_request() != expected:
+            self.status.set_text('可用版本或升级包已变化，请重新确认安装。')
             return False
         self._request_busy = True
         self._render_buttons()
         def worker():
             try:
-                value = terminal_network_request('updates/install', {'version': self.value['availableVersion']})
+                value = terminal_network_request('updates/install', expected)
                 error = value.get('error', '') if isinstance(value, dict) else '更新服务返回了无效数据'
             except Exception as exc:
                 value, error = self.value, str(exc) or '无法连接更新服务'
@@ -1648,6 +1690,10 @@ class SystemUpdatePage(SettingsPage):
         if isinstance(value, dict):
             self.value = value
         if error:
+            self.value = {}
+            self.current.set_text('当前版本：暂无法读取')
+            self.available.set_text('可用版本：暂无法确认')
+            self.notes.set_text('')
             self.status.set_text('更新服务暂不可用：' + error)
         else:
             self.current.set_text('当前版本：' + str(self.value.get('currentVersion') or '未知'))
@@ -1667,8 +1713,10 @@ class SystemUpdatePage(SettingsPage):
             self.progress.set_fraction(max(0.0, min(1.0, fraction)))
             self.progress.set_text('%d%%' % round(max(0.0, min(100.0, fraction * 100))))
             phase = self.value.get('phase') or self.value.get('status') or 'idle'
-            messages = {'idle': '系统已是最新版本', 'checking': '正在检查更新…', 'available': '发现新版本，可下载', 'downloading': '正在下载更新…', 'downloaded': '更新包已下载，可安装', 'installing': '正在安装更新，大屏将短暂中断…', 'succeeded': '系统更新完成', 'failed': '更新失败', 'rolled_back': '更新未完成，系统已回滚'}
-            self.status.set_text(self.value.get('message') or messages.get(phase, str(phase)))
+            messages = {'idle': '尚未检查更新', 'checking': '正在检查更新…', 'available': '发现新版本，可下载', 'downloading': '正在下载更新…', 'downloaded': '更新包已下载，可安装', 'installing': '正在安装更新，大屏将短暂中断…', 'succeeded': '系统更新完成', 'failed': '更新失败', 'rolled_back': '更新未完成，系统已回滚'}
+            needs_recheck = available and self.value.get('downloaded') and self.value.get('source') == 'local' and not self.install_request()
+            self.status.set_text('请重新上传本地升级包后确认安装。' if needs_recheck else
+                                 self.value.get('message') or messages.get(phase, str(phase)))
         self._render_buttons()
         return False
 
@@ -1681,21 +1729,22 @@ class SystemUpdatePage(SettingsPage):
         downloaded = bool(self.value.get('downloaded'))
         self.buttons['check'].set_sensitive(not busy)
         self.buttons['download'].set_sensitive(not busy and available and not downloaded)
-        self.buttons['install'].set_sensitive(not busy and available and downloaded)
+        self.buttons['install'].set_sensitive(not busy and bool(self.install_request()))
         self.buttons['cancel'].set_sensitive(status == 'downloading' or phase == 'downloading' or (self._request_busy and self._active_action == 'download'))
         self.buttons['cancel'].set_visible(self.buttons['cancel'].get_sensitive())
 
 
 class SystemUpdateConfirmPage(SettingsPage):
-    def __init__(self, parent, version):
+    def __init__(self, parent, request):
         super().__init__()
-        self.version = version
+        self.request = request
         self.set_transient_for(parent)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         panel.get_style_context().add_class('dialog-panel'); self.add(panel)
         title = Gtk.Label(label='确认安装更新'); title.set_xalign(0)
         title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
-        message = Gtk.Label(label='将安装版本 %s。安装会短暂中断大屏，并保留现有配置。现在继续吗？' % version)
+        source = '本地上传的' if request['source'] == 'local' else ''
+        message = Gtk.Label(label='将安装%s版本 %s。安装会短暂中断大屏，并保留现有配置。现在继续吗？' % (source, request['version']))
         message.set_xalign(0); message.set_line_wrap(True); message.get_style_context().add_class('dialog-text')
         panel.pack_start(message, False, False, 0)
         actions = Gtk.Box(spacing=8); actions.set_halign(Gtk.Align.END)
@@ -1709,7 +1758,7 @@ class SystemUpdateConfirmPage(SettingsPage):
         parent = self.route_parent
         self.destroy()
         if isinstance(parent, SystemUpdatePage) and not parent._page_destroyed:
-            parent.install_confirmed(self.version)
+            parent.install_confirmed(self.request)
 
 
 class UrlEditor(SettingsPage):
@@ -1868,16 +1917,10 @@ class UrlEditor(SettingsPage):
             self.destroy()
 
     def save(self, _button):
-        value = self.entry.get_text().strip()
         try:
-            parsed = urlsplit(value)
-            port = parsed.port
-            valid = not value or (parsed.scheme in ('http', 'https') and bool(parsed.hostname)
-                                  and not any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value))
-        except ValueError:
-            valid = False
-        if not valid:
-            self.error.set_text("请输入包含有效主机名的完整 http:// 或 https:// 地址")
+            value = validate_settings_address('kiosk', self.entry.get_text())
+        except RuntimeError as error:
+            self.error.set_text(str(error))
             return
         try:
             with open("/var/lib/screen-kiosk/kiosk-url", "w", encoding="utf-8") as url_file:
@@ -1941,39 +1984,19 @@ class BrowserMaintenancePage(UrlEditor):
         panel.pack_end(back, False, False, 0)
 
 
-def wifi_device():
+def wifi_device(*, check=False):
     result = subprocess.run(
         ["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"],
         capture_output=True,
         text=True,
         timeout=8,
+        check=check,
     )
     for line in result.stdout.splitlines():
         device, _, kind = line.partition(":")
         if kind == "wifi" and device:
             return device
     return ""
-
-
-def _split_nmcli_fields(line):
-    """Split nmcli's colon-separated output while honoring backslash escapes."""
-    fields, value = [], []
-    escaped = False
-    for char in line:
-        if escaped:
-            value.append(char)
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif char == ":":
-            fields.append("".join(value))
-            value = []
-        else:
-            value.append(char)
-    if escaped:
-        value.append("\\")
-    fields.append("".join(value))
-    return fields
 
 
 def _is_infrastructure_wifi_mode(mode):
@@ -2010,41 +2033,100 @@ def active_wifi_profile(device):
     return ActiveWifiProfile(profile_uuid, mode.stdout.strip())
 
 
-def parse_wifi_scan(output):
-    networks = {}
-    for line in output.splitlines():
-        fields = _split_nmcli_fields(line)
-        if len(fields) < 4 or not fields[1]:
-            continue
-        active, ssid, signal, security = fields[:4]
+class WifiLink(NamedTuple):
+    state: str
+    uuid: str = ''
+    ssid: str = ''
+
+
+def read_wifi_link(device):
+    """Read the live device state without using scan or connection job results."""
+    try:
+        device = device or wifi_device(check=True)
+        if not device:
+            return WifiLink('missing')
+        status = subprocess.run(
+            ['nmcli', '-t', '--escape', 'no', '-f', 'GENERAL.STATE,GENERAL.CON-UUID,IP4.ADDRESS',
+             'device', 'show', device],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        fields = dict(line.split(':', 1) for line in status.stdout.splitlines() if ':' in line)
+        state = int(fields.get('GENERAL.STATE', '').partition(' ')[0])
+        profile_uuid = fields.get('GENERAL.CON-UUID', '')
+        if profile_uuid == '--':
+            profile_uuid = ''
+        if 40 <= state <= 60:
+            return WifiLink('connecting', profile_uuid)
+        if 70 <= state <= 90:
+            return WifiLink('configuring', profile_uuid)
+        if state == 110:
+            return WifiLink('disconnecting')
+        if state != 100:
+            return WifiLink('disconnected' if state else 'unknown')
+        if not profile_uuid:
+            return WifiLink('unknown')
+        profile = subprocess.run(
+            ['nmcli', '--escape', 'no', '-g', '802-11-wireless.mode,802-11-wireless.ssid',
+             'connection', 'show', 'uuid', profile_uuid],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        mode, ssid = profile.stdout.removesuffix('\n').split('\n', 1)
+        if mode == 'ap':
+            return WifiLink('hotspot')
+        if not _is_infrastructure_wifi_mode(mode):
+            return WifiLink('disconnected')
+        ipv4 = any(key.startswith('IP4.ADDRESS[') and value and value != '--'
+                   for key, value in fields.items())
+        return WifiLink('connected' if ipv4 else 'no_ipv4', profile_uuid, ssid)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return WifiLink('unknown')
+
+
+def wait_for_wifi_operation(operation, closed, on_progress=None):
+    token = operation.get('token')
+    if not token:
+        raise RuntimeError('无法读取此次 Wi-Fi 操作的状态。')
+    deadline = time.monotonic() + max(0, operation.get('expiresInSeconds', 90)) + 270
+    endpoint = 'network/confirm?token=' + quote(token, safe='')
+    stage = None
+    while not closed():
+        result = operation.get('result')
+        if result == 'connected':
+            return None
+        if result in ('forgotten', 'rolled_back'):
+            return operation
+        if result:
+            raise RuntimeError(operation.get('message') or '网络操作未完成。请查看当前网络状态。')
+        next_stage = (operation.get('operationStatus'), operation.get('confirmationRequired'))
+        if on_progress is not None and operation.get('pending') and next_stage != stage:
+            stage = next_stage
+            on_progress(operation)
+        if operation.get('pending') and operation.get('confirmationRequired') and operation.get('operationStatus') != 'recovering':
+            return operation
+        if not operation.get('pending') or time.monotonic() >= deadline:
+            raise RuntimeError('无法确认 Wi-Fi 连接结果，请查看当前网络状态。')
         try:
-            signal = max(0, min(100, int(signal)))
-        except ValueError:
-            signal = 0
-        current = active.strip() == '*'
-        previous = networks.get(ssid)
-        item = {'ssid': ssid, 'signal': signal, 'security': '' if security.strip() == '--' else security.strip(), 'active': current}
-        if previous:
-            strongest = item if signal > previous['signal'] else dict(previous)
-            strongest['active'] = current or previous['active']
-            item = strongest
-        networks[ssid] = item
-    return sorted(networks.values(), key=lambda item: (not item['active'], -item['signal'], item['ssid']))
+            operation = terminal_network_request(endpoint, timeout=5)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        time.sleep(1)
+    return None
 
 
 class PasswordEditor(Gtk.Box):
-    def __init__(self, parent, ssid, device, manual=False, secured=True, profile_uuid=None):
+    def __init__(self, parent, ssid, device, manual=False, secured=True, profile_uuid=None, replace_password=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.ssid, self.device, self.parent_window = ssid, device, parent
         self.manual, self.secured = manual, secured
         self.profile_uuid = profile_uuid
+        self.replace_password = replace_password
         self.confirmation = None
         self._closed = False
         self.connect('destroy', lambda *_: setattr(self, '_closed', True))
         self.get_style_context().add_class("wifi-inline-editor")
         self.form = panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.pack_start(panel, False, False, 0)
-        if profile_uuid:
+        if profile_uuid and not replace_password:
             notice = Gtk.Label(label="此网络已保存，可以直接连接。", xalign=0)
             notice.get_style_context().add_class("hint")
             panel.pack_start(notice, False, False, 0)
@@ -2091,7 +2173,7 @@ class PasswordEditor(Gtk.Box):
         cancel = Gtk.Button(label="取消")
         cancel.get_style_context().add_class("secondary-button")
         cancel.connect("clicked", lambda *_: parent.dismiss_password_editor())
-        connect = Gtk.Button(label="连接")
+        connect = Gtk.Button(label="使用新密码连接" if replace_password else "重新连接" if profile_uuid else "连接")
         connect.get_style_context().add_class("primary-button")
         connect.connect("clicked", self.connect_wifi)
         self.connect_button = connect
@@ -2100,7 +2182,7 @@ class PasswordEditor(Gtk.Box):
         panel.pack_end(footer, False, False, 0)
 
     def security_changed(self, *_args):
-        self.secured = self.secured_button.get_active() and not self.profile_uuid
+        self.secured = self.secured_button.get_active() and (not self.profile_uuid or self.replace_password)
         self.entry.set_no_show_all(not self.secured)
         self.entry.set_visible(self.secured)
         self.password_label.set_no_show_all(not self.secured)
@@ -2129,77 +2211,61 @@ class PasswordEditor(Gtk.Box):
         if self.secured and not (8 <= len(password.encode('utf-8')) <= 63 or re.fullmatch(r'[0-9a-fA-F]{64}', password)):
             self.show_status("密码应为 8–63 个字符，或 64 位十六进制密钥", error=True)
             return
-        if self.profile_uuid:
-            args = ["nmcli", "connection", "up", "uuid", self.profile_uuid, "ifname", self.device]
-        else:
-            args = ["nmcli", "device", "wifi", "connect", self.ssid, "ifname", self.device]
-            if self.manual:
-                args += ["hidden", "yes"]
-            if password:
-                args += ["password", password]
+        profile_uuid = self.profile_uuid or (self.parent_window.saved_ssids.get(self.ssid) if self.manual else None)
+        message = "正在连接…"
+        if self.replace_password:
+            message = "正在使用新密码连接…"
+        elif self.profile_uuid:
+            message = "正在重新连接…"
         self.parent_window.set_action_busy(True)
+        self.parent_window.set_wifi_progress(message, profile_uuid)
         self.form.set_sensitive(False)
-        self.show_status("正在连接…")
         def worker():
-            stage = "连接"
             try:
-                # With no pre-saved address, keep the normal NetworkManager connection path.
-                if not self.profile_uuid and os.path.isfile('/var/lib/screen-kiosk/wifi-ip-%s.json' % self.device):
+                if profile_uuid:
+                    operation = terminal_network_request('network/known-wifi', {
+                        'action': 'connect', 'uuid': profile_uuid, 'device': self.device, 'password': password,
+                    }, timeout=15)
+                else:
                     operation = terminal_network_request('network/apply', {
                         'device': self.device, 'type': 'wifi', 'mode': 'dhcp',
                         'ssid': self.ssid, 'password': password, 'hidden': self.manual,
-                        'autoConfirm': True, 'draftOnly': True,
+                        'autoConfirm': True,
                     }, timeout=15)
-                    if operation.get('pending'):
-                        GLib.idle_add(self._connect_finished, '', operation)
-                        return
-                result = subprocess.run(args, capture_output=True, text=True, timeout=25, check=False)
-                message = "" if result.returncode == 0 else "连接失败，请检查密码后重试"
-                if not message:
-                    stage = "保存自动连接设置"
-                    active = subprocess.run(
-                        ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", self.device],
-                        capture_output=True, text=True, timeout=5, check=False,
-                    )
-                    profile_uuid = active.stdout.strip()
-                    if not profile_uuid:
-                        message = "已连接，但无法确认并保存自动连接设置"
-                    else:
-                        saved = subprocess.run(
-                            ["nmcli", "connection", "modify", "uuid", profile_uuid,
-                             "connection.autoconnect", "yes"],
-                            capture_output=True, text=True, timeout=8, check=False,
-                        )
-                        if saved.returncode != 0:
-                            message = "已连接，但无法保存自动连接设置"
-            except (OSError, subprocess.TimeoutExpired):
-                message = stage + "超时，请检查网络状态后重试"
-            except (RuntimeError, ValueError) as exc:
-                message = str(exc)
-            GLib.idle_add(self._connect_finished, message)
+                confirmation = wait_for_wifi_operation(operation, lambda: self._closed,
+                                                       self.parent_window.queue_wifi_progress)
+                GLib.idle_add(self._connect_finished, '', confirmation)
+            except (OSError, RuntimeError, ValueError) as error:
+                GLib.idle_add(self._connect_finished, str(error))
         threading.Thread(target=worker, daemon=True).start()
 
     def _connect_finished(self, message, operation=None):
         if self._closed:
             return False
+        if operation and operation.get('result') == 'rolled_back':
+            message, operation = operation.get('message') or '网络接入已恢复。', None
         if message:
             self.parent_window.set_action_busy(False)
+            self.parent_window.finish_wifi_progress(message)
             self.form.set_sensitive(True)
             self.show_status(message, error=True)
+            self.parent_window.refresh_wifi_status()
             return False
         if operation:
             self.entry.set_text("")
             self.form.set_no_show_all(True)
             self.form.hide()
-            self.confirmation = NetworkConfirmationWindow(self, operation, on_done=self.confirmation_finished)
+            self.confirmation = NetworkConfirmationWindow(self, operation, on_done=self.confirmation_finished, inline=True)
             self.pack_start(self.confirmation, False, False, 0)
             self.parent_window.show_password_panel(self.confirmation, self.confirmation.buttons[-1])
             return False
         self.parent_window.set_action_busy(False)
-        self.parent_window.load_networks(connected_ssid=self.ssid)
+        self.parent_window.finish_wifi_progress()
+        self.parent_window.load_networks(connected_ssid=self.ssid, rescan=not self.replace_password)
         return False
 
     def confirmation_finished(self, confirmed):
+        verified = self.confirmation.verified_message
         self.confirmation.destroy()
         self.confirmation = None
         if confirmed:
@@ -2207,12 +2273,17 @@ class PasswordEditor(Gtk.Box):
         self.form.set_no_show_all(False)
         self.form.set_sensitive(True)
         self.parent_window.set_action_busy(False)
-        self.show_status("已恢复原配置。" if confirmed is False else "确认超时，正在恢复原配置。")
+        message = verified or "网络配置已恢复。"
+        self.parent_window.finish_wifi_progress(message)
+        self.parent_window.refresh_wifi_status()
+        self.show_status(message)
         self.parent_window.show_password_panel(self.form, self.entry if self.secured else self.connect_button)
         return False
 
 
 class WifiChooser(SettingsPage):
+    scroll_page = False
+
     def active_window(self):
         if self.saved_window.get_visible():
             return self.saved_window
@@ -2225,8 +2296,15 @@ class WifiChooser(SettingsPage):
         self.scan_busy = False
         self.scan_queued = False
         self.action_busy = False
+        self.parameters_loading = False
+        self.pending_confirmation = None
         self.password_editor = None
         self.selected_wifi_row = None
+        self.password_editor_button = None
+        self.wifi_progress_uuid = None
+        self.wifi_progress_active = False
+        self.wifi_link = None
+        self.wifi_link_poll_busy = False
         self.set_title("Wi-Fi")
         self.set_default_size(520, 520)
         self.set_position(Gtk.WindowPosition.CENTER)
@@ -2239,7 +2317,7 @@ class WifiChooser(SettingsPage):
         make_rounded_window(self, radius=20, inset=0)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("dialog-panel")
-        self.add(panel)
+        self.pack_start(panel, True, True, 0)
         heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         title = Gtk.Label(label="Wi-Fi")
         title.set_xalign(0)
@@ -2249,8 +2327,12 @@ class WifiChooser(SettingsPage):
         self.saved_button.get_style_context().add_class("wifi-action")
         self.saved_button.connect("clicked", self.open_saved_networks)
         heading.pack_end(self.saved_button, False, False, 0)
+        self.parameters_button = Gtk.Button(label="无线网络参数")
+        self.parameters_button.get_style_context().add_class("wifi-action")
+        self.parameters_button.connect("clicked", self.open_wifi_config)
+        heading.pack_end(self.parameters_button, False, False, 0)
         panel.pack_start(heading, False, False, 0)
-        self.current_connection_label = Gtk.Label(label="尚未连接Wi-Fi")
+        self.current_connection_label = Gtk.Label(label="正在读取 Wi-Fi 状态…")
         self.current_connection_label.set_xalign(0)
         self.current_connection_label.set_ellipsize(3)
         self.current_connection_label.set_max_width_chars(48)
@@ -2264,6 +2346,8 @@ class WifiChooser(SettingsPage):
         panel.pack_start(nearby_title, False, False, 0)
         self.status = Gtk.Label(label="正在扫描附近的 Wi‑Fi…")
         self.status.set_xalign(0)
+        self.status.set_line_wrap(True)
+        self.status.set_max_width_chars(46)
         self.status.set_margin_top(5)
         self.status.get_style_context().add_class("hint")
         panel.pack_start(self.status, False, False, 0)
@@ -2272,8 +2356,7 @@ class WifiChooser(SettingsPage):
         self.network_details = {}
         self.device = ''
         nearby_scroll = Gtk.ScrolledWindow()
-        nearby_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
-        nearby_scroll.set_min_content_height(230)
+        nearby_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         nearby_scroll.set_margin_top(10)
         nearby_scroll.get_style_context().add_class("network-scroll")
         nearby_scroll.add(self.nearby_box)
@@ -2301,6 +2384,117 @@ class WifiChooser(SettingsPage):
         self.connect("delete-event", close_window)
         self.connect("destroy", self.on_destroy)
         GLib.idle_add(self.load_networks)
+        self.status_poll_busy = False
+        self.saved_snapshot = None
+        self.wifi_status_poll = GLib.timeout_add_seconds(6, self.refresh_wifi_status)
+        self.wifi_link_poll = GLib.timeout_add(1000, self.refresh_live_wifi_status)
+        GLib.idle_add(self.read_initial_wifi_status)
+
+    def read_initial_wifi_status(self):
+        self.refresh_live_wifi_status()
+        return False
+
+    def refresh_live_wifi_status(self):
+        if self._closed:
+            return False
+        if self.wifi_link_poll_busy or not (self.get_visible() or self.saved_window.get_visible()):
+            return True
+        self.wifi_link_poll_busy = True
+        device = self.device
+
+        def worker():
+            GLib.idle_add(self.finish_live_wifi_status, device, read_wifi_link(device))
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def finish_live_wifi_status(self, device, link):
+        self.wifi_link_poll_busy = False
+        if self._closed or (device and self.device and device != self.device) or link == self.wifi_link:
+            return False
+        self.wifi_link = link
+        if link.state == 'connected':
+            message = '已连接：' + link.ssid if link.ssid else 'Wi-Fi 已连接'
+        else:
+            message = {
+                'missing': '未检测到无线网卡',
+                'unknown': '暂无法读取 Wi-Fi 连接状态',
+                'disconnected': '尚未连接 Wi-Fi',
+                'connecting': '正在接入 Wi-Fi…',
+                'configuring': '正在获取 Wi-Fi 地址…',
+                'no_ipv4': 'Wi-Fi 已接入，暂无 IPv4 地址',
+                'disconnecting': '正在断开 Wi-Fi…',
+                'hotspot': '尚未连接 Wi-Fi（维护热点已开启）',
+            }[link.state]
+        self.current_connection_label.set_text(message)
+        self.update_nearby_status()
+        for row in self.saved_window.rows.values():
+            if row._wifi_profile is not None:
+                self.update_saved_row(row, row._wifi_profile)
+        return False
+
+    def refresh_wifi_status(self):
+        if self._closed:
+            return False
+        if self.action_busy or self.scan_busy or self.status_poll_busy or not self.device:
+            return True
+        self.status_poll_busy = True
+        device, snapshot = self.device, self.saved_snapshot
+        def worker():
+            try:
+                saved = terminal_network_request('network/known-wifi?device=' + quote(device, safe=''), timeout=10)['networks']
+            except (OSError, RuntimeError, ValueError, KeyError):
+                saved = None
+            GLib.idle_add(self.finish_wifi_status_refresh, device, snapshot, saved)
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def finish_wifi_status_refresh(self, device, snapshot, saved):
+        self.status_poll_busy = False
+        if self._closed or self.scan_busy or self.action_busy or self.device != device or self.saved_snapshot is not snapshot:
+            return False
+        if saved is not None and (saved != snapshot or self.saved_window.rows.keys() != {item['uuid'] for item in saved}):
+            active = next((item for item in saved if item.get('active') and item.get('device', device) == device), {})
+            self.show_saved_networks(device, saved, active.get('uuid', ''))
+        return False
+
+    def update_nearby_status(self, active_ssid=None):
+        if self.wifi_link is not None:
+            active_ssid = self.wifi_link.ssid if self.wifi_link.state in ('connected', 'no_ipv4') else None
+        for row in self.nearby_box.get_children():
+            if hasattr(row, '_wifi_meta'):
+                name, meta, tags = row._wifi_meta
+                meta.set_text(' · '.join(tags + (['已保存'] if name in self.saved_ssids else []) +
+                                         (['当前连接'] if name == active_ssid else [])))
+
+    def set_wifi_progress(self, message, profile_uuid=None):
+        self.wifi_progress_uuid = profile_uuid
+        self.wifi_progress_active = True
+        self.status.set_text(message)
+        self.saved_window.status.set_text(message)
+        if self.password_editor is not None and not self.password_editor.confirmation:
+            self.password_editor.show_status(message)
+
+    def finish_wifi_progress(self, message=''):
+        if self.wifi_progress_active:
+            self.wifi_progress_uuid = None
+            self.wifi_progress_active = False
+            self.saved_snapshot = None
+        if message:
+            self.status.set_text(message)
+            self.saved_window.status.set_text(message)
+
+    def queue_wifi_progress(self, operation):
+        GLib.idle_add(self.update_wifi_operation_progress, operation)
+
+    def update_wifi_operation_progress(self, operation):
+        if self._closed or not self.wifi_progress_active:
+            return False
+        if operation.get('operationStatus') == 'recovering':
+            self.set_wifi_progress('正在恢复网络接入…', self.wifi_progress_uuid)
+        elif operation.get('pending') and operation.get('confirmationRequired') and not operation.get('applying'):
+            self.set_wifi_progress('等待确认网络更改…', self.wifi_progress_uuid)
+        return False
 
     def open_saved_networks(self, *_args):
         if self._closed or self.action_busy:
@@ -2309,17 +2503,47 @@ class WifiChooser(SettingsPage):
         self.saved_window.show_all()
         self.saved_window.present()
 
-    def close_saved_networks(self):
-        if self.saved_window.get_visible():
-            self.saved_window.hide_manager()
-        elif not self._closed and self.get_visible():
-            self.present()
+    def open_wifi_config(self, *_args):
+        if self._closed or self.action_busy or self.parameters_loading or not self.get_visible():
+            return
+        self.parameters_loading = True
+        self.parameters_button.set_sensitive(False)
 
-    def load_networks(self, connected_ssid=None):
+        def worker():
+            try:
+                device = wifi_device(check=True)
+                if not device:
+                    GLib.idle_add(self.wifi_config_loaded, None, '没有可用网卡', '未检测到无线网卡。')
+                    return
+                result = terminal_network_request('network/known-wifi?device=' + quote(device, safe=''), timeout=6)
+                profiles = result['networks']
+                profile = active_wifi_profile(device)
+                active_uuid = profile.uuid if profile and _is_infrastructure_wifi_mode(profile.mode) else ''
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+                GLib.idle_add(self.wifi_config_loaded, None, '无法读取 Wi‑Fi 配置', '请稍后重新打开无线网络参数。')
+                return
+            GLib.idle_add(self.wifi_config_loaded, (device, profiles, active_uuid, result.get('ipDraft')))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def wifi_config_loaded(self, config, title='', message=''):
+        self.parameters_loading = False
+        if self._closed:
+            return False
+        self.parameters_button.set_sensitive(not self.action_busy)
+        if self.action_busy or not self.get_visible():
+            return False
+        if config is None:
+            InfoWindow(self, title, message, error=True).show_all()
+        else:
+            NetworkConfigWindow(self, *config).show_all()
+        return False
+
+    def load_networks(self, connected_ssid=None, *, rescan=True):
         if self._closed or self.action_busy:
             return False
         if self.scan_busy:
-            self.scan_queued = True
+            self.scan_queued = self.scan_queued or rescan
             return False
         self.dismiss_password_editor(restore_focus=False)
         self.scan_busy = True
@@ -2331,95 +2555,92 @@ class WifiChooser(SettingsPage):
             row.set_sensitive(False)
         cached = None
         message = ""
-        if connected_ssid is None:
+        if connected_ssid is not None:
+            message = "“%s”的连接操作已完成。" % connected_ssid
+        if rescan and connected_ssid is None:
             self.status.set_text("正在扫描附近的 Wi‑Fi…")
         else:
-            cached = [dict(item, active=name == connected_ssid) for name, item in self.network_details.items()]
-            message = "已连接到“%s”。" % connected_ssid
-            self.status.set_text(message)
-        # `nmcli ... --rescan yes` may take several seconds. Run it away from
-        # GTK's main loop. An inline connection only refreshes saved profiles.
+            cached = list(self.network_details.values())
+            self.status.set_text(message or '正在刷新已保存的网络…')
         threading.Thread(target=self.scan_networks, args=(cached, message), daemon=True).start()
         return False
 
     def scan_networks(self, cached=None, message=""):
-        saved = []
-        device = ""
-        active_uuid = ""
         try:
             device = wifi_device()
-            profiles = subprocess.run(
-                ["nmcli", "-t", "-f", "UUID,TYPE,NAME", "connection", "show"],
-                capture_output=True, text=True, timeout=8, check=False,
-            )
-            for line in profiles.stdout.splitlines():
-                fields = _split_nmcli_fields(line)
-                if len(fields) >= 3 and fields[1] == "802-11-wireless":
-                    mode_result = subprocess.run(
-                        ["nmcli", "--escape", "no", "-g", "802-11-wireless.mode",
-                         "connection", "show", "uuid", fields[0]],
-                        capture_output=True, text=True, timeout=3, check=False,
-                    )
-                    if mode_result.returncode != 0:
-                        continue
-                    mode = mode_result.stdout.strip()
-                    # Empty mode is NetworkManager's infrastructure default.
-                    if not _is_infrastructure_wifi_mode(mode):
-                        continue
-                    ssid_result = subprocess.run(
-                        ["nmcli", "--escape", "no", "-g", "802-11-wireless.ssid",
-                         "connection", "show", "uuid", fields[0]],
-                        capture_output=True, text=True, timeout=3, check=False,
-                    )
-                    ssid = ssid_result.stdout.rstrip('\n') if ssid_result.returncode == 0 else ""
-                    saved.append((fields[0], ssid or fields[2]))
-            if device:
-                active = subprocess.run(
-                    ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", device],
-                    capture_output=True, text=True, timeout=5, check=False,
-                )
-                active_uuid = active.stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            query = '?device=' + quote(device, safe='') if device else ''
+            saved = terminal_network_request('network/known-wifi' + query, timeout=10)['networks']
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+            GLib.idle_add(self.finish_scan, '', [], [], '', '无法读取 Wi-Fi 配置：' + str(error))
+            return
+        active = next((item for item in saved if item.get('active') and item.get('device', device) == device), {})
+        active_uuid = active.get('uuid', '')
         GLib.idle_add(self.show_saved_networks, device, saved, active_uuid)
         if not device:
             GLib.idle_add(self.finish_scan, "", [], saved, active_uuid, "未检测到可用的 Wi‑Fi 设备")
             return
-        if cached is not None:
-            GLib.idle_add(self.finish_scan, device, cached, saved, active_uuid, message)
-            return
-        try:
-            result = subprocess.run(
-                ["nmcli", "--escape", "yes", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", device, "--rescan", "yes"],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            GLib.idle_add(self.finish_scan, device, [], saved, active_uuid, "Wi‑Fi 扫描超时，请稍后重试")
-            return
-        names = parse_wifi_scan(result.stdout)
-        message = ("Wi‑Fi 扫描失败，请重新扫描" if result.returncode else "" if names else "没有扫描到 Wi‑Fi，请稍后重试")
+        if cached is None:
+            try:
+                result = terminal_network_request('network/wifi' + query, timeout=25)
+                names = [{'ssid': item['ssid'], 'signal': int(item['signal']), 'security': item['security'],
+                          'active': item['ssid'] == active.get('ssid')} for item in result['networks']]
+                message = result.get('message') or ('' if names else '没有扫描到 Wi-Fi，请稍后重试。')
+            except (OSError, RuntimeError, ValueError, KeyError) as error:
+                names, message = [], '无法读取附近网络：' + str(error)
+        else:
+            names = [dict(item, active=item['ssid'] == active.get('ssid')) for item in cached]
         GLib.idle_add(self.finish_scan, device, names, saved, active_uuid, message)
+        try:
+            operation = terminal_network_request('network/confirm', timeout=5)
+        except (OSError, RuntimeError, ValueError):
+            return
+        if operation.get('pending') and operation.get('token'):
+            GLib.idle_add(self.resume_network_operation, operation)
+        elif operation.get('result') and operation.get('message'):
+            GLib.idle_add(self.show_wifi_operation_result, operation['message'])
+
+    def show_wifi_operation_result(self, message):
+        if not self._closed and not self.action_busy and not self.scan_busy:
+            self.status.set_text(message)
+        return False
 
     def show_saved_networks(self, device, saved, active_uuid):
         if self._closed:
             return False
+        self.saved_snapshot = saved
         self.device = device
         self.manual_button.set_sensitive(bool(device) and not self.action_busy and not self.scan_busy)
         self.saved_button.set_label("已保存网络（%d）" % len(saved))
-        active_name = next((name for profile_uuid, name in saved if profile_uuid == active_uuid and name), "")
-        self.current_connection_label.set_text("已连接：%s" % active_name if active_uuid and active_name else "尚未连接Wi-Fi")
+        active_name = next((item['ssid'] for item in saved if item['uuid'] == active_uuid), '')
         self.saved_ssids.clear()
-        list_box = self.saved_window.list_box
-        for child in list_box.get_children():
-            list_box.remove(child)
-            child.destroy()
-        for profile_uuid, name in saved:
+        for profile in saved:
+            profile_uuid, name = profile['uuid'], profile['ssid']
             if name:
-                self.saved_ssids.setdefault(name, profile_uuid)
-            self._add_saved_row(profile_uuid, name, device, active_uuid)
+                if profile_uuid == active_uuid:
+                    self.saved_ssids[name] = profile_uuid
+                else:
+                    self.saved_ssids.setdefault(name, profile_uuid)
+        self.update_nearby_status(active_name or None)
+        manager = self.saved_window
+        list_box = manager.list_box
+        if manager.inline_panel is not None or self.password_editor is not None and self.password_editor.get_parent() is list_box:
+            # Refresh the labels without destroying the row and its active editor.
+            for profile in saved:
+                row = manager.rows.get(profile['uuid'])
+                if row is not None:
+                    self.update_saved_row(row, profile)
+                    row.set_sensitive(True)
+            for profile_uuid in manager.rows.keys() - {profile['uuid'] for profile in saved}:
+                row = manager.rows[profile_uuid]
+                row._wifi_profile = None
+                row._wifi_label.set_text(row._wifi_name + ' · 已移除')
+                row.set_sensitive(False)
+            return False
+        for child in list_box.get_children():
+            child.destroy()
+        manager.rows.clear()
+        for profile in saved:
+            self._add_saved_row(profile, device)
         list_box.show_all()
         if not saved:
             empty = Gtk.Label(label="没有已保存的 Wi‑Fi 网络")
@@ -2439,7 +2660,7 @@ class WifiChooser(SettingsPage):
         if message:
             self.status.set_text(message)
         else:
-            self.status.set_text("选择附近网络进行连接；已连接的网络会自动保存")
+            self.status.set_text('选择附近网络进行连接。连接成功后自动保存。')
         self.saved_window.status.set_text(message or "网络列表已更新")
         self.network_details = {}
         for row in self.nearby_box.get_children():
@@ -2463,11 +2684,8 @@ class WifiChooser(SettingsPage):
             if item.get('signal') is not None:
                 tags.append('信号 %s%%' % item['signal'])
             tags.append(item.get('security') or '开放网络')
-            if name in self.saved_ssids:
-                tags.append('已保存')
-            if item.get('active'):
-                tags.append('当前连接')
-            meta = Gtk.Label(label=' · '.join(tags))
+            meta = Gtk.Label()
+            button._wifi_meta = (name, meta, tags)
             meta.set_xalign(0)
             meta.get_style_context().add_class('hint')
             meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -2483,105 +2701,213 @@ class WifiChooser(SettingsPage):
             button.add(content)
             button.connect("clicked", self.select_network, name, device, False, secured or item.get('security') is None)
             self.nearby_box.pack_start(button, False, False, 0)
+        self.update_nearby_status(next((item['ssid'] for item in self.network_details.values() if item.get('active')), None))
         self.nearby_box.show_all()
         if self.scan_queued:
             self.scan_queued = False
             GLib.idle_add(self.load_networks)
         return False
 
-    def _add_saved_row(self, profile_uuid, name, device, active_uuid):
+    def update_saved_row(self, row, profile):
+        row._wifi_profile = profile
+        active = bool(profile.get('active'))
+        attached = active or bool(profile.get('device'))
+        status = '已连接' if active else '等待 Wi-Fi 地址' if attached else '已保存'
+        link = self.wifi_link
+        if link is not None:
+            if link.state == 'unknown':
+                attached = getattr(row, '_wifi_attached', attached)
+                status = '状态暂不可用'
+            else:
+                attached = profile['uuid'] == link.uuid
+                status = {
+                    'connected': '已连接',
+                    'no_ipv4': '已接入，暂无 IPv4',
+                    'connecting': '正在接入 Wi-Fi',
+                    'configuring': '正在获取地址',
+                }[link.state] if attached else '已保存'
+        row._wifi_attached = attached
+        row._wifi_label.set_text(' · '.join((row._wifi_name, status,
+                                            '自动连接' if profile.get('autoconnect') else '手动连接')))
+        row._wifi_connect.set_label('重新连接' if attached else '连接')
+
+    def _add_saved_row(self, profile, device):
+        profile_uuid, name = profile['uuid'], profile['ssid']
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row.get_style_context().add_class("wifi-row")
-        label = Gtk.Label(label=(name + ("  ·  已连接" if profile_uuid == active_uuid else "")))
+        label = Gtk.Label()
         label.set_xalign(0)
         label.set_ellipsize(3)
         label.get_style_context().add_class("option-title")
         row.pack_start(label, True, True, 8)
-        connect = Gtk.Button(label="已连接" if profile_uuid == active_uuid else "连接")
+        connect = Gtk.Button()
         connect.get_style_context().add_class("wifi-action")
-        connect._wifi_available = bool(device) and profile_uuid != active_uuid
+        connect._wifi_available = bool(device)
         connect.set_sensitive(connect._wifi_available and not self.scan_busy and not self.action_busy)
-        connect.connect("clicked", self.activate_saved, profile_uuid, device)
+        connect.connect("clicked", self.activate_saved, profile_uuid, name)
         row.pack_start(connect, False, False, 0)
+        if profile.get('canReplacePassword'):
+            edit = Gtk.Button(label='重新输入密码')
+            edit.get_style_context().add_class('wifi-action')
+            edit._wifi_available = bool(device)
+            edit.set_sensitive(edit._wifi_available and not self.scan_busy and not self.action_busy)
+            edit.connect('clicked', self.edit_saved_password, profile_uuid, name)
+            row.pack_start(edit, False, False, 0)
         forget = Gtk.Button(label="忘记")
         forget.get_style_context().add_class("wifi-action")
         forget._wifi_available = True
         forget.set_sensitive(not self.scan_busy and not self.action_busy)
         forget.connect("clicked", self.confirm_forget, profile_uuid, name)
         row.pack_start(forget, False, False, 0)
+        row._wifi_name, row._wifi_label, row._wifi_connect = name, label, connect
+        self.update_saved_row(row, profile)
+        self.saved_window.rows[profile_uuid] = row
         self.saved_window.list_box.pack_start(row, False, False, 0)
 
     def confirm_forget(self, _button, profile_uuid, name):
-        page = InfoWindow(self.saved_window, "忘记已保存的网络？", "“%s”将从此设备移除，之后需要重新输入密码才能连接。" % name)
-        panel = page.get_children()[0]
+        if self._closed or self.scan_busy or self.action_busy:
+            return
+        row = self.saved_window.rows.get(profile_uuid)
+        if row is None:
+            return
+        active = row._wifi_attached
+        warning = ('忘记“%s”会断开该 Wi-Fi。终端会检查其他接入，并尝试其他已保存网络或开启维护热点。仍要忘记吗？' if active else
+                   '忘记 Wi-Fi“%s”？终端将不再自动连接此网络。') % name
+        self.dismiss_password_editor(restore_focus=False)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        panel.get_style_context().add_class('wifi-inline-editor')
+        label = Gtk.Label(label=warning, xalign=0)
+        label.set_line_wrap(True)
+        label.set_max_width_chars(42)
+        panel.pack_start(label, False, False, 0)
+        actions = Gtk.Box(spacing=10)
+        actions.set_halign(Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.get_style_context().add_class('secondary-button')
+        cancel.connect('clicked', lambda *_: self.saved_window.dismiss_inline())
         confirm = Gtk.Button(label="忘记网络")
+        confirm.get_style_context().add_class('primary-button')
         def accepted(*_args):
-            page.destroy()
-            self._run_profile_action("忘记", ["nmcli", "connection", "delete", "uuid", profile_uuid])
+            self.saved_window.dismiss_inline(restore_focus=False)
+            self._run_profile_action('forget', profile_uuid, name, confirm_active=active)
         confirm.connect('clicked', accepted)
-        panel.pack_end(confirm, False, False, 0)
-        page.show_all()
+        actions.pack_start(cancel, False, False, 0)
+        actions.pack_start(confirm, False, False, 0)
+        panel.pack_start(actions, False, False, 0)
+        self.saved_window.show_inline(row, panel, cancel, _button)
 
-    def activate_saved(self, button, profile_uuid, device):
-        args = ["nmcli", "connection", "up", "uuid", profile_uuid]
-        if device:
-            args += ["ifname", device]
-        self._run_profile_action("连接", args)
+    def activate_saved(self, _button, profile_uuid, name):
+        self._run_profile_action('connect', profile_uuid, name)
 
-    def _run_profile_action(self, action, args):
+    def edit_saved_password(self, _button, profile_uuid, name):
+        row = self.saved_window.rows.get(profile_uuid)
+        if row is not None:
+            self.select_network(_button, name, self.device, profile_uuid=profile_uuid, replace_password=True, saved_row=row)
+
+    def _run_profile_action(self, action, profile_uuid, name, *, confirm_active=False):
         if self._closed or self.action_busy:
             return
         self.dismiss_password_editor(restore_focus=False)
+        self.saved_window.dismiss_inline(restore_focus=False)
         self.set_action_busy(True)
-        self.status.set_text(action + "中…")
-        self.saved_window.status.set_text(action + "中…")
-        if action == "连接" and self.saved_window.get_visible():
-            self.close_saved_networks()
+        row = self.saved_window.rows.get(profile_uuid)
+        message = ('正在重新连接…' if row is not None and row._wifi_attached else '正在连接…') if action == 'connect' else '正在忘记…'
+        self.set_wifi_progress(message, profile_uuid)
+        device = self.device
         def worker():
-            stage = action
             try:
-                result = subprocess.run(args, capture_output=True, text=True, timeout=25, check=False)
-                message = "" if result.returncode == 0 else action + "失败，请检查网络状态后重试"
-                if not message and action == "连接":
-                    stage = "保存自动连接设置"
-                    device = args[args.index("ifname") + 1] if "ifname" in args else wifi_device()
-                    active = subprocess.run(
-                        ["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", device],
-                        capture_output=True, text=True, timeout=5, check=False,
-                    ) if device else None
-                    profile_uuid = active.stdout.strip() if active else ""
-                    if not profile_uuid:
-                        message = "已连接，但无法确认并保存自动连接设置"
-                    else:
-                        autoconnect = subprocess.run(
-                            ["nmcli", "connection", "modify", "uuid", profile_uuid,
-                             "connection.autoconnect", "yes"],
-                            capture_output=True, text=True, timeout=8, check=False,
-                        )
-                        if autoconnect.returncode != 0:
-                            message = "已连接，但无法保存自动连接设置"
-            except (OSError, subprocess.TimeoutExpired):
-                message = stage + "超时，请稍后重试"
-            GLib.idle_add(self._profile_action_done, action, message)
+                body = {'action': action, 'uuid': profile_uuid}
+                if action == 'forget':
+                    body['confirmActive'] = confirm_active
+                elif device:
+                    body['device'] = device
+                result = terminal_network_request('network/known-wifi', body, timeout=15)
+                confirmation = wait_for_wifi_operation(result, lambda: self._closed,
+                                                       self.queue_wifi_progress) if result.get('pending') else None
+                GLib.idle_add(self._profile_action_done, action, '', name, confirmation)
+            except (OSError, RuntimeError, ValueError) as error:
+                GLib.idle_add(self._profile_action_done, action, str(error))
         threading.Thread(target=worker, daemon=True).start()
 
-    def _profile_action_done(self, action, message):
+    def _profile_action_done(self, action, message, name=None, confirmation=None):
         if self._closed:
             return False
+        if confirmation and confirmation.get('pending'):
+            self.show_network_confirmation(confirmation)
+            return False
         self.set_action_busy(False)
+        if confirmation:
+            message = confirmation.get('message', '')
+        if action == 'forget' and not message:
+            message = '已忘记“%s”。' % name if name is not None else '已忘记网络。'
+        self.finish_wifi_progress(message)
         if message:
-            self.status.set_text(message)
-            if action == "忘记":
-                self.saved_window.status.set_text(message)
+            self.refresh_wifi_status()
         else:
-            self.status.set_text("网络已忘记" if action == "忘记" else "Wi‑Fi 已连接")
-            if action == "忘记":
-                self.saved_window.status.set_text("正在刷新网络列表…")
-            self.load_networks()
+            self.load_networks(connected_ssid=name, rescan=False)
+        return False
+
+    def resume_network_operation(self, operation):
+        if self._closed or self.action_busy:
+            return False
+        self.set_action_busy(True)
+        action = 'forget' if operation.get('kind') == 'forget' else 'connect'
+        if operation.get('operationStatus') == 'recovering':
+            self.set_wifi_progress('正在恢复网络接入…')
+        elif operation.get('confirmationRequired') and not operation.get('applying'):
+            self.set_wifi_progress('等待确认网络更改…')
+        else:
+            self.set_wifi_progress('正在忘记…' if action == 'forget' else '正在连接 Wi-Fi…')
+        if operation.get('confirmationRequired'):
+            self.show_network_confirmation(operation)
+            return False
+        def worker():
+            try:
+                confirmation = wait_for_wifi_operation(operation, lambda: self._closed, self.queue_wifi_progress)
+                GLib.idle_add(self._profile_action_done, action, '', None, confirmation)
+            except (OSError, RuntimeError, ValueError) as error:
+                GLib.idle_add(self._profile_action_done, action, str(error))
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def show_network_confirmation(self, operation):
+        manager = self.saved_window
+        row = manager.rows.get(self.wifi_progress_uuid) if manager.get_visible() else None
+        owner = self if row is None else manager
+        self.pending_confirmation = NetworkConfirmationWindow(owner, operation, on_done=self.network_confirmation_finished,
+                                                               inline=row is not None)
+        self.pending_confirmation.connect('destroy', self.network_confirmation_closed)
+        if row is None:
+            self.pending_confirmation.show_all()
+        else:
+            manager.show_inline(row, self.pending_confirmation, self.pending_confirmation.buttons[0])
+
+    def network_confirmation_closed(self, window):
+        if self.pending_confirmation is window:
+            self.pending_confirmation = None
+            if not self._closed:
+                self.set_action_busy(False)
+                self.finish_wifi_progress('网络更改仍在等待确认。重新打开 Wi-Fi 可以继续确认。')
+
+    def network_confirmation_finished(self, _confirmed):
+        confirmation, self.pending_confirmation = self.pending_confirmation, None
+        message = confirmation.verified_message if confirmation else ''
+        if confirmation:
+            confirmation.destroy()
+        self.set_action_busy(False)
+        self.finish_wifi_progress(message)
+        if message:
+            self.refresh_wifi_status()
+        else:
+            self.load_networks(rescan=False)
         return False
 
     def on_destroy(self, *_args):
         self._closed = True
+        for source in (self.wifi_status_poll, self.wifi_link_poll):
+            if source:
+                GLib.source_remove(source)
+        self.wifi_status_poll = self.wifi_link_poll = 0
         if self.saved_window and not self.saved_window._closed:
             self.saved_window.destroy()
 
@@ -2592,6 +2918,7 @@ class WifiChooser(SettingsPage):
         self.scan_button.set_sensitive(available)
         self.saved_window.refresh_button.set_sensitive(available)
         self.saved_button.set_sensitive(not busy)
+        self.parameters_button.set_sensitive(not busy and not self.parameters_loading)
         for row in self.nearby_box.get_children():
             if row is not self.password_editor:
                 row.set_sensitive(available)
@@ -2600,47 +2927,51 @@ class WifiChooser(SettingsPage):
     def _set_saved_actions_sensitive(self, sensitive):
         if not self.saved_window or self.saved_window._closed:
             return
-        for child in self.saved_window.list_box.get_children():
-            if isinstance(child, Gtk.Box):
-                for action in child.get_children()[1:]:
-                    action.set_sensitive(
-                        sensitive and not self.scan_busy and not self.action_busy
-                        and getattr(action, "_wifi_available", True)
-                    )
+        for row in self.saved_window.rows.values():
+            for action in row.get_children()[1:]:
+                action.set_sensitive(
+                    sensitive and not self.scan_busy and not self.action_busy
+                    and getattr(action, "_wifi_available", True)
+                )
 
-    def select_network(self, button, ssid, device, manual=False, secured=True):
+    def select_network(self, button, ssid, device, manual=False, secured=True, profile_uuid=None, replace_password=False,
+                       saved_row=None):
         if self._closed or self.scan_busy or self.action_busy or not device:
             return
-        if self.password_editor is not None and self.selected_wifi_row is button:
+        row = saved_row if saved_row is not None else button
+        if self.password_editor is not None and row is not None and self.selected_wifi_row is row:
             self.dismiss_password_editor()
             return
         self.dismiss_password_editor(restore_focus=False)
-        profile_uuid = None if manual else self.saved_ssids.get(ssid)
-        editor = PasswordEditor(self, ssid, device, manual=manual, secured=secured, profile_uuid=profile_uuid)
+        self.saved_window.dismiss_inline(restore_focus=False)
+        profile_uuid = profile_uuid or (None if manual else self.saved_ssids.get(ssid))
+        editor = PasswordEditor(self, ssid, device, manual=manual, secured=secured, profile_uuid=profile_uuid, replace_password=replace_password)
         self.password_editor = editor
-        self.selected_wifi_row = button
-        self.nearby_box.pack_start(editor, False, False, 0)
-        if button is not None:
-            position = self.nearby_box.get_children().index(button)
-            self.nearby_box.reorder_child(editor, position + 1)
-            button.get_style_context().add_class("selected")
+        self.selected_wifi_row = row
+        self.password_editor_button = button
+        container = self.nearby_box if saved_row is None else self.saved_window.list_box
+        container.pack_start(editor, False, False, 0)
+        if row is not None:
+            container.reorder_child(editor, container.get_children().index(row) + 1)
+            row.get_style_context().add_class("selected")
         focus = editor.ssid_entry if manual else editor.entry if editor.secured else editor.connect_button
         self.show_password_panel(editor, focus)
 
     def show_password_panel(self, panel, focus):
-        editor = self.password_editor
+        self.show_inline_panel(panel, self.password_editor, self.selected_wifi_row, focus)
 
+    def show_inline_panel(self, panel, content, anchor, focus):
         def reveal():
-            if self.password_editor is not editor or not focus.get_mapped():
+            box = content.get_parent()
+            if box is None or not focus.get_mapped():
                 return False
             focus.grab_focus()
-            box = self.nearby_box
             adjustment = box.get_focus_vadjustment()
             page_size = adjustment.get_page_size()
-            _, top = editor.translate_coordinates(box, 0, 0)
-            bottom = top + editor.get_allocated_height()
-            if self.selected_wifi_row is not None:
-                _, row_top = self.selected_wifi_row.translate_coordinates(box, 0, 0)
+            _, top = content.translate_coordinates(box, 0, 0)
+            bottom = top + content.get_allocated_height()
+            if anchor is not None:
+                _, row_top = anchor.translate_coordinates(box, 0, 0)
                 if bottom - row_top <= page_size:
                     top = row_top
             if bottom - top > page_size:
@@ -2662,23 +2993,27 @@ class WifiChooser(SettingsPage):
             return False
         if self.action_busy:
             return True
-        editor, row = self.password_editor, self.selected_wifi_row
-        self.password_editor = self.selected_wifi_row = None
+        editor, row, button = self.password_editor, self.selected_wifi_row, self.password_editor_button
+        self.password_editor = self.selected_wifi_row = self.password_editor_button = None
         editor.destroy()
         if row is not None:
             row.get_style_context().remove_class("selected")
         if restore_focus:
-            (row if row is not None else self.manual_button).grab_focus()
+            (button if button is not None else self.manual_button).grab_focus()
         return True
 
 
 class SavedWifiWindow(SettingsPage):
     """Reusable saved-network manager owned by one WifiChooser."""
+    scroll_page = False
 
     def __init__(self, chooser):
         super().__init__()
         self.chooser = chooser
         self._closed = False
+        self.rows = {}
+        self.inline_panel = None
+        self.inline_trigger = None
         self.set_title("已保存网络")
         self.set_default_size(500, 340)
         self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
@@ -2692,7 +3027,7 @@ class SavedWifiWindow(SettingsPage):
         make_rounded_window(self, radius=20, inset=0)
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("dialog-panel")
-        self.add(panel)
+        self.pack_start(panel, True, True, 0)
         title = Gtk.Label(label="已保存网络")
         title.set_xalign(0)
         title.get_style_context().add_class("dialog-title")
@@ -2700,21 +3035,23 @@ class SavedWifiWindow(SettingsPage):
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.status = Gtk.Label(label="")
         self.status.set_xalign(0)
+        self.status.set_line_wrap(True)
+        self.status.set_max_width_chars(46)
         self.status.get_style_context().add_class("wifi-status")
         panel.pack_start(self.status, False, False, 0)
         scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
-        scroll.set_min_content_height(120)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_margin_top(16)
         scroll.get_style_context().add_class("network-scroll")
         scroll.add(self.list_box)
+        self.list_box.set_focus_vadjustment(scroll.get_vadjustment())
         panel.pack_start(scroll, True, True, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
         footer.set_margin_top(16)
         self.refresh_button = Gtk.Button(label="刷新")
         self.refresh_button.get_style_context().add_class("wifi-action")
-        self.refresh_button.connect("clicked", lambda *_: chooser.load_networks())
+        self.refresh_button.connect("clicked", lambda *_: chooser.load_networks(rescan=False))
         footer.pack_start(self.refresh_button, False, False, 0)
         close = Gtk.Button(label="关闭")
         close.get_style_context().add_class("wifi-action")
@@ -2728,9 +3065,48 @@ class SavedWifiWindow(SettingsPage):
         self.hide_manager()
         return True
 
+    def show_inline(self, row, panel, focus, trigger=None):
+        self.dismiss_inline(restore_focus=False)
+        self.inline_panel, self.inline_trigger = panel, trigger
+        row.get_style_context().add_class('selected')
+        self.list_box.pack_start(panel, False, False, 0)
+        self.list_box.reorder_child(panel, self.list_box.get_children().index(row) + 1)
+
+        def closed(*_args):
+            self.inline_panel = self.inline_trigger = None
+            row.get_style_context().remove_class('selected')
+
+        panel.connect('destroy', closed)
+        self.chooser.show_inline_panel(panel, panel, row, focus)
+
+    def dismiss_inline(self, restore_focus=True):
+        if self.inline_panel is None:
+            return False
+        trigger = self.inline_trigger
+        self.inline_panel.destroy()
+        if restore_focus and trigger is not None:
+            trigger.grab_focus()
+        return True
+
+    def go_back(self):
+        editor = self.chooser.password_editor
+        if editor is not None and editor.get_parent() is self.list_box:
+            self.chooser.dismiss_password_editor()
+        elif self.inline_panel is None:
+            self.hide_manager()
+        elif not self.chooser.action_busy:
+            self.dismiss_inline()
+
     def hide_manager(self):
         if self._closed:
             return
+        editor = self.chooser.password_editor
+        editing = editor is not None and editor.get_parent() is self.list_box
+        if self.chooser.action_busy and (editing or self.inline_panel is not None):
+            return
+        if editing:
+            self.chooser.dismiss_password_editor(restore_focus=False)
+        self.dismiss_inline(restore_focus=False)
         self.hide()
         self.set_modal(False)
         if not self.chooser._closed:
@@ -2956,7 +3332,7 @@ class NetworkConfigWindow(SettingsPage):
                 hint = ('下次连接新的 Wi‑Fi 时应用。' if self.wifi_choice.get_active_id() == 'draft'
                         else '下次连接所选网络时生效。')
                 self.destroy()
-                parent.show_child('info_window', lambda: InfoWindow(parent, 'Wi‑Fi 配置已保存', hint))
+                InfoWindow(parent, 'Wi‑Fi 配置已保存', hint).show_all()
                 return False
             self.set_sensitive(True)
             self.error.get_style_context().remove_class('error-text')
@@ -2974,13 +3350,14 @@ class NetworkConfigWindow(SettingsPage):
 
 
 class NetworkConfirmationWindow(SettingsPage):
-    def __init__(self, owner, operation, *, on_done=None):
+    def __init__(self, owner, operation, *, on_done=None, inline=False):
         super().__init__()
         self.owner, self.operation = owner, operation
         self.on_done = on_done
         self._closed, self.busy = False, False
+        self.checking = False
+        self.verified_message = ''
         self.deadline = time.monotonic() + operation.get('expiresInSeconds', 90)
-        inline = on_done is not None
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8 if inline else 16)
         self.add(panel)
         if not inline:
@@ -3018,25 +3395,86 @@ class NetworkConfirmationWindow(SettingsPage):
             return False
         remaining = max(0, int(self.deadline - time.monotonic() + 0.999))
         if not self.busy:
-            self.status.set_text('剩余 %s 秒，请确认或恢复配置' % remaining if remaining else '确认期限已到，正在恢复原配置。')
-        if not remaining:
+            applying = bool(self.operation.get('applying'))
+            self.buttons[1].set_sensitive(not applying and bool(remaining))
+            if applying or not remaining:
+                self.status.set_text('正在应用网络配置…' if applying and remaining else '等待终端确认网络恢复…')
+                self.check_operation()
+            elif getattr(self, 'last_submit_error', ''):
+                self.status.set_text(self.last_submit_error)
+            else:
+                self.status.set_text('剩余 %s 秒，请确认或恢复配置' % remaining)
+        return True
+
+    def check_operation(self):
+        if self.checking:
+            return
+        self.checking = True
+        def worker():
+            try:
+                result = terminal_network_request('network/confirm?token=' + quote(self.operation['token'], safe=''), timeout=5)
+            except (OSError, RuntimeError, ValueError):
+                result = {}
+            GLib.idle_add(self.update_operation, result)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update_operation(self, result):
+        self.checking = False
+        if self._closed or self.busy:
+            return False
+        if result.get('pending'):
+            self.operation['applying'] = result.get('applying', False)
+            self.deadline = time.monotonic() + result.get('expiresInSeconds', 0)
+            if result.get('operationStatus') == 'recovering':
+                self.wait_for_recovery(result)
+        elif result.get('result'):
+            self.report_recovery(result)
+        elif result.get('pending') is False:
+            self.report_recovery({'result': 'unknown', 'message': '无法获取操作结果，请查看当前网络状态。'})
+        return False
+
+    def report_recovery(self, result):
+        if self._closed:
+            return False
+        self.verified_message = result.get('message', '') or '网络接入已恢复。'
+        if self.on_done is not None:
+            self.on_done(result.get('result') == 'connected')
+        else:
+            self.busy = True
             for button in self.buttons:
                 button.set_sensitive(False)
-            notify = self.timer and self.on_done is not None and not self.busy
-            self.timer = 0
-            if notify:
-                self.on_done(None)
-        return bool(remaining)
+            self.status.set_text(self.verified_message)
+        return False
+
+    def wait_for_recovery(self, operation):
+        if self._closed:
+            return False
+        self.busy = True
+        for button in self.buttons:
+            button.set_sensitive(False)
+        self.status.set_text('正在恢复网络接入…')
+        def worker():
+            try:
+                result = wait_for_wifi_operation(operation, lambda: self._closed) or {}
+            except (OSError, RuntimeError, ValueError) as error:
+                result = {'result': 'recovery_failed', 'message': str(error)}
+            GLib.idle_add(self.report_recovery, result)
+        threading.Thread(target=worker, daemon=True).start()
+        return False
 
     def submit(self, confirmed):
         if self.busy:
             return
         self.busy = True
+        self.last_submit_error = ''
         for button in self.buttons:
             button.set_sensitive(False)
         def worker():
             try:
-                terminal_network_request('network/confirm', {'token': self.operation['token'], 'confirmed': confirmed})
+                result = terminal_network_request('network/confirm', {'token': self.operation['token'], 'confirmed': confirmed})
+                if result.get('pending'):
+                    GLib.idle_add(self.wait_for_recovery, result)
+                    return
                 error = ''
             except Exception as exc:
                 error = str(exc)
@@ -3048,6 +3486,7 @@ class NetworkConfirmationWindow(SettingsPage):
             return False
         self.busy = False
         if error:
+            self.last_submit_error = error
             if self.on_done is not None and time.monotonic() >= self.deadline:
                 self.on_done(None)
                 return False
@@ -3055,6 +3494,7 @@ class NetworkConfirmationWindow(SettingsPage):
             for button in self.buttons:
                 button.set_sensitive(time.monotonic() < self.deadline)
         elif self.on_done is not None:
+            self.verified_message = '已恢复原网络配置。' if not confirmed else ''
             self.on_done(confirmed)
         else:
             self.owner.destroy()
@@ -3073,12 +3513,24 @@ def terminal_network_request(endpoint, body=None, *, timeout=65):
         raise RuntimeError(error.read(1024).decode('utf-8', errors='replace').strip() or '网络操作失败') from None
 
 
+def validate_settings_address(kind, value):
+    try:
+        result = terminal_network_request('address/validate', {'kind': kind, 'url': value}, timeout=3)
+    except (OSError, ValueError):
+        raise RuntimeError('暂时无法连接终端服务校验地址，请稍后重试。') from None
+    if not isinstance(result, dict) or not isinstance(result.get('url'), str):
+        raise RuntimeError('终端服务未返回有效的地址校验结果。')
+    return result['url']
+
+
 class HotspotWindow(SettingsPage):
     def __init__(self, parent):
         super().__init__()
         self._closed = False
         self.value = {}
         self.busy = False
+        self._reading = False
+        self._read_generation = 0
         self.set_title('维护热点')
         self.set_default_size(560, 350)
         self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
@@ -3098,6 +3550,11 @@ class HotspotWindow(SettingsPage):
         hint.get_style_context().add_class('hint'); panel.pack_start(hint, False, False, 0)
         self.status = Gtk.Label(label='正在读取…'); self.status.set_xalign(0); self.status.set_line_wrap(True)
         panel.pack_start(self.status, False, False, 0)
+        self.notice = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
+        self.notice.get_style_context().add_class('hint')
+        panel.pack_start(self.notice, False, False, 0)
+        self.action_status = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
+        panel.pack_start(self.action_status, False, False, 0)
         self.credentials = Gtk.Label(); self.credentials.set_xalign(0); self.credentials.set_selectable(True)
         self.credentials.set_no_show_all(True); panel.pack_start(self.credentials, False, False, 0)
         actions = Gtk.Box(spacing=8)
@@ -3105,6 +3562,7 @@ class HotspotWindow(SettingsPage):
         for action, label in [('start', '开启热点'), ('stop', '关闭热点'), ('credentials', '显示热点凭据')]:
             button = Gtk.Button(label=label); button.get_style_context().add_class('wifi-action')
             button.connect('clicked', lambda _button, task=action: self.request(task))
+            button.set_sensitive(False)
             self.buttons[action] = button; actions.pack_start(button, False, False, 0)
         panel.pack_start(actions, False, False, 0)
         footer = Gtk.Box(spacing=10); footer.set_halign(Gtk.Align.END)
@@ -3113,27 +3571,83 @@ class HotspotWindow(SettingsPage):
         close = Gtk.Button(label='返回'); close.connect('clicked', lambda *_: self.destroy())
         close.get_style_context().add_class('primary-button'); footer.pack_start(close, False, False, 0)
         panel.pack_end(footer, False, False, 0)
-        self.connect('destroy', lambda *_: setattr(self, '_closed', True))
+        self.connect('destroy', self.stop_status_polling)
         self.connect('delete-event', close_window)
         self.connect('key-press-event', lambda _widget, event: close_window(self) if event.keyval == Gdk.KEY_Escape else False)
         GLib.idle_add(self.request)
+        self._poll_source = GLib.timeout_add_seconds(2, self.poll_status)
 
-    def request(self, action=None):
-        if self.busy or self._closed:
+    def stop_status_polling(self, *_args):
+        self._closed = True
+        GLib.source_remove(self._poll_source)
+
+    def poll_status(self):
+        if self.get_visible():
+            self.request()
+        return True
+
+    def read_status(self):
+        if self._reading:
+            return
+        self._reading = True
+        generation = self._read_generation
+
+        def worker():
+            try:
+                value = terminal_network_request('network/hotspot', timeout=8)
+            except (OSError, RuntimeError, ValueError) as error:
+                value = {'error': str(error)}
+            GLib.idle_add(self.status_read, generation, value)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def status_read(self, generation, value):
+        self._reading = False
+        if not self._closed and generation == self._read_generation:
+            self.render_status(value)
+        return False
+
+    def show_action_status(self, text):
+        self.action_status.set_text(text)
+        self.action_status.set_visible(bool(text))
+
+    def request(self, action=None, confirmed=False):
+        if self._closed:
+            return False
+        if action is None:
+            self.read_status()
+            return False
+        if self.busy:
+            return False
+        devices = [item for item in self.value.get('interfaces', []) if item.get('ap') and
+                   item.get('state') not in ('unmanaged', 'unavailable')]
+        free = [item for item in devices if not (item.get('state') or '').startswith(('connected', 'connecting'))]
+        if action == 'start' and devices and not free and not confirmed:
+            page = InfoWindow(self, '确认切换到维护热点',
+                              '当前无线网卡用于 Wi-Fi。继续将断开 Wi-Fi，切换失败时终端会尝试恢复可用的接入。')
+            button = Gtk.Button(label='切换到热点')
+            def accepted(*_args):
+                page.destroy()
+                self.request(action, confirmed=True)
+            button.connect('clicked', accepted)
+            page.get_children()[0].pack_end(button, False, False, 0)
+            page.show_all()
             return False
         self.busy = True
+        self._read_generation += 1
         self.credentials.hide()
         for button in self.buttons.values():
             button.set_sensitive(False)
-        self.status.set_text('正在处理…')
-        interface = self.value.get('interface') or next((item['name'] for item in self.value.get('interfaces', []) if item.get('ap')), '')
-        body = {'action': action, 'interface': interface} if action else None
+        self.show_action_status({'start': '正在请求开启热点…', 'stop': '正在请求关闭热点…',
+                                 'credentials': '正在读取热点凭据…'}[action])
+        interface = self.value.get('interface') or next((item['name'] for item in free or devices), '')
+        body = {'action': action, 'interface': interface, 'confirmDisruption': confirmed}
         def worker():
             try:
-                value = terminal_network_request('network/hotspot', body)
-                error = value.get('error', '')
-            except Exception as exc:
-                value, error = self.value, str(exc)
+                value = terminal_network_request('network/hotspot', body, timeout=110 if action in ('start', 'stop') else 15)
+                error = ''
+            except (OSError, RuntimeError, ValueError) as exc:
+                value, error = {}, str(exc)
             GLib.idle_add(self.finished, action, value, error)
         threading.Thread(target=worker, daemon=True).start()
         return False
@@ -3141,18 +3655,47 @@ class HotspotWindow(SettingsPage):
     def finished(self, action, value, error):
         if self._closed:
             return False
-        self.busy = False
-        self.value = value
-        active, supported = bool(value.get('active')), bool(value.get('supported'))
-        self.status.set_text(error or ('已开启 · %s' % value.get('ssid', '') if active else '热点未开启' if supported else '此设备没有支持热点的无线网卡'))
-        self.buttons['start'].set_sensitive(supported and not active)
-        self.buttons['stop'].set_sensitive(active)
-        self.buttons['credentials'].set_sensitive(active)
-        self.credentials.hide()
-        if action == 'credentials' and active and value.get('password') and not error:
+        if action:
+            self.busy = False
+            self._read_generation += 1
+        self.render_status(value)
+        if error:
+            self.show_action_status(error)
+            if action:
+                self.read_status()
+        elif action == 'credentials' and value.get('active') and value.get('password'):
             self.credentials.set_text('热点：%s\n密码：%s' % (value.get('ssid', ''), value['password']))
             self.credentials.show()
+            self.show_action_status('')
+        elif action == 'stop' and value.get('active') is False and not value.get('changing'):
+            self.show_action_status('热点已关闭，终端会尝试自动连接已保存的 Wi-Fi。')
+        elif action:
+            self.show_action_status('' if action == 'start' and value.get('active') and not value.get('changing') else
+                                    '操作请求已返回，当前结果暂未确认。')
         return False
+
+    def render_status(self, value):
+        self.value = {key: item for key, item in value.items() if key != 'password'}
+        active, supported = bool(value.get('active')), bool(value.get('supported'))
+        changing = bool(value.get('changing'))
+        known = not changing and isinstance(value.get('supported'), bool)
+        if not known:
+            status = '当前热点状态暂未确认'
+        elif not supported:
+            status = '此设备不支持维护热点'
+        else:
+            status = ' · '.join(filter(None, ('已开启' if active else '已关闭', value.get('interface'), value.get('ssid'))))
+        self.status.set_text(status)
+        notice = '网络正在切换，等待终端确认。' if changing else value.get('error', '')
+        self.notice.set_text(notice)
+        self.notice.set_visible(bool(notice))
+        available = known and supported and not self.busy
+        self.buttons['start'].set_sensitive(available and not active)
+        self.buttons['stop'].set_sensitive(available and active)
+        self.buttons['credentials'].set_sensitive(available and active)
+        if not known or not active:
+            self.credentials.set_text('')
+            self.credentials.hide()
 
 
 class NetworkMenu(SettingsPage):
@@ -3170,7 +3713,7 @@ class NetworkMenu(SettingsPage):
             self.set_modal(False)
         self.get_style_context().add_class("settings-window")
         make_rounded_window(self, radius=26, inset=0)
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         panel.get_style_context().add_class("panel")
         self.add(panel)
         title = Gtk.Label(label="网络设置")
@@ -3179,25 +3722,22 @@ class NetworkMenu(SettingsPage):
         panel.pack_start(title, False, False, 0)
         subtitle = Gtk.Label(label="选择要进行的网络操作")
         subtitle.set_xalign(0)
-        subtitle.set_margin_top(6)
-        subtitle.set_margin_bottom(18)
-        subtitle.get_style_context().add_class("subtitle")
+        subtitle.get_style_context().add_class("hint")
         panel.pack_start(subtitle, False, False, 0)
         grid = Gtk.Grid(column_spacing=12, row_spacing=12)
-        panel.pack_start(grid, True, True, 0)
+        grid.set_column_homogeneous(True)
+        panel.pack_start(grid, False, False, 0)
         options = [
             ("↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
-            ("⌁", "连接 Wi‑Fi", "扫描并选择附近的无线网络", self.open_wifi, "green"),
-            ("◌", "无线网络参数", "设置无线网的 DHCP、IP、网关和 DNS", self.open_wifi_config, "amber"),
+            ("⌁", "连接 Wi‑Fi", "连接无线网络和设置无线参数", self.open_wifi, "green"),
             ("⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
             ("⌁", "维护热点", "查看热点状态、开关和连接凭据", lambda: self.show_child('hotspot_window', lambda: HotspotWindow(self)), "green"),
         ]
         for i, (glyph_text, name, text, callback, color) in enumerate(options):
             button = Gtk.Button()
             button.set_hexpand(True)
-            button.set_vexpand(True)
             button.get_style_context().add_class("option-card")
-            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             content.set_valign(Gtk.Align.CENTER)
             content.get_style_context().add_class("option-content")
             badge = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -3212,7 +3752,7 @@ class NetworkMenu(SettingsPage):
                 glyph.get_style_context().add_class(color)
             badge.pack_start(glyph, True, True, 0)
             content.pack_start(badge, False, False, 0)
-            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             text_box.set_valign(Gtk.Align.CENTER)
             heading = Gtk.Label(label=name)
             heading.set_xalign(0)
@@ -3227,7 +3767,7 @@ class NetworkMenu(SettingsPage):
             content.pack_start(text_box, True, True, 0)
             button.add(content)
             button.connect("clicked", lambda _b, fn=callback: fn())
-            grid.attach(button, i % 2, i // 2, 2 if i == len(options) - 1 and len(options) % 2 else 1, 1)
+            grid.attach(button, i % 2, i // 2, 1, 1)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.destroy_children)
@@ -3283,22 +3823,6 @@ class NetworkMenu(SettingsPage):
             return
         self.show_child("config_window", lambda: NetworkConfigWindow(self, device))
 
-    def open_wifi_config(self):
-        device = wifi_device()
-        if not device:
-            self._open_config(device)
-            return
-        try:
-            result = terminal_network_request('network/known-wifi?device=' + quote(device, safe=''), timeout=6)
-            profiles = result['networks']
-        except (OSError, RuntimeError, ValueError, KeyError):
-            self.show_child('info_window', lambda: InfoWindow(self, '无法读取 Wi‑Fi 配置', '请稍后重新打开无线网络参数。', error=True))
-            return
-        profile = active_wifi_profile(device)
-        active_uuid = profile.uuid if profile and _is_infrastructure_wifi_mode(profile.mode) else ""
-        self.show_child("config_window", lambda: NetworkConfigWindow(self, device, wifi_profiles=profiles,
-                        active_profile=active_uuid, wifi_ip_draft=result.get('ipDraft')))
-
     def open_wired_config(self):
         result = subprocess.run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device", "status"], capture_output=True, text=True, check=False)
         device = next((line.split(":", 1)[0] for line in result.stdout.splitlines() if ":ethernet" in line), "")
@@ -3336,7 +3860,7 @@ class ServerConfigWindow(SettingsPage):
         title = Gtk.Label(label="运维服务端设置")
         title.set_xalign(0); title.get_style_context().add_class("dialog-title")
         panel.pack_start(title, False, False, 0)
-        detail = Gtk.Label(label="终端将主动连接服务端，绑定和网段配置在服务端完成")
+        detail = Gtk.Label(label="终端将主动连接服务端。留空保存会断开平台连接。")
         detail.set_xalign(0); detail.set_margin_top(6); detail.get_style_context().add_class("dialog-text")
         panel.pack_start(detail, False, False, 0)
         label = Gtk.Label(label="服务端地址")
@@ -3345,29 +3869,25 @@ class ServerConfigWindow(SettingsPage):
         self.entry = Gtk.Entry(); self.entry.get_style_context().add_class("form-entry")
         self.entry.set_placeholder_text("例如：https://ops.example.edu.cn")
         self.entry.set_margin_top(7)
-        try:
-            with open(self.CONFIG_FILE, encoding="utf-8") as f: self.entry.set_text(f.read().strip())
-        except OSError:
-            try:
-                import json
-                with open(self.AGENT_CONFIG_FILE, encoding="utf-8") as f:
-                    configured = json.load(f).get("server", {}).get("url", "")
-                self.entry.set_text(str(configured).strip())
-            except (OSError, ValueError, AttributeError):
-                pass
+        self.entry.set_text(self.saved_address() or '')
         # Keep the configured address visible without selecting the whole value
         # when the dialog receives its initial focus.
         GLib.idle_add(self.clear_entry_selection)
         panel.pack_start(self.entry, False, False, 0)
         self.status = Gtk.Label(); self.status.set_xalign(0); self.status.set_line_wrap(False); self.status.set_use_markup(True); self.status.set_margin_top(15)
         self.status.get_style_context().add_class("network-note"); panel.pack_start(self.status, False, False, 0)
+        self.action_status = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
+        self.action_status.set_margin_top(6)
+        panel.pack_start(self.action_status, False, False, 0)
         self.refresh_status()
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10); footer.set_halign(Gtk.Align.END); footer.set_margin_top(22)
         cancel = Gtk.Button(label="返回"); cancel.get_style_context().add_class("secondary-button"); cancel.connect("clicked", lambda *_: self.destroy())
-        save = Gtk.Button(label="保存并连接"); save.get_style_context().add_class("primary-button"); save.connect("clicked", self.save)
+        save = Gtk.Button(label="保存"); save.get_style_context().add_class("primary-button"); save.connect("clicked", self.save)
         footer.pack_end(save, False, False, 0); footer.pack_end(cancel, False, False, 0); panel.pack_end(footer, False, False, 0)
         self.connect("key-press-event", self.on_key_press); self.connect("delete-event", close_window)
         self._save_started = None
+        self._restart = None
+        self._restart_error = ""
         self._status_timer = GLib.timeout_add(1200, self.check_save_result)
         self.connect("destroy", self.stop_status_timer)
 
@@ -3376,11 +3896,32 @@ class ServerConfigWindow(SettingsPage):
         self.entry.set_position(-1)
         return False
 
+    def saved_address(self):
+        try:
+            with open(self.CONFIG_FILE, encoding="utf-8") as config:
+                return config.read().strip()
+        except FileNotFoundError:
+            try:
+                with open(self.AGENT_CONFIG_FILE, encoding="utf-8") as config:
+                    return str(json.load(config).get("server", {}).get("url") or "").strip()
+            except FileNotFoundError:
+                return ""
+            except (OSError, ValueError, AttributeError):
+                return None
+        except OSError:
+            return None
+
+    def show_action_status(self, message):
+        self.action_status.set_text(message)
+        self.action_status.set_visible(bool(message))
+
     def connection_state(self):
         # The Agent refreshes connected only when the server acknowledges it.
         try:
             confirmed_at = os.stat(os.path.join(self.STATE_DIR, "connected")).st_mtime
             active = 0 <= time.time() - confirmed_at < 65
+            if os.path.exists(self.CONFIG_FILE):
+                active = active and confirmed_at >= os.stat(self.CONFIG_FILE).st_mtime
             if getattr(self, "_save_started", None) is not None:
                 active = active and confirmed_at >= self._save_started
         except OSError:
@@ -3395,36 +3936,41 @@ class ServerConfigWindow(SettingsPage):
     def refresh_status(self):
         active, bound = self.connection_state()
         if not active:
-            text = "连接状态：<span foreground=\"#d64545\">未连接</span>"
+            address = self.saved_address()
+            if address is None:
+                text = "连接状态暂不可用"
+            elif not address:
+                text = "服务端地址未配置"
+            else:
+                text = '连接状态：<span foreground="#d64545">未连接</span>　绑定状态：暂无法确认'
         else:
             text = "连接状态：已连接　绑定状态：" + ("已绑定" if bound else "<span foreground=\"#d64545\">未绑定</span>")
         self.status.set_markup(text)
+        return active, bound
 
     def check_save_result(self):
-        active, bound = self.connection_state()
+        active, bound = self.refresh_status()
+        if self._restart is not None:
+            status = self._restart.poll()
+            if status is None:
+                return True
+            self._restart = None
+            if status != 0:
+                self._restart_error = "地址已保存，但 Agent 重启失败"
+        if self._restart_error:
+            self.show_action_status(self._restart_error)
+            return True
         if self._save_started is not None and active and bound:
             self._status_timer = None
             self.destroy()
             return False
-        self.refresh_status()
         return True
 
     def save(self, _button):
-        value = self.entry.get_text().strip()
-        if "://" not in value:
-            value = "http://" + value
         try:
-            parsed = urlsplit(value)
-            if (parsed.scheme not in ("http", "https") or not parsed.hostname
-                    or parsed.username is not None or parsed.password is not None
-                    or parsed.netloc.endswith(":")
-                    or parsed.query or parsed.fragment
-                    or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value)
-                    or parsed.port is not None and not 1 <= parsed.port <= 65535):
-                raise ValueError("invalid server URL")
-            value = urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", ""))
-        except ValueError:
-            self.status.set_text("请输入有效的服务端地址，例如 192.168.1.218:18080")
+            value = validate_settings_address('server', self.entry.get_text())
+        except RuntimeError as error:
+            self.show_action_status(str(error))
             return
         try:
             os.makedirs(self.CONFIG_DIR, mode=0o700, exist_ok=True)
@@ -3434,16 +3980,23 @@ class ServerConfigWindow(SettingsPage):
             os.chmod(temporary, 0o600)
             os.replace(temporary, self.CONFIG_FILE)
         except OSError as exc:
-            self.status.set_text("保存失败：" + str(exc)); return
+            self.show_action_status("保存失败：" + str(exc)); return
         # Do not block the GTK main loop while systemd restarts the agent;
         # systemctl may wait on a slow network teardown.
         self.entry.set_text(value)
         self.entry.set_position(-1)
-        self._save_started = time.time()
-        subprocess.Popen(["systemctl", "--no-block", "restart", "canteen-agent.service"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-        self.status.set_text("服务端地址已保存，正在连接并等待服务端绑定")
+        self._save_started = time.time() if value else None
+        self._restart_error = ""
+        try:
+            self._restart = subprocess.Popen(["systemctl", "--no-block", "restart", "canteen-agent.service"],
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                             start_new_session=True)
+        except OSError:
+            self._restart_error = "地址已保存，但无法启动 Agent 重启请求"
+            self.show_action_status(self._restart_error)
+            return
+        self.show_action_status("服务端地址已保存，已请求重新连接。" if value else
+                                "服务端地址已清空，已请求重启 Agent。")
 
     def on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape: return close_window(self)

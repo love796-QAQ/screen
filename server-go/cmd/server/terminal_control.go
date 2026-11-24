@@ -36,7 +36,7 @@ func terminalPathAction(path, method string) string {
 			return "terminal.read"
 		case "/api/v1/terminal/network/confirm":
 			return "terminal.manage"
-		case "/api/v1/terminal/remote/screen":
+		case "/api/v1/terminal/remote/screen", "/api/v1/terminal/remote/keyboard-state":
 			return "terminal.input"
 		case "/api/v1/terminal/remote/desktop":
 			return "terminal.input"
@@ -197,7 +197,13 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	started := time.Now()
 	if terminalInputWebSocketPath(path) {
-		a.proxyTerminalDesktop(w, r, gatewayID, action, started)
+		ctx, release, ok := a.beginTerminalInput(r.Context(), principal(r), gatewayID)
+		if !ok {
+			http.Error(w, "login expired", http.StatusUnauthorized)
+			return
+		}
+		defer release()
+		a.proxyTerminalDesktop(w, r.WithContext(ctx), gatewayID, action, started)
 		return
 	}
 	if r.Method == http.MethodGet && (path == "/" || path == "/style.css" || path == "/app.js") {
@@ -326,6 +332,11 @@ func (a *app) proxyTerminalDesktopWithDial(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer client.Close()
+	stopCancellation := context.AfterFunc(r.Context(), func() {
+		_ = conn.Close()
+		_ = client.Close()
+	})
+	defer stopCancellation()
 	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
 	for key, values := range response.Header {
 		for _, value := range values {

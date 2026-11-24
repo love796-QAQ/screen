@@ -211,53 +211,116 @@ class MaintenanceTests(unittest.TestCase):
                     maintenance.reconcile_source_routes()
             self.assertEqual(state['writes'], [])
 
-    def test_clock_adjustment_does_not_extend_network_recovery_hold(self):
-        with patch.object(maintenance, 'Path') as path, patch.object(maintenance, 'NETWORK_HOLD_UNTIL', 120), patch.object(maintenance.time, 'monotonic', return_value=100) as monotonic, patch.object(maintenance.time, 'time', return_value=1800000000) as wall:
-            path.return_value.stat.side_effect = FileNotFoundError
-            self.assertTrue(maintenance.network_change_pending())
-            wall.return_value -= 7 * 3600
-            monotonic.return_value = 121
-            self.assertFalse(maintenance.network_change_pending())
+    def test_expired_or_implausible_checkpoint_does_not_hold_recovery(self):
+        import datetime
+        with tempfile.TemporaryDirectory() as directory:
+            pending = Path(directory) / 'pending.json'
+            with patch.object(maintenance, 'NETWORK_PENDING', pending):
+                now = datetime.datetime.now(datetime.timezone.utc)
+                for seconds, expected in [(120, True), (-1, False), (3600, False)]:
+                    pending.write_text(json.dumps({'expiresAt': (now + datetime.timedelta(seconds=seconds)).isoformat()}))
+                    self.assertEqual(maintenance.network_change_pending(), expected)
+
+    def test_current_boot_checkpoint_uses_monotonic_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pending = Path(directory) / 'pending.json'
+            boot = Path(directory) / 'boot_id'
+            boot.write_text('current-boot')
+            pending.write_text(json.dumps({'bootID': 'current-boot', 'expiresBootMillis': 120000,
+                                           'expiresAt': '1900-01-01T00:00:00Z'}))
+            with patch.object(maintenance, 'NETWORK_PENDING', pending), patch.object(maintenance, 'BOOT_ID_FILE', boot), \
+                    patch.object(maintenance.time, 'clock_gettime', return_value=100) as clock:
+                self.assertTrue(maintenance.network_change_pending())
+                clock.return_value = 121
+                self.assertFalse(maintenance.network_change_pending())
+                clock.return_value = 100
+                boot.write_text('next-boot')
+                self.assertFalse(maintenance.network_change_pending())
+
+    def test_network_gate_serializes_writers_under_service_umask(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            gate = Path(directory) / 'network-operation.lock'
+            with patch.object(maintenance, 'NETWORK_GATE', gate):
+                old_umask = os.umask(0o077)
+                try:
+                    with maintenance.network_gate() as owned:
+                        self.assertTrue(owned)
+                        self.assertEqual(gate.stat().st_mode & 0o777, 0o640)
+                        with maintenance.network_gate() as duplicate:
+                            self.assertFalse(duplicate)
+                    with maintenance.network_gate() as retried:
+                        self.assertTrue(retried)
+                finally:
+                    os.umask(old_umask)
 
     def test_no_saved_wifi_does_not_scan_or_attempt_connection(self):
         with patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance, 'nm', return_value='ap:802-11-wireless:yes\neth:802-3-ethernet:yes') as call:
             self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), '')
             call.assert_called_once_with('-t', '-f', 'UUID,TYPE,AUTOCONNECT', 'connection', 'show')
 
-    def test_saved_station_reconnects_from_ap_and_is_throttled(self):
-        def nm(*args):
+    def reconnect_fixture(self, stack, *, scan='Office', active='wlan0', hidden=False, reachable=True, fail=False):
+        from unittest.mock import Mock
+        values = {'802-11-wireless.mode': 'infrastructure', '802-11-wireless.ssid': 'Office',
+                  'connection.autoconnect-priority': '100', '802-11-wireless.hidden': 'yes' if hidden else 'no'}
+        def nm(*args, **kwargs):
             if args[:3] == ('-t', '-f', 'UUID,TYPE,AUTOCONNECT'):
                 return 'saved:802-11-wireless:yes\nap:802-11-wireless:yes\ndisabled:802-11-wireless:no'
-            if args[:2] == ('-g', '802-11-wireless.mode'):
-                return 'infrastructure'
-            if '802-11-wireless.ssid' in args:
-                return 'Office'
-            if args[:2] == ('-g', '802-11-wireless.hidden'):
-                return 'no'
-            if args[:2] == ('-g', 'connection.autoconnect-priority'):
-                return '100'
             if 'list' in args:
-                return 'Office'
-            return ''
-        with patch.object(maintenance, 'WIFI_PROFILE_RETRY', {}), patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance.time, 'monotonic', return_value=100), patch.object(maintenance, 'active_interface', return_value='wlan0'), patch.object(maintenance, 'nm', side_effect=nm) as call:
+                if isinstance(scan, Exception):
+                    raise scan
+                return scan
+            if args[:2] == ('connection', 'up') and fail:
+                raise RuntimeError('activation failed')
+            if '802-11-wireless.ssid' in args:
+                return values['802-11-wireless.ssid']
+            if args[-1] == 'ap' and args[1] == '802-11-wireless.mode':
+                return 'ap'
+            return values.get(args[1], '')
+        commands = Mock(side_effect=nm)
+        fixtures = {'nm': commands, 'WIFI_PROFILE_RETRY': {}, 'WIFI_RETRY_AT': 0, 'WIFI_LAST_CONNECTED': '',
+                    'interfaces': Mock(return_value=[{'name': 'wlan0', 'ap': True, 'state': 'connected' if active else 'disconnected'}]),
+                    'active_interface': Mock(return_value=active), 'active_wifi': Mock(return_value=('', '')),
+                    'network_change_pending': Mock(return_value=False), 'station_ready': Mock(return_value=reachable),
+                    'checkpoint_create': Mock(return_value=('path', 'checkpoint')), 'checkpoint_command': Mock(),
+                    'checkpoint_rollback': Mock(), 'DEADLINE': maintenance.threading.local()}
+        for key, value in fixtures.items():
+            stack.enter_context(patch.object(maintenance, key, value))
+        return commands
+
+    def test_saved_station_reconnects_from_ap_and_is_throttled(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            call = self.reconnect_fixture(stack)
             self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), 'connected')
-            self.assertEqual(call.call_args.args, ('connection', 'up', 'uuid', 'saved'))
+            call.assert_any_call('connection', 'up', 'uuid', 'saved', 'ifname', 'wlan0', wait=60)
             count = call.call_count
             self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), '')
             self.assertEqual(call.call_count, count)
 
-    def test_missing_saved_network_keeps_ap_and_unsupported_scan_probes(self):
+    def test_ap_scan_can_omit_saved_ssid_but_still_attempts_and_rolls_back(self):
+        from contextlib import ExitStack
         for scan in ['Other', RuntimeError('scan unavailable')]:
-            answers = ['saved:802-11-wireless:yes', 'infrastructure', 'Office', '100', 'no', scan, RuntimeError('connect failed')]
-            with patch.object(maintenance, 'WIFI_PROFILE_RETRY', {}), patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance.time, 'monotonic', return_value=100), patch.object(maintenance, 'active_interface', return_value='wlan0'), patch.object(maintenance, 'nm', side_effect=answers) as call:
-                self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), 'failed' if isinstance(scan, Exception) else '')
-                self.assertEqual(call.call_count, 7 if isinstance(scan, Exception) else 6)
+            with self.subTest(scan=scan), ExitStack() as stack:
+                call = self.reconnect_fixture(stack, scan=scan, fail=True)
+                self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), 'failed')
+                call.assert_any_call('connection', 'up', 'uuid', 'saved', 'ifname', 'wlan0', wait=60)
+                maintenance.checkpoint_rollback.assert_called_once_with('path', 'checkpoint')
+                self.assertGreater(maintenance.WIFI_PROFILE_RETRY['saved'], maintenance.time.monotonic())
 
     def test_saved_hidden_network_is_probed_without_broadcast_ssid(self):
-        answers = ['saved:802-11-wireless:yes', 'infrastructure', 'HiddenOffice', '100', 'yes', 'OtherVisibleNetwork', '']
-        with patch.object(maintenance, 'WIFI_PROFILE_RETRY', {}), patch.object(maintenance, 'WIFI_RETRY_AT', 0), patch.object(maintenance.time, 'monotonic', return_value=100), patch.object(maintenance, 'network_change_pending', return_value=False), patch.object(maintenance, 'nm', side_effect=answers) as call:
-            self.assertEqual(maintenance.reconnect_saved_wifi({'uuid':'ap', 'ssid':'Screen-test'}), 'connected')
-            self.assertEqual(call.call_args.args, ('connection', 'up', 'uuid', 'saved'))
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            call = self.reconnect_fixture(stack, scan='Other', active='', hidden=True)
+            self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap'}), 'connected')
+            call.assert_any_call('connection', 'up', 'uuid', 'saved', 'ifname', 'wlan0', wait=60)
+
+    def test_manual_hotspot_does_not_release_its_only_radio_for_auto_reconnect(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            self.reconnect_fixture(stack)
+            self.assertEqual(maintenance.reconnect_saved_wifi({'uuid': 'ap', 'manual': True}), '')
+            maintenance.checkpoint_create.assert_not_called()
 
     def test_setup_address_tracks_lan_and_falls_back_to_hotspot(self):
         devices = [
@@ -271,7 +334,7 @@ class MaintenanceTests(unittest.TestCase):
             ('wlan0:wifi:connected\neth0:ethernet:disconnected\nwlan1:wifi:connected', 'http://192.168.2.85/'),
             ('wlan0:wifi:connected\neth0:ethernet:disconnected', ''),
         ]:
-            with self.subTest(network=network), patch.object(maintenance, 'load_state', return_value={'ssid': 'test'}), patch.object(maintenance, 'interfaces', return_value=[]), patch.object(maintenance, 'active_interface', return_value='wlan0'), patch.object(maintenance, 'nm', return_value=network), patch.object(maintenance, 'command', return_value=json.dumps(devices)):
+            with self.subTest(network=network), patch.object(maintenance, 'load_state', return_value={'ssid': 'test'}), patch.object(maintenance, 'interfaces', return_value=[]), patch.object(maintenance, 'active_interface', return_value='wlan0'), patch.object(maintenance, 'active_wifi', return_value=('station', 'infrastructure')), patch.object(maintenance, 'hotspot_ready', side_effect=bool), patch.object(maintenance, 'nm', return_value=network), patch.object(maintenance, 'command', return_value=json.dumps(devices)):
                 value = maintenance.status()
                 self.assertEqual(value['lanAddress'], expected)
                 self.assertTrue(value['active'])
@@ -291,7 +354,7 @@ class MaintenanceTests(unittest.TestCase):
             ('eth0:ethernet:disconnected\nwlan0:wifi:disconnected', '', []),
         ]
         for network, active, expected in cases:
-            with self.subTest(expected=expected), patch.object(maintenance, 'load_state', return_value={'ssid': 'test'}), patch.object(maintenance, 'interfaces', return_value=[]), patch.object(maintenance, 'active_interface', return_value=active), patch.object(maintenance, 'nm', return_value=network), patch.object(maintenance, 'command', return_value=json.dumps(addresses)):
+            with self.subTest(expected=expected), patch.object(maintenance, 'load_state', return_value={'ssid': 'test'}), patch.object(maintenance, 'interfaces', return_value=[]), patch.object(maintenance, 'active_interface', return_value=active), patch.object(maintenance, 'active_wifi', return_value=('station', 'infrastructure')), patch.object(maintenance, 'hotspot_ready', side_effect=bool), patch.object(maintenance, 'nm', return_value=network), patch.object(maintenance, 'command', return_value=json.dumps(addresses)):
                 links = maintenance.status()['setupAddresses']
                 self.assertEqual([link['type'] for link in links], expected)
                 if 'hotspot' in expected:
@@ -396,20 +459,21 @@ class MaintenanceTests(unittest.TestCase):
             nm.assert_not_called()
 
     def test_stop_suppresses_automatic_restart(self):
-        with patch.object(maintenance, 'load_state', return_value={}), patch.object(maintenance, 'active_interface', return_value=''), patch.object(maintenance, 'stop_dhcp'), patch.object(maintenance, 'remove_rules'):
+        with patch.object(maintenance, 'AUTO', True), patch.object(maintenance, 'load_state', return_value={}), patch.object(maintenance, 'active_interface', return_value=''), patch.object(maintenance, 'stop_dhcp'), patch.object(maintenance, 'remove_rules'), patch.object(maintenance, 'atomic_json'):
             maintenance.AUTO = True
             maintenance.stop_ap()
             self.assertFalse(maintenance.AUTO)
 
-    def check_policy(self, status, active='', pending=False, offline_since=0, was_connected=False, recovery=''):
+    def check_policy(self, status, active='', pending=False, offline_since=0, was_connected=False, recovery='', automatic=True, manual=False, ready=True):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            stack.enter_context(patch.object(maintenance, 'AUTO', True))
+            stack.enter_context(patch.object(maintenance, 'AUTO', automatic))
             stack.enter_context(patch.object(maintenance, 'OFFLINE_SINCE', offline_since))
             stack.enter_context(patch.object(maintenance, 'WIFI_CONNECTING', False))
             stack.enter_context(patch.object(maintenance, 'WIFI_CONNECTED', was_connected))
             stack.enter_context(patch.object(maintenance.time, 'monotonic', return_value=100))
-            stack.enter_context(patch.object(maintenance, 'load_state', return_value={}))
+            stack.enter_context(patch.object(maintenance, 'load_state', return_value={'manual': manual}))
+            stack.enter_context(patch.object(maintenance, 'station_ready', return_value=ready))
             stack.enter_context(patch.object(maintenance, 'active_interface', return_value=active))
             stack.enter_context(patch.object(maintenance, 'nm', return_value=status))
             stack.enter_context(patch.object(maintenance, 'interfaces', return_value=[{'name': 'wlan0', 'ap': True, 'state': 'disconnected'}]))
@@ -426,7 +490,7 @@ class MaintenanceTests(unittest.TestCase):
             calls = self.check_policy(status, active='wlan0', recovery='connected')
             calls['stop_ap'].assert_called_once_with(automatic=True)
             calls = self.check_policy(status, active='wlan0', recovery='failed')
-            calls['start_ap'].assert_called_once_with()
+            calls['start_ap'].assert_called_once_with('wlan0', manual=False)
             calls = self.check_policy(status, active='wlan0', pending=True)
             calls['reconnect'].assert_not_called()
 
@@ -434,7 +498,7 @@ class MaintenanceTests(unittest.TestCase):
         for status in ['eth0:ethernet:connected\nwlan0:wifi:disconnected', 'eth0:ethernet:disconnected\nwlan0:wifi:disconnected']:
             with self.subTest(status=status):
                 calls = self.check_policy(status)
-                calls['start_ap'].assert_called_once_with()
+                calls['start_ap'].assert_called_once_with('wlan0')
 
     def test_ethernet_changes_keep_active_hotspot(self):
         for wired in ['connected', 'disconnected']:
@@ -448,6 +512,52 @@ class MaintenanceTests(unittest.TestCase):
         calls['stop_ap'].assert_called_once_with(automatic=True)
         calls['start_ap'].assert_not_called()
 
+    def test_station_without_ipv4_keeps_hotspot_available(self):
+        calls = self.check_policy('wlan0:wifi:connected\nwlan1:wifi:connected', active='wlan0', ready=False)
+        calls['stop_ap'].assert_not_called()
+        calls['ensure_dhcp'].assert_called_once_with('wlan0')
+
+    def test_manual_hotspot_off_keeps_saved_wifi_retry_enabled(self):
+        calls = self.check_policy('wlan0:wifi:disconnected', automatic=False)
+        calls['reconnect'].assert_called_once()
+        calls['start_ap'].assert_not_called()
+
+    def test_manual_hotspot_stays_up_with_station_on_other_radio(self):
+        calls = self.check_policy('wlan0:wifi:connected\nwlan1:wifi:connected', active='wlan0', manual=True)
+        calls['stop_ap'].assert_not_called()
+        calls['ensure_dhcp'].assert_called_once_with('wlan0')
+
+    def test_failed_hotspot_switch_checks_restored_station_access(self):
+        devices = [{'name': 'wlan0', 'ap': True, 'state': 'connected'}]
+        with patch.object(maintenance, 'load_state', return_value={'uuid': 'ap'}), \
+                patch.object(maintenance, 'active_interface', return_value=''), \
+                patch.object(maintenance, 'interfaces', return_value=devices), \
+                patch.object(maintenance, 'active_wifi', return_value=('station', 'infrastructure')), \
+                patch.object(maintenance, 'checkpoint_create', return_value=('dev', 'checkpoint')) as checkpoint, \
+                patch.object(maintenance, 'start_ap', side_effect=RuntimeError('activation failed')), \
+                patch.object(maintenance, 'checkpoint_rollback', side_effect=RuntimeError('rollback status 3')) as rollback, \
+                patch.object(maintenance, 'restore_access', return_value={'recovery': 'previous'}) as verify, \
+                patch.object(maintenance, 'DEADLINE', maintenance.threading.local()), patch.object(maintenance, 'atomic_json'):
+            with self.assertRaisesRegex(ValueError, '会断开当前 Wi-Fi'):
+                maintenance.start_manual_hotspot('wlan0', allow_disruption=False)
+            checkpoint.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, '已恢复原接入'):
+                maintenance.start_manual_hotspot('wlan0', allow_disruption=True)
+            rollback.assert_called_once_with('dev', 'checkpoint')
+            verify.assert_called_once_with({'device': 'wlan0', 'previousProfile': 'station', 'previousHotspot': False})
+
+    def test_ap_rollback_waits_for_dhcp_before_reporting_an_alternate_entry(self):
+        operation = {'device': 'wlan0', 'previousProfile': 'ap', 'previousHotspot': True}
+        with patch.object(maintenance, 'load_state', return_value={'uuid': 'ap'}), \
+                patch.object(maintenance, 'active_interface', side_effect=['', 'wlan0', 'wlan0']), \
+                patch.object(maintenance, 'ensure_dhcp') as dhcp, \
+                patch.object(maintenance, 'hotspot_ready', side_effect=[False, True]), \
+                patch.object(maintenance, 'DEADLINE', maintenance.threading.local()), \
+                patch.object(maintenance, 'nm') as nm, patch.object(maintenance.time, 'sleep'):
+            self.assertEqual(maintenance.restore_access(operation), {'recovery': 'previous'})
+            self.assertEqual(dhcp.call_count, 2)
+            nm.assert_not_called()
+
     def test_wifi_switch_or_pending_checkpoint_does_not_restart_ap(self):
         for status, pending in [('wlan0:wifi:connected', False), ('wlan0:wifi:connecting (prepare)', False), ('wlan0:wifi:disconnected', True)]:
             calls = self.check_policy(status, pending=pending)
@@ -456,7 +566,7 @@ class MaintenanceTests(unittest.TestCase):
     def test_wifi_loss_grace_then_ap_recovers_even_with_ethernet(self):
         status = 'eth0:ethernet:connected\nwlan0:wifi:disconnected'
         self.check_policy(status, offline_since=80)['start_ap'].assert_not_called()
-        self.check_policy(status, offline_since=70)['start_ap'].assert_called_once_with()
+        self.check_policy(status, offline_since=70)['start_ap'].assert_called_once_with('wlan0')
 
     def test_automatic_shutdown_keeps_fallback_enabled(self):
         with patch.object(maintenance, 'AUTO', True), patch.object(maintenance, 'load_state', return_value={}), patch.object(maintenance, 'active_interface', return_value=''), patch.object(maintenance, 'stop_dhcp'), patch.object(maintenance, 'remove_rules'):
@@ -468,7 +578,7 @@ class MaintenanceTests(unittest.TestCase):
             marker = Path(directory) / 'wifi-failed'
             marker.write_text(str(maintenance.time.time()))
             with patch.object(maintenance, 'WIFI_FAILURE', marker):
-                self.check_policy('wlan0:wifi:disconnected', offline_since=100)['start_ap'].assert_called_once_with()
+                self.check_policy('wlan0:wifi:disconnected', offline_since=100)['start_ap'].assert_called_once_with('wlan0')
                 self.assertFalse(marker.exists())
 
     def test_failed_attempt_still_respects_active_checkpoint(self):
@@ -509,27 +619,57 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_idle_monitor_does_not_poll_every_five_seconds(self):
         from threading import Event
+        from contextlib import nullcontext
         waits = []
         stop = Event()
         def wait(delay):
             waits.append(delay)
             if len(waits) == 2:
                 stop.set()
-        with patch.object(maintenance, 'STOPPED', stop), patch.object(maintenance, 'NETWORK_EVENT') as event, patch.object(maintenance, 'reconcile_source_routes'), patch.object(maintenance, 'monitor_once', return_value=None) as check, patch.object(maintenance, 'publish_access'):
+        with patch.object(maintenance, 'network_gate', return_value=nullcontext(True)), patch.object(maintenance, 'network_change_pending', return_value=False), patch.object(maintenance, 'load_state'), patch.object(maintenance, 'synchronize_ap_password'), patch.object(maintenance, 'status'), patch.object(maintenance, 'STOPPED', stop), patch.object(maintenance, 'NETWORK_EVENT') as event, patch.object(maintenance, 'reconcile_source_routes'), patch.object(maintenance, 'monitor_once', return_value=None) as check, patch.object(maintenance, 'publish_access'):
             event.wait.side_effect = wait
             maintenance.monitor()
             self.assertEqual(waits, [0, 60])
             check.assert_called_once_with()
 
+    def test_pending_confirmation_updates_routes_and_access_without_switching_network(self):
+        from threading import Event
+        from contextlib import nullcontext
+        stop = Event()
+        waits = []
+        def wait(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                stop.set()
+        with patch.object(maintenance, 'network_gate', return_value=nullcontext(True)), \
+             patch.object(maintenance, 'network_change_pending', return_value=True), \
+             patch.object(maintenance, 'STOPPED', stop), patch.object(maintenance, 'NETWORK_EVENT') as event, \
+             patch.object(maintenance, 'reconcile_source_routes') as reconcile, \
+             patch.object(maintenance, 'synchronize_ap_password') as migrate, \
+             patch.object(maintenance, 'monitor_once') as policy, \
+             patch.object(maintenance, 'publish_access') as publish, \
+             patch.object(maintenance, 'status', return_value={'active': False}) as status, \
+             patch.object(maintenance, 'LAST_STATUS', None), patch.object(maintenance, 'ERROR', ''):
+            event.wait.side_effect = wait
+            maintenance.monitor()
+            self.assertEqual(waits, [0, 2])
+            reconcile.assert_called_once_with()
+            publish.assert_called_once_with()
+            status.assert_called_once_with()
+            self.assertEqual(maintenance.LAST_STATUS, {'active': False})
+            migrate.assert_not_called()
+            policy.assert_not_called()
+
     def test_route_reconcile_error_does_not_block_policy_or_access_publish(self):
         from threading import Event
+        from contextlib import nullcontext
         stop = Event()
         wait_count = []
         def wait(_delay):
             wait_count.append(1)
             if len(wait_count) == 2:
                 stop.set()
-        with patch.object(maintenance, 'STOPPED', stop), \
+        with patch.object(maintenance, 'network_gate', return_value=nullcontext(True)), patch.object(maintenance, 'network_change_pending', return_value=False), patch.object(maintenance, 'load_state'), patch.object(maintenance, 'synchronize_ap_password'), patch.object(maintenance, 'status'), patch.object(maintenance, 'STOPPED', stop), \
                 patch.object(maintenance, 'NETWORK_EVENT') as event, \
                 patch.object(maintenance, 'reconcile_source_routes', side_effect=RuntimeError('table conflict')) as reconcile, \
                 patch.object(maintenance, 'monitor_once', return_value=None) as policy, \

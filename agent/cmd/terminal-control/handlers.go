@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"example.edu/canteen-agent/internal/httpaddress"
 )
 
 var inputLock sync.Mutex
@@ -30,6 +32,9 @@ func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
 	}))
 	mux.HandleFunc("/api/v1/terminal/kiosk", s.auth(internal, s.kiosk))
 	mux.HandleFunc("/api/v1/terminal/agent", s.auth(internal, s.agent))
+	if !internal {
+		mux.HandleFunc("/api/v1/terminal/address/validate", s.auth(false, s.validateAddress))
+	}
 	mux.HandleFunc("/api/v1/terminal/input", s.auth(internal, s.input))
 	mux.HandleFunc("/api/v1/terminal/browser/cache-clear", s.auth(internal, s.cacheClear))
 	mux.HandleFunc("/api/v1/terminal/jobs/", s.auth(internal, s.getJob))
@@ -152,6 +157,10 @@ func (s *service) info(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	current, _ := os.ReadFile(filepath.Join(stateDir, "kiosk-url"))
+	jsonReply(w, map[string]any{"hostname": host, "version": terminalVersion, "terminalVersion": terminalVersion, "agentVersion": agentVersion, "commit": commit, "installMode": installMode, "versionMetadataAvailable": versionErr == nil, "kioskUrl": strings.TrimSpace(string(current)), "addresses": terminalIPv4Addresses()})
+}
+
+func terminalIPv4Addresses() []string {
 	addrs := []string{}
 	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
@@ -165,7 +174,7 @@ func (s *service) info(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	jsonReply(w, map[string]any{"hostname": host, "version": terminalVersion, "terminalVersion": terminalVersion, "agentVersion": agentVersion, "commit": commit, "installMode": installMode, "versionMetadataAvailable": versionErr == nil, "kioskUrl": strings.TrimSpace(string(current)), "addresses": addrs})
+	return addrs
 }
 func agentConnectionStatus(configPath, statusDir string, now time.Time) (string, string) {
 	connectedInfo, err := os.Stat(filepath.Join(statusDir, "connected"))
@@ -193,6 +202,71 @@ func agentConnectionStatus(configPath, statusDir string, now time.Time) (string,
 	}
 	return "connected", "unknown"
 }
+
+func configuredAgentURL(overridePath, defaultPath string) string {
+	if data, err := os.ReadFile(overridePath); err == nil {
+		// An empty override disables the connection even if a default exists.
+		return strings.TrimSpace(string(data))
+	}
+	var config struct {
+		Server struct {
+			URL string `json:"url"`
+		} `json:"server"`
+	}
+	data, err := os.ReadFile(defaultPath)
+	if err != nil || json.Unmarshal(data, &config) != nil {
+		return ""
+	}
+	return strings.TrimSpace(config.Server.URL)
+}
+
+func normalizeSettingsAddress(kind, value string) (string, error) {
+	switch kind {
+	case "kiosk":
+		if result, err := httpaddress.Kiosk(value); err == nil {
+			return result, nil
+		}
+		return "", fmt.Errorf("请输入包含有效主机名和端口的完整 http:// 或 https:// 地址")
+	case "server":
+		if strings.TrimSpace(value) == "" {
+			return "", nil
+		}
+		if result, err := httpaddress.Server(value); err == nil {
+			return result, nil
+		}
+		return "", fmt.Errorf("请输入有效的运维平台地址，例如 192.0.2.10:18080")
+	default:
+		return "", fmt.Errorf("地址类型无效")
+	}
+}
+
+// GTK finishes closing its windows before restarting the kiosk browser, so it
+// validates locally before saving through its existing window lifecycle.
+func (s *service) validateAddress(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		http.Error(w, "forbidden", 403)
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		URL  string `json:"url"`
+	}
+	if decodeJSON(w, r, &req) != nil {
+		return
+	}
+	value, err := normalizeSettingsAddress(req.Kind, req.URL)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	jsonReply(w, map[string]string{"url": value})
+}
+
 func (s *service) kiosk(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(stateDir, "kiosk-url")
 	if r.Method == http.MethodGet {
@@ -210,12 +284,12 @@ func (s *service) kiosk(w http.ResponseWriter, r *http.Request) {
 	if decodeJSON(w, r, &req) != nil {
 		return
 	}
-	req.URL = strings.TrimSpace(req.URL)
-	if req.URL != "" && !urlPattern.MatchString(req.URL) {
-		http.Error(w, "请输入有效的 http(s) 大屏网址", 400)
+	value, err := normalizeSettingsAddress("kiosk", req.URL)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
 		return
 	}
-	if err := writeText(path, req.URL+"\n", 0600); err != nil {
+	if err := writeText(path, value+"\n", 0600); err != nil {
 		http.Error(w, "保存失败", 500)
 		return
 	}
@@ -224,15 +298,14 @@ func (s *service) kiosk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "网址已保存，但大屏重启失败："+strings.TrimSpace(string(out)), 503)
 		return
 	}
-	jsonReply(w, map[string]bool{"saved": true, "restarting": true})
+	jsonReply(w, map[string]any{"saved": true, "restarting": true, "url": value})
 }
 func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 	path := "/home/screen/.config/canteen-agent/server-url"
 	if r.Method == http.MethodGet {
-		b, _ := os.ReadFile(path)
 		connectionStatus, bindingStatus := agentConnectionStatus(path, "/var/lib/canteen-agent", time.Now())
 		jsonReply(w, map[string]string{
-			"url":              strings.TrimSpace(string(b)),
+			"url":              configuredAgentURL(path, "/etc/canteen-agent/config.json"),
 			"connectionStatus": connectionStatus,
 			"bindingStatus":    bindingStatus,
 		})
@@ -243,18 +316,18 @@ func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		URL string `json:"url"`
+		URL *string `json:"url"`
 	}
 	if decodeJSON(w, r, &req) != nil {
 		return
 	}
-	u, err := url.Parse(strings.TrimSpace(req.URL))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(req.URL, "\r\n ") {
-		http.Error(w, "请输入有效的服务端地址", 400)
+	if req.URL == nil {
+		http.Error(w, "请提供服务端地址，清空时传入空字符串", 400)
 		return
 	}
-	if err = writeText(path, strings.TrimRight(u.String(), "/")+"\n", 0600); err != nil {
-		http.Error(w, "保存失败", 500)
+	value, err := normalizeSettingsAddress("server", *req.URL)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
 		return
 	}
 	idHex, err := randomHex(16)
@@ -263,7 +336,11 @@ func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := fmt.Sprintf("%s-%s-%s-%s-%s", idHex[:8], idHex[8:12], idHex[12:16], idHex[16:20], idHex[20:])
-	j := job{ID: id, Type: "agent-restart", Status: "accepted", Message: "Agent 正在重新连接", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	summary, pending := "地址已保存", "正在等待 Agent 重新连接"
+	if value == "" {
+		summary, pending = "运维平台地址已清空", "正在等待 Agent 断开平台连接"
+	}
+	j := job{ID: id, Type: "agent-restart", Status: "accepted", Message: summary + "，" + pending, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	if err = os.MkdirAll(filepath.Join(stateDir, "terminal-jobs"), 0700); err != nil {
 		http.Error(w, "无法保存重启任务", 500)
 		return
@@ -272,10 +349,18 @@ func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无法保存重启任务", 500)
 		return
 	}
+	if err = writeText(path, value+"\n", 0600); err != nil {
+		_ = os.Remove(filepath.Join(stateDir, "terminal-jobs", id+".json"))
+		http.Error(w, "保存失败", 500)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(j)
+	_ = json.NewEncoder(w).Encode(struct {
+		job
+		URL string `json:"url"`
+	}{j, value})
 	go func() {
 		time.Sleep(400 * time.Millisecond)
 		cmd := exec.Command("systemctl", "--no-block", "restart", "canteen-agent.service")
@@ -287,10 +372,10 @@ func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 		current.UpdatedAt = time.Now()
 		if restartErr != nil {
 			current.Status = "failed"
-			current.Message = "地址已保存，但Agent重启失败：" + strings.TrimSpace(string(out))
+			current.Message = summary + "，Agent 重启失败：" + strings.TrimSpace(string(out))
 		} else {
 			current.Status = "completed"
-			current.Message = "Agent 重启请求已发送"
+			current.Message = summary + "，Agent 重启请求已发送"
 		}
 		_ = saveJob(current)
 	}()
@@ -301,8 +386,9 @@ func (s *service) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Text   string `json:"text"`
-		Action string `json:"action"`
+		Text    string `json:"text"`
+		Action  string `json:"action"`
+		Session string `json:"session"`
 	}
 	if decodeJSON(w, r, &req) != nil {
 		return
@@ -312,21 +398,34 @@ func (s *service) input(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Idempotency-Key must be a UUID", 400)
 		return
 	}
+	if req.Session != "" && !validPointerSession(req.Session) {
+		http.Error(w, "输入会话无效", 400)
+		return
+	}
+	inputLock.Lock()
+	defer inputLock.Unlock()
+	remoteActionLock.Lock()
+	allowed := (!desktopActive.Load() || desktopInputOwner != "" && desktopInputOwner == req.Session) &&
+		(remoteStreamOwner == "" || remoteStreamOwner == req.Session) &&
+		(remotePointerOwner == "" || remotePointerOwner == req.Session)
+	remoteActionLock.Unlock()
+	if !allowed {
+		http.Error(w, "另一个远程会话正在控制大屏", http.StatusConflict)
+		return
+	}
+	if _, loaded := inputRequests.Load(key); loaded {
+		jsonReply(w, map[string]bool{"sent": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
 	if req.Action == "enter" || req.Action == "clear" {
 		keys := []string{"Return"}
 		if req.Action == "clear" {
 			keys = []string{"ctrl+a", "BackSpace"}
 		}
-		inputLock.Lock()
-		defer inputLock.Unlock()
-		if _, loaded := inputRequests.Load(key); loaded {
-			jsonReply(w, map[string]bool{"sent": true})
-			return
-		}
-		cmd := exec.Command("xdotool", append([]string{"key", "--clearmodifiers"}, keys...)...)
-		cmd.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			http.Error(w, "按键操作失败："+strings.TrimSpace(string(out)), 503)
+		if _, err := remoteInputExec(ctx, append([]string{"key", "--clearmodifiers"}, keys...)); err != nil {
+			http.Error(w, "按键操作失败", 503)
 			return
 		}
 		inputRequests.Store(key, time.Now())
@@ -337,33 +436,38 @@ func (s *service) input(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "输入内容为空或过长", 400)
 		return
 	}
-	inputLock.Lock()
-	defer inputLock.Unlock()
-	if _, loaded := inputRequests.Load(key); loaded {
-		jsonReply(w, map[string]bool{"sent": true})
+	if err := prepareRemoteClipboard(ctx, req.Text); err != nil {
+		http.Error(w, "剪贴板未就绪，未发送粘贴按键", 503)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	defer cancel()
-	clip := exec.CommandContext(ctx, "xclip", "-quiet", "-selection", "clipboard", "-in")
-	clip.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
-	clip.Stdin = strings.NewReader(req.Text)
-	if err := clip.Start(); err != nil {
-		http.Error(w, "剪贴板启动失败", 503)
+	if _, err := remoteInputExec(ctx, []string{"key", "--clearmodifiers", "ctrl+v"}); err != nil {
+		http.Error(w, "文字输入失败", 503)
 		return
 	}
-	time.Sleep(500 * time.Millisecond)
-	press := exec.CommandContext(ctx, "xdotool", "key", "--clearmodifiers", "ctrl+v")
-	press.Env = append(os.Environ(), "DISPLAY=:0", "XAUTHORITY=/home/screen/.Xauthority")
-	if out, err := press.CombinedOutput(); err != nil {
-		_ = clip.Process.Kill()
-		_ = clip.Wait()
-		http.Error(w, "文字输入失败："+strings.TrimSpace(string(out)), 503)
-		return
-	}
-	_ = clip.Wait()
 	inputRequests.Store(key, time.Now())
 	jsonReply(w, map[string]bool{"sent": true})
+}
+
+var prepareRemoteClipboard = writeRemoteClipboard
+
+func writeRemoteClipboard(ctx context.Context, value string) error {
+	// xclip's background owner keeps the selection available for the target
+	// application. The parent returns promptly; verify the selection before
+	// sending a paste so a failed owner cannot paste an earlier value.
+	clip := exec.CommandContext(ctx, "xclip", "-silent", "-selection", "clipboard", "-in")
+	clip.Env = remoteXEnvironment()
+	clip.Stdin = strings.NewReader(value)
+	if err := clip.Run(); err != nil {
+		return err
+	}
+	read := exec.CommandContext(ctx, "xclip", "-selection", "clipboard", "-out")
+	read.Env = clip.Env
+	output := limitedBuffer{limit: len(value)}
+	read.Stdout = &output
+	if err := read.Run(); err != nil || output.overflow || output.buf.String() != value {
+		return fmt.Errorf("clipboard does not match the submitted text")
+	}
+	return nil
 }
 func (s *service) cacheClear(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

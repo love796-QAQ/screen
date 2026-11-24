@@ -2,14 +2,20 @@
 """Restricted local maintenance AP controller. Never bridges or forwards traffic."""
 import grp
 import base64
+from contextlib import contextmanager
 import datetime
+import fcntl
 import http.server
+import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import signal
+import socket
 import socketserver
 import subprocess
 import threading
@@ -21,7 +27,6 @@ SOCKET = '/run/screen-maintenance/control.sock'
 PROFILE = 'screen-maintenance'
 HOTSPOT_PASSWORD = 'zyxkj1688'
 ADDRESS = '192.168.50.1'
-LOCK = threading.RLock()
 DHCP = None
 DHCP_INTERFACE = ''
 ERROR = ''
@@ -34,10 +39,14 @@ WIFI_CONNECTING = False
 WIFI_CONNECTED = False
 WIFI_RETRY_AT = 0.0
 WIFI_PROFILE_RETRY = {}
+WIFI_LAST_CONNECTED = ''
 WIFI_FAILURE = Path('/var/lib/screen-kiosk/wifi-failed')
+NETWORK_PENDING = Path('/var/lib/screen-kiosk/network-pending.json')
+NETWORK_GATE = Path('/var/lib/screen-kiosk/network-operation.lock')
+BOOT_ID_FILE = Path('/proc/sys/kernel/random/boot_id')
 AUTO = True
 DEADLINE = threading.local()
-NETWORK_HOLD_UNTIL = 0.0
+LAST_STATUS = None
 SOURCE_ROUTE_PROTOCOL = 242
 SOURCE_ROUTE_TABLE_BASE = 50000
 SOURCE_ROUTE_PRIORITY_BASE = 30000
@@ -57,8 +66,74 @@ def command(*args, timeout=20, data=None):
     return result.stdout.strip()
 
 
-def nm(*args):
-    return command('/usr/bin/nmcli', '--wait', '15', *args)
+def nm(*args, wait=15):
+    return command('/usr/bin/nmcli', '--wait', str(wait), *args, timeout=wait + 3)
+
+
+@contextmanager
+def network_gate():
+    descriptor = os.open(NETWORK_GATE, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640)
+    try:
+        metadata = os.fstat(descriptor)
+        if metadata.st_uid == os.geteuid() and metadata.st_mode & 0o777 != 0o640:
+            os.fchmod(descriptor, 0o640)  # systemd runs maintenance with UMask=0077.
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(descriptor)
+
+
+def active_wifi(device):
+    profile = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', device)
+    if not re.fullmatch(r'[0-9a-fA-F-]{36}', profile):
+        return '', ''
+    return profile, nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', profile)
+
+
+def management_ipv4(device):
+    for value in nm('-g', 'IP4.ADDRESS', 'device', 'show', device).splitlines():
+        try:
+            address = ipaddress.IPv4Interface(value).ip
+        except ValueError:
+            continue
+        if address.is_unspecified or address.is_loopback or address.is_link_local or address.is_multicast:
+            continue
+        try:
+            with socket.create_connection((str(address), 80), timeout=0.6):
+                return str(address)
+        except OSError:
+            continue
+    return ''
+
+
+def hotspot_ready(interface):
+    return bool(interface and DHCP is not None and DHCP.poll() is None and DHCP_INTERFACE == interface
+                and management_ipv4(interface) == ADDRESS)
+
+
+def checkpoint_command(method, signature, *args):
+    return command('/usr/bin/busctl', '--system', 'call', 'org.freedesktop.NetworkManager',
+                   '/org/freedesktop/NetworkManager', 'org.freedesktop.NetworkManager', method, signature, *args)
+
+
+def checkpoint_create(device, duration):
+    path = nm('-g', 'GENERAL.DBUS-PATH', 'device', 'show', device)
+    if not re.fullmatch(r'/org/freedesktop/NetworkManager/Devices/\d+', path):
+        raise RuntimeError('无法建立无线网卡恢复点')
+    result = shlex.split(checkpoint_command('CheckpointCreate', 'aouu', '1', path, str(duration), '0'))
+    if len(result) != 2 or result[0] != 'o' or not re.fullmatch(r'/org/freedesktop/NetworkManager/Checkpoint/\d+', result[1]):
+        raise RuntimeError('无法确认无线网卡恢复点')
+    return path, result[1]
+
+
+def checkpoint_rollback(path, checkpoint):
+    result = shlex.split(checkpoint_command('CheckpointRollback', 'o', checkpoint))
+    if result != ['a{su}', '1', path, '0']:
+        raise RuntimeError('NetworkManager 未确认无线网卡已恢复')
 
 
 def atomic_json(path, value, mode=0o600):
@@ -119,7 +194,7 @@ def interfaces():
 def active_interface(state):
     for device in interfaces():
         current = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', device['name'])
-        if current == state['uuid']:
+        if current == state['uuid'] and device['state'].startswith('connected'):
             return device['name']
     return ''
 
@@ -333,7 +408,8 @@ def reconcile_source_routes():
 def status():
     state = load_state()
     devices = interfaces()
-    active = active_interface(state)
+    active_ap = active_interface(state)
+    active = active_ap if hotspot_ready(active_ap) else ''
     import ipaddress
     addresses = []
     lan_addresses = {}
@@ -341,7 +417,9 @@ def status():
     connected = {}
     for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
         parts = line.split(':', 2)
-        if len(parts) == 3 and parts[1] in ('ethernet', 'wifi') and parts[2].startswith('connected') and parts[0] != active:
+        if len(parts) == 3 and parts[1] in ('ethernet', 'wifi') and parts[2].startswith('connected') and parts[0] != active_ap:
+            if parts[1] == 'wifi' and active_wifi(parts[0])[1] not in ('', 'infrastructure'):
+                continue
             connected[parts[0]] = 0 if parts[1] == 'ethernet' else 1
     for item in json.loads(command('/usr/sbin/ip', '-j', '-4', 'address')):
         if item.get('ifname') == 'lo':
@@ -367,26 +445,32 @@ def status():
     return {'supported': any(device['ap'] for device in devices), 'interfaces': devices,
             'active': bool(active), 'interface': active, 'ssid': state['ssid'],
             'address': 'http://' + ADDRESS + '/', 'addresses': addresses, 'lanAddress': lan_address,
-            'setupAddresses': setup_addresses, 'automatic': AUTO, 'error': ERROR}
+             'setupAddresses': setup_addresses, 'automatic': AUTO, 'manual': bool(active and state.get('manual')),
+             'error': ERROR or ('维护热点正在恢复地址或 DHCP' if active_ap and not active else '')}
 
 
-def network_change_pending():
-    global NETWORK_HOLD_UNTIL
+def pending_network_change():
     try:
-        path = Path('/var/lib/screen-kiosk/network-pending.json')
-        if path.stat().st_size > 4096:
-            return False
-        expiry = json.loads(path.read_text()).get('expiresAt', '')
+        if NETWORK_PENDING.stat().st_size > 4096:
+            return {}
+        value = json.loads(NETWORK_PENDING.read_text())
+        if value.get('bootID'):
+            if value['bootID'] != BOOT_ID_FILE.read_text().strip():
+                return {}
+            remaining_ms = value['expiresBootMillis'] - time.clock_gettime(time.CLOCK_BOOTTIME) * 1000
+            return value if 0 < remaining_ms < 300_000 else {}
+        expiry = value.get('expiresAt', '')
         deadline = datetime.datetime.fromisoformat(expiry.replace('Z', '+00:00'))
         now = datetime.datetime.now(datetime.timezone.utc)
         if now < deadline < now + datetime.timedelta(minutes=5):
-            # The API advertises a conservative deadline before its D-Bus call.
-            # Leave the NM daemon extra time to finish rollback after marker cleanup.
-            NETWORK_HOLD_UNTIL = max(NETWORK_HOLD_UNTIL,
-                                     time.monotonic() + (deadline - now).total_seconds() + 15)
-    except (OSError, ValueError, TypeError, AttributeError):
+            return value
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
-    return time.monotonic() < NETWORK_HOLD_UNTIL
+    return {}
+
+
+def network_change_pending():
+    return bool(pending_network_change())
 
 
 def isolated_rules(interface):
@@ -451,7 +535,7 @@ def watch_dhcp(process):
         NETWORK_EVENT.set()
 
 
-def start_ap(interface=''):
+def start_ap(interface='', manual=False):
     global AUTO
     state = load_state()
     devices = interfaces()
@@ -460,7 +544,13 @@ def start_ap(interface=''):
         if interface and current != interface:
             raise ValueError('请先关闭当前维护热点，再切换热点网卡')
         ensure_dhcp(current)
-        AUTO = True
+        if not hotspot_ready(current):
+            raise RuntimeError('维护热点尚未取得可用地址或 DHCP 服务')
+        if manual and not state.get('manual'):
+            state['manual'] = True
+            atomic_json(STATE, state)
+        if manual:
+            AUTO = True
         return
     if not interface:
         interface = next((item['name'] for item in devices if item['ap'] and
@@ -468,7 +558,6 @@ def start_ap(interface=''):
     if not any(item['name'] == interface and item['ap'] for item in devices):
         raise ValueError('没有可用的 AP 无线网卡；请使用有线局域网配置')
     # Reserve subnet only when it does not overlap an existing business interface.
-    import ipaddress
     for item in json.loads(command('/usr/sbin/ip', '-j', '-4', 'address')):
         if item.get('ifname') == interface:
             continue
@@ -492,9 +581,13 @@ def start_ap(interface=''):
                'wifi-sec.psk', state['password'])
         nm('connection', 'up', 'uuid', state['uuid'], 'ifname', interface)
         ensure_dhcp(interface)
+        if not hotspot_ready(interface):
+            raise RuntimeError('维护热点尚未取得可用地址或 DHCP 服务')
         state['interface'] = interface
+        state['manual'] = manual
         atomic_json(STATE, state)
-        AUTO = True
+        if manual:
+            AUTO = True
     except Exception:
         try:
             nm('connection', 'down', 'uuid', state['uuid'])
@@ -511,13 +604,15 @@ def start_ap(interface=''):
 
 def stop_ap(automatic=False):
     global AUTO
-    if not automatic:
-        AUTO = False  # Explicit stop suppresses automatic restart until next service boot.
     state = load_state()
     if active_interface(state):
         nm('connection', 'down', 'uuid', state['uuid'])
     stop_dhcp()
     remove_rules()
+    if not automatic:
+        AUTO = False
+        state['manual'] = False
+        atomic_json(STATE, state)
 
 
 def qr_image(text):
@@ -567,53 +662,104 @@ def publish_access():
     os.replace(temporary, destination)
 
 
-def reconnect_saved_wifi(state):
-    """Try a saved station profile, including while our AP occupies the radio."""
-    global WIFI_RETRY_AT
+def wifi_attempt_seconds(profile):
+    value = nm('-g', 'ipv4.dhcp-timeout', 'connection', 'show', 'uuid', profile)
+    dhcp = int(value) if value.isdecimal() and int(value) > 0 else 45
+    return min(dhcp, 180) + 15
+
+
+def station_ready(device, profile=None):
+    current, mode = active_wifi(device)
+    return bool(current and (profile is None or current == profile) and mode in ('', 'infrastructure')
+                and nm('-g', 'GENERAL.STATE', 'device', 'show', device).split()[:1] == ['100']
+                and management_ipv4(device))
+
+
+def reconnect_saved_wifi(state, exclude='', force=False):
+    """Run one station attempt under the same gate as the terminal API."""
+    global WIFI_RETRY_AT, WIFI_LAST_CONNECTED
     now = time.monotonic()
-    if now < WIFI_RETRY_AT:
+    if not force and now < WIFI_RETRY_AT:
         return ''
     WIFI_RETRY_AT = now + 60
     profiles = []
+    saved = set()
     for line in nm('-t', '-f', 'UUID,TYPE,AUTOCONNECT', 'connection', 'show').splitlines():
         fields = line.split(':')
-        if len(fields) != 3 or fields[1] != '802-11-wireless' or fields[2] != 'yes' or fields[0] == state.get('uuid') or WIFI_PROFILE_RETRY.get(fields[0], 0) > now:
+        if len(fields) != 3 or fields[1] not in ('wifi', '802-11-wireless'):
             continue
         profile = fields[0]
+        saved.add(profile)
+        if fields[2] != 'yes' or profile in (state.get('uuid'), exclude) or WIFI_PROFILE_RETRY.get(profile, 0) > now:
+            continue
         mode = nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', profile)
         if mode not in ('infrastructure', ''):
             continue
         ssid = nm('--escape', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', profile)
         priority = int(nm('-g', 'connection.autoconnect-priority', 'connection', 'show', 'uuid', profile) or '0')
+        timestamp = int(nm('-g', 'connection.timestamp', 'connection', 'show', 'uuid', profile) or '0')
         hidden = nm('-g', '802-11-wireless.hidden', 'connection', 'show', 'uuid', profile) == 'yes'
-        profiles.append((priority, profile, ssid, hidden))
+        bound = nm('-g', 'connection.interface-name', 'connection', 'show', 'uuid', profile)
+        profiles.append((priority, profile == WIFI_LAST_CONNECTED, timestamp, profile, ssid, hidden, bound))
+    for profile in set(WIFI_PROFILE_RETRY) - saved:
+        WIFI_PROFILE_RETRY.pop(profile, None)
     if not profiles:
         return ''
+    active = active_interface(state)
+    devices = [item['name'] for item in interfaces() if item['state'] not in ('unavailable', 'unmanaged')
+               and (item['name'] != active or not state.get('manual'))]
+    ap_devices = {name for name in devices if name == active or active_wifi(name)[1] == 'ap'}
+    devices.sort(key=lambda name: (name in ap_devices, name))
+    scans = {}
+    candidates = []
+    for _, _, _, profile, ssid, hidden, bound in sorted(profiles, reverse=True):
+        for device in devices:
+            if bound and device != bound:
+                continue
+            if device not in scans:
+                try:
+                    scans[device] = set(nm('--escape', 'no', '-g', 'SSID', 'device', 'wifi', 'list',
+                                           '--rescan', 'no' if device in ap_devices else 'yes', 'ifname', device).splitlines())
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    scans[device] = None
+            visible = scans[device]
+            if hidden or visible is None or device in ap_devices or ssid in visible:
+                candidates.append((profile, device, visible is not None and ssid in visible))
+    if not candidates or not force and network_change_pending():
+        return ''
+    profile, device, _ = next((item for item in candidates if item[2]), candidates[0])
+    wait = wifi_attempt_seconds(profile)
+    DEADLINE.value = time.monotonic() + wait + 32
+    path, checkpoint = checkpoint_create(device, wait + 22)
+    logging.info('wifi auto connect: device=%s profile=%s', device, profile)
     try:
-        visible = set(nm('--escape', 'no', '-g', 'SSID', 'device', 'wifi', 'list', '--rescan', 'yes').splitlines())
-        visible.discard(state.get('ssid', ''))
+        until = time.monotonic() + wait
+        nm('connection', 'up', 'uuid', profile, 'ifname', device, wait=wait)
+        while not station_ready(device, profile):
+            if time.monotonic() >= until:
+                raise RuntimeError('未获取可用的管理 IPv4')
+            time.sleep(0.4)
+        checkpoint_command('CheckpointDestroy', 'o', checkpoint)
+        WIFI_LAST_CONNECTED = profile
+        WIFI_PROFILE_RETRY.pop(profile, None)
+        logging.info('wifi auto ready: device=%s profile=%s', device, profile)
+        return 'connected'
     except (RuntimeError, subprocess.TimeoutExpired):
-        # Some single-radio drivers cannot scan in AP mode. A bounded station
-        # attempt is necessary; the caller immediately restores AP on failure.
-        visible = None
-    if not visible and active_interface(state):
-        visible = None  # AP-only scan results may contain no station networks.
-    for _, profile, ssid, hidden in sorted(profiles, reverse=True):
-        if not hidden and visible is not None and ssid not in visible:
-            continue
-        if network_change_pending():
-            return ''  # A user may have started a switch during the scan.
+        WIFI_PROFILE_RETRY[profile] = time.monotonic() + 180
+        rollback = 'ok'
         try:
-            nm('connection', 'up', 'uuid', profile)
-            return 'connected'
+            DEADLINE.value = time.monotonic() + 25
+            checkpoint_rollback(path, checkpoint)
         except (RuntimeError, subprocess.TimeoutExpired):
-            WIFI_PROFILE_RETRY[profile] = now + 180
-            return 'failed'
-    return ''
+            rollback = 'unconfirmed'
+        logging.warning('wifi auto failed: device=%s profile=%s rollback=%s', device, profile, rollback)
+        return 'failed'
 
 
 def monitor_once():
-    global OFFLINE_SINCE, WIFI_CONNECTING, WIFI_CONNECTED, NETWORK_HOLD_UNTIL
+    global OFFLINE_SINCE, WIFI_CONNECTING, WIFI_CONNECTED
+    if network_change_pending():
+        return 2
     state = load_state()
     active = active_interface(state)
     wifi_connected = False
@@ -622,7 +768,8 @@ def monitor_once():
         fields = line.split(':', 2)
         if len(fields) != 3 or fields[1] != 'wifi' or fields[0] == active:
             continue
-        wifi_connected |= fields[2].startswith('connected')
+        if fields[2].startswith('connected') and station_ready(fields[0]):
+            wifi_connected = True
         wifi_connecting |= fields[2].startswith('connecting')
     if WIFI_CONNECTED and not wifi_connected:
         OFFLINE_SINCE = time.monotonic()
@@ -636,13 +783,9 @@ def monitor_once():
         pass
     if failed and not wifi_connected:
         OFFLINE_SINCE = time.monotonic() - 30
-        # The terminal API publishes failure only after successful NM rollback.
-        # Do not retain the old checkpoint hold after that marker is removed.
-        if not Path('/var/lib/screen-kiosk/network-pending.json').exists():
-            NETWORK_HOLD_UNTIL = 0
     if wifi_connected or wifi_connecting:
         OFFLINE_SINCE = time.monotonic()
-        if wifi_connected and active:
+        if wifi_connected and active and not state.get('manual'):
             stop_ap(automatic=True)
         elif active:
             ensure_dhcp(active)
@@ -650,32 +793,32 @@ def monitor_once():
             stop_dhcp()
             remove_rules()
         return
-    if AUTO and not failed and not network_change_pending():
+    if not failed:
         recovered = reconnect_saved_wifi(state)
         if recovered == 'connected':
-            stop_ap(automatic=True)
+            if not state.get('manual'):
+                stop_ap(automatic=True)
             return None
-        if recovered == 'failed':
-            if active:
-                start_ap()  # Restore the AP interrupted by a single-radio probe.
-                return None
-            # An ordinary Wi-Fi dropout still gets its original 30-second grace.
+        if recovered == 'failed' and active:
+            DEADLINE.value = time.monotonic() + 28
+            start_ap(active, manual=bool(state.get('manual')))
+            return None
     if active:
         ensure_dhcp(active)
         return
     stop_dhcp()
     remove_rules()
-    # Ethernet never changes AP policy. The watchdog also retries saved Wi-Fi;
-    # disconnect grace and pending checkpoint expiry can wake it earlier.
     if not AUTO:
         return None
-    if network_change_pending():
-        return max(1.0, NETWORK_HOLD_UNTIL - time.monotonic())
     remaining = 30 - (time.monotonic() - OFFLINE_SINCE)
     if remaining > 0:
         return remaining
-    if any(device['ap'] and not device['state'].startswith('connected') for device in interfaces()):
-        start_ap()
+    devices = interfaces()
+    target = next((item['name'] for item in devices if item['ap'] and
+                   item['state'] not in ('unavailable', 'unmanaged') and
+                   not item['state'].startswith('connecting')), '')
+    if target:
+        start_ap(target)
     return None
 
 
@@ -742,14 +885,17 @@ def monitor_delay(policy_delay):
 
 
 def monitor():
-    global ERROR
-    delay = 0.0
+    global ERROR, LAST_STATUS
+    delay, migrated = 0.0, False
     while not STOPPED.is_set():
         NETWORK_EVENT.wait(delay)
         if STOPPED.wait(0.15):  # Coalesce a burst of related NetworkManager signals.
             return
         NETWORK_EVENT.clear()
-        with LOCK:
+        with network_gate() as owned:
+            if not owned:
+                delay = 2
+                continue
             route_error = ''
             try:
                 # The previous pass may have left an expired thread-local deadline.
@@ -760,9 +906,16 @@ def monitor():
             try:
                 # Leave enough time to restore AP after a scan + station timeout.
                 DEADLINE.value = time.monotonic() + 60
-                delay = monitor_delay(monitor_once())
+                if network_change_pending():
+                    delay = 2
+                else:
+                    if not migrated:
+                        synchronize_ap_password(load_state())
+                        migrated = True
+                    delay = monitor_delay(monitor_once())
                 ERROR = route_error
                 publish_access()
+                LAST_STATUS = status()
             except Exception as error:
                 ERROR = str(error) if isinstance(error, (RuntimeError, ValueError)) else '维护热点暂不可用'
                 delay = 10.0
@@ -770,6 +923,148 @@ def monitor():
                     publish_access()
                 except Exception:
                     pass
+
+
+class NetworkBusy(RuntimeError):
+    pass
+
+
+def restore_access(operation):
+    """Verify the previous entry point, then choose another usable entry."""
+    state = load_state()
+    device, previous = operation.get('device'), operation.get('previousProfile')
+    DEADLINE.value = time.monotonic() + 215
+    if operation.get('previousHotspot') and (not previous or previous == state.get('uuid')):
+        # NM can acknowledge the rollback before the old AP finishes activating.
+        for _ in range(12):
+            try:
+                active = active_interface(state)
+                if active and (not device or active == device):
+                    ensure_dhcp(active)
+                    if hotspot_ready(active):
+                        return {'recovery': 'previous'}
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                break
+            time.sleep(0.5)
+        try:
+            if device and not station_ready(device):
+                DEADLINE.value = time.monotonic() + 30
+                start_ap(device, manual=bool(state.get('manual')))
+                if hotspot_ready(device):
+                    return {'recovery': 'previous'}
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            logging.warning('network recovery: previous hotspot did not become ready')
+        DEADLINE.value = time.monotonic() + 215
+    try:
+        if device and previous and not operation.get('previousHotspot'):
+            # Rollback can restore the profile before its address is synchronized.
+            for _ in range(8):
+                if station_ready(device, previous):
+                    return {'recovery': 'previous'}
+                time.sleep(0.5)
+        for line in nm('-t', '--escape', 'no', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
+            parts = line.split(':', 2)
+            if len(parts) != 3 or not parts[2].startswith('connected'):
+                continue
+            if parts[1] == 'ethernet' and management_ipv4(parts[0]):
+                return {'recovery': 'ethernet'}
+            if parts[1] == 'wifi' and station_ready(parts[0]):
+                return {'recovery': 'wifi'}
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        logging.warning('network recovery: could not verify existing interfaces')
+    forgetting = operation.get('kind') == 'forget'
+    if forgetting:
+        excluded = operation.get('profile', '')
+        WIFI_PROFILE_RETRY.pop(excluded, None)
+        try:
+            if reconnect_saved_wifi(state, exclude=excluded, force=True) == 'connected':
+                if not state.get('manual'):
+                    stop_ap(automatic=True)
+                return {'recovery': 'wifi'}
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            logging.warning('wifi recovery after forget: saved candidate could not connect')
+    if not AUTO and not operation.get('previousHotspot') and not forgetting:
+        return {'recovery': '', 'error': '维护热点自动开启已暂停'}
+    try:
+        DEADLINE.value = time.monotonic() + 30
+        devices = interfaces()
+        fallback = next((item['name'] for item in devices if item['ap'] and item['name'] == device), '')
+        start_ap(fallback, manual=bool(state.get('manual') and operation.get('previousHotspot')))
+        if hotspot_ready(active_interface(load_state())):
+            return {'recovery': 'hotspot'}
+        return {'recovery': '', 'error': '维护热点地址或 DHCP 尚未就绪'}
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        logging.warning('wifi recovery: hotspot startup failed')
+        return {'recovery': '', 'error': str(error) if isinstance(error, RuntimeError) else '维护热点恢复失败'}
+
+
+def start_manual_hotspot(preferred, allow_disruption):
+    state = load_state()
+    if active_interface(state):
+        start_ap(manual=True)
+        return
+    devices = [item for item in interfaces() if item['ap'] and item['state'] not in ('unavailable', 'unmanaged')]
+    if preferred and not any(item['name'] == preferred for item in devices):
+        raise ValueError('指定网卡当前无法开启热点')
+    free = [item for item in devices if not item['state'].startswith(('connected', 'connecting'))]
+    selected = next((item for item in free if item['name'] == preferred), free[0] if free else None)
+    if selected is None:
+        selected = next((item for item in devices if item['name'] == preferred), devices[0] if devices else None)
+    if selected is None:
+        raise ValueError('没有可用的 AP 无线网卡')
+    if selected['state'].startswith('connecting'):
+        raise NetworkBusy('无线网卡正在连接，请稍后再开启热点')
+    if selected['state'].startswith('connected') and not allow_disruption:
+        raise ValueError('开启热点会断开当前 Wi-Fi，请从本地屏幕或有线入口确认切换')
+    device = selected['name']
+    previous, mode = active_wifi(device)
+    path, checkpoint = checkpoint_create(device, 65)
+    try:
+        start_ap(device, manual=True)
+        checkpoint_command('CheckpointDestroy', 'o', checkpoint)
+    except ValueError:
+        checkpoint_command('CheckpointDestroy', 'o', checkpoint)
+        raise
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        try:
+            DEADLINE.value = time.monotonic() + 25
+            checkpoint_rollback(path, checkpoint)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            logging.warning('hotspot start: rollback not confirmed for %s', device)
+        atomic_json(STATE, state)
+        recovered = restore_access({'device': device, 'previousProfile': previous, 'previousHotspot': mode == 'ap'})
+        entry = {'previous': '已恢复原接入', 'wifi': '已有 Wi-Fi 接入可用',
+                 'ethernet': '可通过有线网络访问', 'hotspot': '维护热点已恢复'}.get(recovered['recovery'], recovered.get('error', '无法核实接入状态'))
+        raise RuntimeError('开启维护热点失败。' + entry) from error
+
+
+def stop_manual_hotspot():
+    global AUTO
+    state = load_state()
+    interface = active_interface(state)
+    if not interface:
+        stop_ap()
+        return
+    path, checkpoint = checkpoint_create(interface, 65)
+    automatic = AUTO
+    try:
+        stop_ap()
+        checkpoint_command('CheckpointDestroy', 'o', checkpoint)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        AUTO = automatic
+        DEADLINE.value = time.monotonic() + 35
+        try:
+            checkpoint_rollback(path, checkpoint)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            logging.warning('hotspot stop: rollback not confirmed for %s', interface)
+        atomic_json(STATE, state)
+        try:
+            start_ap(interface, manual=bool(state.get('manual')))
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            raise RuntimeError('关闭热点失败，未能确认热点恢复') from error
+        if not hotspot_ready(interface):
+            raise RuntimeError('关闭热点失败，未能确认热点恢复') from error
+        raise RuntimeError('关闭热点失败，维护热点已恢复') from error
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -783,45 +1078,75 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.respond(True)
 
     def respond(self, write):
+        global LAST_STATUS
         try:
-            with LOCK:
+            if not write and self.path == '/status':
+                DEADLINE.value = time.monotonic() + 4
+                with network_gate() as owned:
+                    if owned and not network_change_pending():
+                        LAST_STATUS = status()
+                        value = LAST_STATUS
+                    else:
+                        value = dict(LAST_STATUS or {}, changing=True)
+            elif write and self.path in ('/start', '/stop', '/credentials', '/recover'):
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 <= length <= 1024:
+                    raise ValueError('请求过长')
+                payload = json.loads(self.rfile.read(length) or b'{}')
+                if not isinstance(payload, dict) or set(payload) - {'interface', 'allowDisruption', 'token'}:
+                    raise ValueError('无效参数')
                 DEADLINE.value = time.monotonic() + 50
-                if not write and self.path == '/status':
-                    value = status()
-                elif write and self.path in ('/start', '/stop', '/credentials'):
-                    length = int(self.headers.get('Content-Length', '0'))
-                    if not 0 <= length <= 1024:
-                        raise ValueError('请求过长')
-                    payload = json.loads(self.rfile.read(length) or b'{}')
-                    if not isinstance(payload, dict) or set(payload) - {'interface'}:
-                        raise ValueError('无效参数')
+                with network_gate() as owned:
+                    if not owned:
+                        raise NetworkBusy('设备正在切换网络，请稍后重试')
+                    pending = pending_network_change()
+                    if self.path == '/recover':
+                        if not pending.get('recoveryReady') or pending.get('token') != payload.get('token'):
+                            raise NetworkBusy('没有匹配的网络恢复请求')
+                        value = restore_access(pending)
+                        try:
+                            DEADLINE.value = time.monotonic() + 8
+                            publish_access()
+                            LAST_STATUS = status()
+                        except (RuntimeError, ValueError, subprocess.TimeoutExpired, OSError):
+                            logging.warning('could not refresh access information after recovery')
+                        self.reply(200, value)
+                        return
+                    if pending:
+                        raise NetworkBusy('设备有待处理的网络变更')
                     if self.path == '/start':
-                        start_ap(payload.get('interface', ''))
+                        start_manual_hotspot(payload.get('interface', ''), payload.get('allowDisruption') is True)
                     elif self.path == '/stop':
-                        stop_ap()
+                        stop_manual_hotspot()
                     value = status()
+                    LAST_STATUS = value
                     if self.path == '/credentials':
-                        value['password'] = load_state()['password']
-                    publish_access()
-                else:
-                    self.send_error(404)
-                    return
-                body = json.dumps(value, ensure_ascii=True).encode()
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                        if not value['active']:
+                            raise ValueError('维护热点未就绪，无法读取凭据')
+                        value = dict(value, password=load_state()['password'])
+                    else:
+                        publish_access()
+            else:
+                self.send_error(404)
+                return
+            self.reply(200, value)
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Exception as error:
             message = str(error) if isinstance(error, (RuntimeError, ValueError)) else '维护热点操作失败'
-            body = message.encode('utf-8')
-            self.send_response(400)
-            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.reply(409 if isinstance(error, NetworkBusy) else 400, message)
+
+    def reply(self, code, value):
+        body = value.encode('utf-8') if isinstance(value, str) else json.dumps(value, ensure_ascii=True).encode()
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8' if isinstance(value, str) else 'application/json')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -834,9 +1159,9 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(STATE.parent, 0o700)
-    synchronize_ap_password(load_state())
     try:
         os.unlink(SOCKET)
     except FileNotFoundError:

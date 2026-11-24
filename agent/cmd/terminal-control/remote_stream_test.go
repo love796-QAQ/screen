@@ -193,6 +193,42 @@ func TestRemoteInputStreamKeyboardLeaseHeartbeatAndRepeat(t *testing.T) {
 	t.Fatal("keyboard lease did not release without heartbeat")
 }
 
+func TestRemoteInputStreamForwardsLockAndFunctionKeyEdges(t *testing.T) {
+	server, calls, mu := isolatedRemoteStream(t)
+	ws := dialRemoteStream(t, server)
+	var want [][]string
+	for _, key := range []string{"Caps_Lock", "Num_Lock", "KP_End", "KP_Add", "Print", "Pause", "Menu"} {
+		for _, phase := range []string{"down", "up"} {
+			want = append(want, []string{"key" + phase, key})
+			sendStream(t, ws, len(want), remoteInputRequest{Action: "keyboard", Phase: phase, Key: key})
+			readStreamAck(t, ws, len(want))
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("keyboard commands = %v, want %v", *calls, want)
+	}
+}
+
+func TestRemoteInputStreamSyncsCapsBeforeFirstLetter(t *testing.T) {
+	server, calls, mu := isolatedRemoteStream(t)
+	oldReader := readRemoteCapsLock
+	readRemoteCapsLock = func(context.Context) (bool, error) { return false, nil }
+	t.Cleanup(func() { readRemoteCapsLock = oldReader })
+	ws := dialRemoteStream(t, server)
+	caps := true
+	sendStream(t, ws, 1, remoteInputRequest{Action: "keyboard", Phase: "down", Key: "a", CapsLock: &caps})
+	readStreamAck(t, ws, 1)
+	sendStream(t, ws, 2, remoteInputRequest{Action: "keyboard", Phase: "up", Key: "a"})
+	readStreamAck(t, ws, 2)
+	mu.Lock()
+	defer mu.Unlock()
+	if want := [][]string{{"key", "Caps_Lock"}, {"keydown", "a"}, {"keyup", "a"}}; !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("Caps Lock did not precede letter: %v", *calls)
+	}
+}
+
 func TestRemoteInputStreamFailedDownStillReleasesAndModifiersSurviveMouseUp(t *testing.T) {
 	server, _, _ := isolatedRemoteStream(t)
 	ws := dialRemoteStream(t, server)

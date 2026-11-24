@@ -45,8 +45,11 @@ class ServerConfigTests(unittest.TestCase):
         old_time = time.time() - 5
         os.utime(self.root / "connected", (old_time, old_time))
         self.window.entry.set_text("192.168.1.218:18080")
-        with patch.object(settings.subprocess, "Popen") as start:
+        with patch.object(settings.subprocess, "Popen") as start, \
+             patch.object(settings, 'terminal_network_request', return_value={'url': 'http://192.168.1.218:18080'}) as api:
+            start.return_value.poll.return_value = 0
             self.window.save(None)
+        api.assert_called_once_with('address/validate', {'kind': 'server', 'url': '192.168.1.218:18080'}, timeout=3)
         self.assertEqual((self.root / "config/server-url").read_text(),
                          "http://192.168.1.218:18080\n")
         self.assertEqual(start.call_args.args[0],
@@ -74,13 +77,51 @@ class ServerConfigTests(unittest.TestCase):
         self.assertIn("已绑定", self.window.status.get_text())
 
     def test_invalid_address_does_not_start_service(self):
-        for url in ("", "http://user:password@host", "http://host:70000", "ftp://host", "http://host/?token=x",
+        for url in ("http://user:password@host", "http://host:70000", "ftp://host", "http://host/?token=x",
                     "http://host:", "192.168.1.218:", "http://[::1]:"):
-            with self.subTest(url=url), patch.object(settings.subprocess, "Popen") as start:
+            with self.subTest(url=url), patch.object(settings.subprocess, "Popen") as start, \
+                 patch.object(settings, 'terminal_network_request', side_effect=RuntimeError('地址无效')):
                 self.window.entry.set_text(url)
                 self.window.save(None)
                 start.assert_not_called()
                 self.assertFalse((self.root / "config/server-url").exists())
+
+    def test_clear_address_keeps_an_empty_override_and_stays_open(self):
+        (self.root / "config.json").write_text('{"server":{"url":"https://ops.example.org"}}')
+        self.ack(bound=True)
+        old_time = time.time() - 5
+        os.utime(self.root / "connected", (old_time, old_time))
+        self.window.entry.set_text("  ")
+        with patch.object(settings.subprocess, "Popen") as start, \
+             patch.object(settings, "terminal_network_request", return_value={"url": ""}) as api:
+            start.return_value.poll.return_value = 0
+            self.window.save(None)
+        api.assert_called_once_with("address/validate", {"kind": "server", "url": "  "}, timeout=3)
+        start.assert_called_once()
+        self.assertEqual((self.root / "config/server-url").read_text(), "\n")
+        self.assertEqual(self.window.connection_state(), (False, False))
+        self.assertTrue(self.window.check_save_result())
+        self.assertFalse(self.closed)
+        self.assertIn("未配置", self.window.status.get_text())
+        reopened = settings.ServerConfigWindow()
+        try:
+            self.assertEqual(reopened.entry.get_text(), "")
+            self.assertEqual(reopened.connection_state(), (False, False))
+        finally:
+            reopened.destroy()
+
+    def test_clear_shows_failed_restart(self):
+        with patch.object(settings.subprocess, "Popen") as start, \
+             patch.object(settings, "terminal_network_request", return_value={"url": ""}):
+            start.return_value.poll.return_value = 1
+            self.window.save(None)
+        self.assertTrue(self.window.check_save_result())
+        self.assertIn("重启失败", self.window.action_status.get_text())
+        self.assertIn("未配置", self.window.status.get_text())
+        self.ack(bound=True)
+        self.assertTrue(self.window.check_save_result())
+        self.assertIn("已绑定", self.window.status.get_text())
+        self.assertIn("重启失败", self.window.action_status.get_text())
 
     def test_cursor_goes_to_end_without_selection(self):
         self.window.entry.set_text("http://192.168.1.218:18080")

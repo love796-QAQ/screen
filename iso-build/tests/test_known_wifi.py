@@ -1,4 +1,4 @@
-"""Saved-network behavior with mocked NMCLI; never changes host networking."""
+"""GTK Wi-Fi behavior against mocked terminal APIs."""
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,84 +12,118 @@ spec.loader.exec_module(settings)
 
 
 class KnownWifiTests(unittest.TestCase):
-    def test_scan_excludes_hotspot_and_adhoc_and_preserves_raw_ssid(self):
-        def run(args, **kwargs):
-            if 'UUID,TYPE,NAME' in args:
-                value = 'home:802-11-wireless:Home\nap:802-11-wireless:AP\npeer:802-11-wireless:Peer\nwired:802-3-ethernet:Wired'
-            elif '802-11-wireless.mode' in args:
-                value = {'home': 'infrastructure', 'ap': 'ap', 'peer': 'adhoc'}[args[-1]]
-            elif '802-11-wireless.ssid' in args:
-                self.assertIn('no', args)
-                value = 'Office:East'
-            elif 'GENERAL.CON-UUID' in args:
-                value = 'home'
-            else:
-                self.assertIn('IN-USE,SSID,SIGNAL,SECURITY', args)
-                self.assertIn('yes', args)
-                value = '*:Office\\:East:82:WPA2\n :Guest:45:--'
-            return SimpleNamespace(returncode=0, stdout=value)
-        chooser = SimpleNamespace(finish_scan=Mock(), show_saved_networks=Mock())
-        with patch.object(settings, 'wifi_device', return_value='wlan0'), patch.object(settings.subprocess, 'run', side_effect=run), patch.object(settings.GLib, 'idle_add') as idle:
-            settings.WifiChooser.scan_networks(chooser)
-        self.assertEqual(idle.call_args_list[0].args, (chooser.show_saved_networks, 'wlan0', [('home', 'Office:East')], 'home'))
-        args = idle.call_args.args
-        self.assertEqual(args[1], 'wlan0')
-        self.assertEqual(args[2], [{'ssid': 'Office:East', 'signal': 82, 'security': 'WPA2', 'active': True}, {'ssid': 'Guest', 'signal': 45, 'security': '', 'active': False}])
-        self.assertEqual(args[3:5], ([('home', 'Office:East')], 'home'))
+    def test_live_link_distinguishes_wifi_address_and_maintenance_hotspot(self):
+        active = 'GENERAL.STATE:100 (connected)\nGENERAL.CON-UUID:profile-id\n'
+        cases = [
+            (active + 'IP4.ADDRESS[1]:192.168.1.8/24\n', 'infrastructure\n Office:East \n',
+             settings.WifiLink('connected', 'profile-id', ' Office:East ')),
+            (active, '\nOffice\n', settings.WifiLink('no_ipv4', 'profile-id', 'Office')),
+            (active + 'IP4.ADDRESS[1]:10.42.0.1/24\n', 'ap\nMaintenance\n', settings.WifiLink('hotspot')),
+            ('GENERAL.STATE:30 (disconnected)\nGENERAL.CON-UUID:--\n', None, settings.WifiLink('disconnected')),
+            ('GENERAL.STATE:70 (getting IP configuration)\nGENERAL.CON-UUID:profile-id\n', None,
+             settings.WifiLink('configuring', 'profile-id')),
+        ]
+        for device, profile, expected in cases:
+            with self.subTest(state=expected.state):
+                results = [SimpleNamespace(stdout=device)]
+                if profile is not None:
+                    results.append(SimpleNamespace(stdout=profile))
+                with patch.object(settings.subprocess, 'run', side_effect=results) as run:
+                    self.assertEqual(settings.read_wifi_link('wlan0'), expected)
+                self.assertEqual(run.call_count, len(results))
 
-    def test_scan_uses_explicit_active_marker_and_keeps_strongest_duplicate(self):
-        rows = settings.parse_wifi_scan(' :Home:99:WPA2\n*:Home:40:WPA2\n :Guest:80:--\n : Office\\:East :20:WPA2')
-        self.assertEqual(rows[0], {'ssid': 'Home', 'signal': 99, 'security': 'WPA2', 'active': True})
-        self.assertFalse(rows[1]['active'])
-        self.assertEqual(rows[-1]['ssid'], ' Office:East ')
+    def test_scan_uses_shared_lists_and_preserves_raw_ssid(self):
+        saved = [{'uuid': 'home', 'ssid': ' Office:East ', 'active': True, 'autoconnect': True}]
+        nearby = [{'ssid': ' Office:East ', 'signal': '82', 'security': 'WPA2', 'inUse': '*'},
+                  {'ssid': 'Guest', 'signal': '45', 'security': '', 'inUse': ''}]
+        chooser = SimpleNamespace(finish_scan=Mock(), show_saved_networks=Mock())
+        with patch.object(settings, 'wifi_device', return_value='wlan0'), \
+             patch.object(settings, 'terminal_network_request', side_effect=[{'networks': saved}, {'networks': nearby}, {}]) as api, \
+             patch.object(settings.GLib, 'idle_add') as idle:
+            settings.WifiChooser.scan_networks(chooser)
+        self.assertEqual([call.args[0] for call in api.call_args_list],
+                         ['network/known-wifi?device=wlan0', 'network/wifi?device=wlan0', 'network/confirm'])
+        self.assertEqual(idle.call_args_list[0].args, (chooser.show_saved_networks, 'wlan0', saved, 'home'))
+        args = idle.call_args.args
+        self.assertEqual(args[2], [{'ssid': ' Office:East ', 'signal': 82, 'security': 'WPA2', 'active': True},
+                                   {'ssid': 'Guest', 'signal': 45, 'security': '', 'active': False}])
+        self.assertEqual(args[3:5], (saved, 'home'))
 
     def test_refresh_after_connect_keeps_cached_networks_without_scanning(self):
         chooser = SimpleNamespace(finish_scan=Mock(), show_saved_networks=Mock())
         cached = [{'ssid': 'Office', 'signal': 82, 'security': 'WPA2', 'active': True}]
+        saved = [{'uuid': 'home', 'ssid': 'Office', 'active': True}]
         with patch.object(settings, 'wifi_device', return_value='wlan0'), \
-             patch.object(settings.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='')) as nmcli, \
+             patch.object(settings, 'terminal_network_request', side_effect=[{'networks': saved}, {}]) as api, \
              patch.object(settings.GLib, 'idle_add') as idle:
             settings.WifiChooser.scan_networks(chooser, cached, 'Connected')
-        self.assertTrue(all('--rescan' not in call.args[0] for call in nmcli.call_args_list))
-        self.assertEqual(idle.call_args.args, (chooser.finish_scan, 'wlan0', cached, [], '', 'Connected'))
+        self.assertEqual([call.args[0] for call in api.call_args_list], ['network/known-wifi?device=wlan0', 'network/confirm'])
+        self.assertEqual(idle.call_args.args, (chooser.finish_scan, 'wlan0', cached, saved, 'home', 'Connected'))
 
     def test_scan_timeout_still_publishes_saved_networks_first(self):
-        def run(args, **kwargs):
-            if 'UUID,TYPE,NAME' in args:
-                value = 'home:802-11-wireless:Home'
-            elif '802-11-wireless.mode' in args:
-                value = 'infrastructure'
-            elif '802-11-wireless.ssid' in args:
-                value = 'Home'
-            elif 'GENERAL.CON-UUID' in args:
-                value = 'home'
-            else:
-                raise settings.subprocess.TimeoutExpired(args, 20)
-            return SimpleNamespace(returncode=0, stdout=value)
+        saved = [{'uuid': 'home', 'ssid': 'Home', 'active': True}]
         chooser = SimpleNamespace(finish_scan=Mock(), show_saved_networks=Mock())
-        with patch.object(settings, 'wifi_device', return_value='wlan0'), patch.object(settings.subprocess, 'run', side_effect=run), patch.object(settings.GLib, 'idle_add') as idle:
+        with patch.object(settings, 'wifi_device', return_value='wlan0'), \
+             patch.object(settings, 'terminal_network_request', side_effect=[{'networks': saved}, TimeoutError('超时'), {}]), \
+             patch.object(settings.GLib, 'idle_add') as idle:
             settings.WifiChooser.scan_networks(chooser)
-        self.assertEqual(idle.call_args_list[0].args, (chooser.show_saved_networks, 'wlan0', [('home', 'Home')], 'home'))
-        self.assertEqual(idle.call_args.args[1:5], ('wlan0', [], [('home', 'Home')], 'home'))
+        self.assertEqual(idle.call_args_list[0].args, (chooser.show_saved_networks, 'wlan0', saved, 'home'))
+        self.assertEqual(idle.call_args.args[1:5], ('wlan0', [], saved, 'home'))
         self.assertIn('超时', idle.call_args.args[-1])
 
     def test_forget_requires_explicit_confirmation(self):
-        chooser = SimpleNamespace(_run_profile_action=Mock(), saved_window=Mock())
-        panel, page, button = Mock(), Mock(), Mock()
-        page.get_children.return_value = [panel]
-        with patch.object(settings, 'InfoWindow', return_value=page) as info, patch.object(settings.Gtk, 'Button', return_value=button):
-            settings.WifiChooser.confirm_forget(chooser, None, 'profile-id', 'Office')
-        info.assert_called_once()
-        self.assertIs(info.call_args.args[0], chooser.saved_window)
-        page.show_all.assert_called_once()
-        chooser._run_profile_action.assert_not_called()
-        # Leaving the confirmation page never executes the destructive action.
-        page.destroy()
-        chooser._run_profile_action.assert_not_called()
-        # Only activating the explicit confirm button forgets the profile.
-        callback = button.connect.call_args.args[1]
-        callback()
-        chooser._run_profile_action.assert_called_once_with('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'profile-id'])
+        with patch.object(settings.GLib, 'idle_add'):
+            root = settings.Settings()
+            root.show_all()
+            root.activate(None, 'network')
+            root.network_window.open_wifi()
+        try:
+            chooser = root.network_window.wifi_window
+            chooser.show_saved_networks('wlan0', [
+                {'uuid': 'profile-id', 'ssid': 'Office', 'active': True},
+                {'uuid': 'other', 'ssid': 'Guest'},
+            ], 'profile-id')
+            chooser.open_saved_networks()
+            manager = chooser.saved_window
+            row = manager.rows['profile-id']
+            forget = row.get_children()[-1]
+            with patch.object(chooser, '_run_profile_action') as run:
+                forget.clicked()
+                panel = manager.inline_panel
+                self.assertIs(root.active_page(), manager)
+                self.assertEqual(manager.list_box.get_children()[:2], [row, panel])
+                self.assertIn('断开该 Wi-Fi', panel.get_children()[0].get_text())
+                run.assert_not_called()
+                root.go_back()
+                self.assertIs(root.active_page(), manager)
+                self.assertIsNone(manager.inline_panel)
+                run.assert_not_called()
+                forget.clicked()
+                manager.inline_panel.get_children()[-1].get_children()[-1].clicked()
+                run.assert_called_once_with('forget', 'profile-id', 'Office', confirm_active=True)
+                self.assertIsNone(manager.inline_panel)
+                self.assertIs(root.active_page(), manager)
+        finally:
+            root.destroy()
+
+    def test_connection_uses_server_result_after_rollback(self):
+        initial = {'pending': True, 'token': 'token', 'expiresInSeconds': 15}
+        with patch.object(settings, 'terminal_network_request', return_value={'result': 'failed', 'message': 'Wi-Fi 连接失败。维护热点已恢复。'}) as api, \
+             patch.object(settings.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, '连接失败'):
+                settings.wait_for_wifi_operation(initial, lambda: False)
+        api.assert_called_once_with('network/confirm?token=token', timeout=5)
+
+    def test_reconnection_progress_reports_changes_until_verified(self):
+        start = {'pending': True, 'operationStatus': 'applying', 'token': 'token'}
+        restoring = dict(start, operationStatus='recovering')
+        progress = Mock()
+        with patch.object(settings, 'terminal_network_request',
+                          side_effect=[start, restoring, {'result': 'rolled_back'}]), \
+             patch.object(settings.time, 'sleep'):
+            result = settings.wait_for_wifi_operation(start, lambda: False, progress)
+        self.assertEqual([call.args[0] for call in progress.call_args_list], [start, restoring])
+        self.assertEqual(result['result'], 'rolled_back')
 
 
 if __name__ == '__main__':

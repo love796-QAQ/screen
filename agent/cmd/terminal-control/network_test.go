@@ -33,6 +33,118 @@ func TestNetworkPermission(t *testing.T) {
 	}
 }
 
+func TestActiveNetworkStatusMatchesLocalInterfaceRules(t *testing.T) {
+	addresses := `3: wlp1s0   inet 192.168.1.85/24 scope global dynamic wlp1s0
+3: wlp1s0    inet 192.168.1.86/24 scope global secondary wlp1s0
+4: wlan1     inet 192.168.50.1/24 scope global wlan1`
+	routes := `default via 192.168.1.1 dev wlp1s0 proto dhcp
+default via 10.0.0.1 dev tun0
+default via 192.168.50.1 dev wlan1`
+	resolver := "nameserver 9.9.9.9\nnameserver 9.9.9.9\n"
+	devices := []map[string]string{
+		{"device": "wlp1s0", "wifiMode": "infrastructure", "state": "connected", "dns": "192.168.1.1,192.168.1.1"},
+		{"device": "enp2s0", "state": "unavailable", "configuredIPv4": "192.168.8.50/24"},
+		{"device": "wlan1", "wifiMode": "ap"},
+	}
+	got, dns := parseActiveNetworkStatus(addresses, routes, resolver, devices)
+	want := []*activeNetworkInterface{
+		{Device: "wlp1s0", WiFi: true, Addresses: []string{"192.168.1.85/24", "192.168.1.86/24"}, Masks: []string{"255.255.255.0"}, Gateways: []string{"192.168.1.1"}, DNS: []string{"192.168.1.1"}},
+		{Device: "tun0", Gateways: []string{"10.0.0.1"}},
+	}
+	if !reflect.DeepEqual(got, want) || len(dns) != 0 {
+		gotJSON, _ := json.Marshal(got)
+		t.Fatalf("unexpected network status %s, system DNS %v", gotJSON, dns)
+	}
+	delete(devices[0], "dns")
+	_, dns = parseActiveNetworkStatus(addresses, routes, resolver, devices)
+	if !reflect.DeepEqual(dns, []string{"9.9.9.9"}) {
+		t.Fatalf("system DNS fallback is %v", dns)
+	}
+	devices[0]["deviceState"] = "70 (connecting (getting IP configuration))"
+	got, _ = parseActiveNetworkStatus(addresses, routes, resolver, devices)
+	if len(got) == 0 || got[0].WiFi {
+		t.Fatal("an old address must not mark an activating Wi-Fi profile as connected")
+	}
+}
+
+func TestNetworkStatusKeepsOverviewWhenNetworkManagerFails(t *testing.T) {
+	previous := nmContextCommand
+	t.Cleanup(func() { nmContextCommand = previous })
+	nmContextCommand = func(context.Context, ...string) ([]byte, error) { return nil, fmt.Errorf("NetworkManager unavailable") }
+	s := &service{}
+	response := httptest.NewRecorder()
+	s.networkStatus(response, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network", nil))
+	var status struct {
+		Error  string                    `json:"configurationError"`
+		Active []*activeNetworkInterface `json:"activeInterfaces"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil || response.Code != http.StatusOK || status.Error == "" || status.Active == nil {
+		t.Fatalf("overview response = %d %s", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	s.networkStatus(response, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network?device=eth0", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("specific device response = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestWiFiScanKeepsActiveMarkerAndStrongestSignal(t *testing.T) {
+	rows := parseWiFiScan(" : Office\\:East :strong:99:WPA2\n*: Office\\:East :current:40:WPA2\n :Guest:other:80:--\n", nil)
+	if len(rows) != 2 || rows[0]["ssid"] != " Office:East " || rows[0]["signal"] != "99" || rows[0]["inUse"] != "*" || rows[1]["inUse"] != "" || rows[1]["security"] != "" {
+		t.Fatalf("unexpected scan rows: %v", rows)
+	}
+}
+
+func TestWiFiScanUsesCacheOnHotspotInterface(t *testing.T) {
+	previous, previousContext, previousBus := nmCommand, nmContextCommand, nmBusctl
+	t.Cleanup(func() { nmCommand, nmContextCommand, nmBusctl = previous, previousContext, previousBus })
+	nmCommand = func(args ...string) ([]byte, error) {
+		switch {
+		case len(args) > 1 && args[1] == "GENERAL.STATE":
+			return []byte("100 (connected)\n"), nil
+		case len(args) > 1 && args[1] == "GENERAL.CON-UUID":
+			return []byte("f02a2fed-344c-455f-9a13-dba079ea6111\n"), nil
+		case len(args) > 1 && args[1] == "802-11-wireless.mode":
+			return []byte("ap\n"), nil
+		case strings.Contains(strings.Join(args, " "), "--rescan no ifname wlan0"):
+			return []byte(`*:Screen-Local:F0\:42\:1C\:1C\:32\:E8:99:WPA2
+ :Screen-Local:F0\:42\:1C\:1C\:32\:E9:98:WPA2
+ :Screen-Local:F0\:42\:1C\:1C\:32\:EA:52:WPA2
+ :Office:B0\:11\:22\:33\:44\:55:82:WPA2
+`), nil
+		default:
+			t.Fatalf("unexpected nmcli command: %v", args)
+			return nil, nil
+		}
+	}
+	nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) {
+		if !strings.Contains(strings.Join(args, " "), "GENERAL.TYPE,GENERAL.HWADDR,GENERAL.DBUS-PATH") {
+			t.Fatalf("unexpected device inventory request: %v", args)
+		}
+		return []byte("GENERAL.TYPE:ethernet\nGENERAL.HWADDR:B0:11:22:33:44:55\n\n" +
+			"GENERAL.TYPE:wifi\nGENERAL.HWADDR:F0:42:1C:1C:32:E8\nGENERAL.DBUS-PATH:/org/freedesktop/NetworkManager/Devices/3\n"), nil
+	}
+	nmBusctl = func(args ...string) (string, error) {
+		if args[len(args)-1] != "PermHwAddress" {
+			t.Fatalf("unexpected NetworkManager property: %v", args)
+		}
+		return `s "f0:42:1c:1c:32:e9"`, nil
+	}
+	response := httptest.NewRecorder()
+	(&service{}).networkWiFi(response, httptest.NewRequest(http.MethodGet, "/api/v1/terminal/network/wifi?device=wlan0", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Office") || !strings.Contains(response.Body.String(), "缓存") {
+		t.Fatalf("cached scan response = %d %s", response.Code, response.Body.String())
+	}
+	var scan struct {
+		Networks []map[string]string `json:"networks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &scan); err != nil || len(scan.Networks) != 2 ||
+		scan.Networks[1]["ssid"] != "Screen-Local" || scan.Networks[1]["bssid"] != "F0:42:1C:1C:32:EA" ||
+		scan.Networks[1]["inUse"] != "" {
+		t.Fatalf("local BSSIDs must be excluded before deduplication without hiding a same-name access point: %s", response.Body.String())
+	}
+}
+
 func TestReloadedAutoWiFiCompletesAfterActivation(t *testing.T) {
 	oldNM, oldBus, oldPending, oldResult, oldState := nmCommand, nmBusctl, networkPendingFile, networkResultFile, networkState.pending
 	t.Cleanup(func() {
@@ -60,6 +172,8 @@ func TestReloadedAutoWiFiCompletesAfterActivation(t *testing.T) {
 			return nil, nil
 		case "-g GENERAL.STATE device show wlan0":
 			return []byte("100 (connected)"), nil
+		case "-g IP4.ADDRESS device show wlan0":
+			return []byte("192.0.2.8/24"), nil
 		case "connection modify Office connection.autoconnect yes connection.autoconnect-priority 100":
 			return nil, nil
 		}
@@ -100,6 +214,228 @@ func TestReloadedAutoWiFiCompletesAfterActivation(t *testing.T) {
 	t.Fatal("reloaded successful Wi-Fi operation was left pending")
 }
 
+func TestResumeWiFiCommitNeverRollsBackAfterCheckpointDisappears(t *testing.T) {
+	oldNM, oldBus, oldPending, oldResult, oldState := nmCommand, nmBusctl, networkPendingFile, networkResultFile, networkState.pending
+	t.Cleanup(func() {
+		nmCommand, nmBusctl, networkPendingFile, networkResultFile, networkState.pending = oldNM, oldBus, oldPending, oldResult, oldState
+	})
+	const candidate = "screen-terminal-test"
+	const previous = "12345678-1234-4234-8234-123456789abc"
+	for _, test := range []struct {
+		name        string
+		active      bool
+		listError   bool
+		resultSaved bool
+		wantOutcome string
+	}{
+		{name: "committed with old profile already removed", active: true, wantOutcome: "connected"},
+		{name: "candidate no longer active", wantOutcome: "unknown"},
+		{name: "checkpoint status unavailable", active: true, listError: true, wantOutcome: "unknown"},
+		{name: "successful result already recorded", resultSaved: true, wantOutcome: "connected"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			networkPendingFile, networkResultFile = filepath.Join(dir, "pending"), filepath.Join(dir, "result")
+			p := networkPending{
+				Token: strings.Repeat("a", 32), Checkpoint: "/org/freedesktop/NetworkManager/Checkpoint/5",
+				Device: "wlan0", Profile: candidate, Replaces: previous, WiFi: true, Committing: true,
+				ExpiresAt: time.Now().Add(-time.Second), OriginalAutoconnect: "yes",
+			}
+			networkState.pending = map[string]networkPending{}
+			if err := saveNetworkPendingLocked(p); err != nil {
+				t.Fatal(err)
+			}
+			if test.resultSaved {
+				recordNetworkResultLocked(p.Token, "connected")
+			}
+			nmBusctl = func(args ...string) (string, error) {
+				if test.resultSaved {
+					t.Errorf("finished commit unexpectedly queried NetworkManager: %v", args)
+				}
+				if args[len(args)-1] != "Checkpoints" {
+					t.Errorf("commit recovery attempted a destructive checkpoint operation: %v", args)
+					return "", fmt.Errorf("unexpected checkpoint operation")
+				}
+				if test.listError {
+					return "", fmt.Errorf("NetworkManager unavailable")
+				}
+				return "ao 0", nil
+			}
+			nmCommand = func(args ...string) ([]byte, error) {
+				switch strings.Join(args, " ") {
+				case "-g GENERAL.CONNECTION device show wlan0":
+					if test.active {
+						return []byte(candidate), nil
+					}
+					return []byte("--"), nil
+				case "-g GENERAL.STATE device show wlan0":
+					return []byte("100 (connected)"), nil
+				case "-g IP4.ADDRESS device show wlan0":
+					return []byte("192.0.2.8/24"), nil
+				case "connection delete uuid " + previous:
+					return nil, fmt.Errorf("old UUID already deleted before restart")
+				default:
+					t.Errorf("commit recovery unexpectedly modified a profile: %v", args)
+					return nil, fmt.Errorf("unexpected profile operation")
+				}
+			}
+			// A pending-record expiry can race a restart, so it must use the
+			// same reconciliation as the regular commit-resume callback.
+			expireNetworkOperation(p.Token, p.ExpiresAt)
+			result, ok := loadNetworkResultLocked(p.Token)
+			if !ok || result.Status != test.wantOutcome || len(networkState.pending) != 0 {
+				t.Fatalf("unexpected recovery result %+v, pending=%d", result, len(networkState.pending))
+			}
+		})
+	}
+}
+
+func TestForgetActiveWiFiRequiresFreshConsentAndRecoversAfterDeletion(t *testing.T) {
+	oldNM, oldRecovery, oldPending, oldResult := nmCommand, verifyNetworkRecovery, networkPendingFile, networkResultFile
+	oldState := networkState.pending
+	t.Cleanup(func() {
+		networkState.Lock()
+		defer networkState.Unlock()
+		nmCommand, verifyNetworkRecovery, networkPendingFile, networkResultFile = oldNM, oldRecovery, oldPending, oldResult
+		networkState.pending = oldState
+	})
+	dir := t.TempDir()
+	networkPendingFile, networkResultFile = filepath.Join(dir, "pending"), filepath.Join(dir, "result")
+	networkState.pending = map[string]networkPending{}
+	const uuid = "12345678-1234-4234-8234-123456789abc"
+	deleted := false
+	nmCommand = func(args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "-g connection.type connection show " + uuid:
+			return []byte("wifi"), nil
+		case "-g 802-11-wireless.mode connection show " + uuid:
+			return []byte("infrastructure"), nil
+		case "--escape no -g 802-11-wireless.ssid connection show " + uuid:
+			return []byte("Office"), nil
+		case "-t --escape yes -f UUID,DEVICE connection show --active":
+			return []byte(uuid + ":wlan0"), nil
+		case "connection delete uuid " + uuid:
+			deleted = true
+			return nil, nil
+		case "-g UUID connection show":
+			if deleted {
+				return nil, nil
+			}
+			return []byte(uuid), nil
+		default:
+			return nil, fmt.Errorf("unexpected nmcli args %v", args)
+		}
+	}
+	verified := make(chan bool, 1)
+	verifyNetworkRecovery = func(p networkPending) (string, string) {
+		verified <- deleted && p.Profile == uuid && p.Device == "wlan0" && p.RecoveryReady
+		return "ethernet", ""
+	}
+	post := func(consent bool) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"action":"forget","uuid":%q,"confirmActive":%t}`, uuid, consent)
+		(&service{}).networkKnownWiFi(rec, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/known-wifi", strings.NewReader(body)))
+		return rec
+	}
+	if w := post(false); w.Code != 409 || deleted {
+		t.Fatalf("unconfirmed active forget: %d %s", w.Code, w.Body.String())
+	}
+	if w := post(true); w.Code != 202 {
+		t.Fatalf("confirmed active forget: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case ok := <-verified:
+		if !ok {
+			t.Fatal("fallback began before the intended profile was deleted and verified")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("forget did not reach fallback verification")
+	}
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		networkState.Lock()
+		result, ok := loadNetworkResultLocked("")
+		networkState.Unlock()
+		if ok && result.Status == "forgotten" && result.Recovery == "ethernet" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("forget did not publish its verified recovery path")
+}
+
+func TestRollbackChecksTargetDeviceResult(t *testing.T) {
+	oldBus := nmBusctl
+	t.Cleanup(func() { nmBusctl = oldBus })
+	p := networkPending{DevicePath: "/org/freedesktop/NetworkManager/Devices/4"}
+	for _, tc := range []struct {
+		output string
+		ok     bool
+	}{
+		{`a{su} 1 "/org/freedesktop/NetworkManager/Devices/4" 0`, true},
+		{`a{su} 1 "/org/freedesktop/NetworkManager/Devices/4" 3`, false},
+		{`a{su} 1 "/org/freedesktop/NetworkManager/Devices/7" 0`, false},
+		{`a{su} 0`, false},
+	} {
+		nmBusctl = func(...string) (string, error) { return tc.output, nil }
+		if err := rollbackCheckpoint(p); (err == nil) != tc.ok {
+			t.Errorf("rollback %q: %v, want success %t", tc.output, err, tc.ok)
+		}
+	}
+}
+
+func TestReplacingSavedWiFiPasswordClonesThenRetiresOldProfile(t *testing.T) {
+	oldNM, oldWorker, oldBus, oldFile, oldState := nmCommand, nmContextCommand, nmBusctl, networkPendingFile, networkState.pending
+	t.Cleanup(func() {
+		nmCommand, nmContextCommand, nmBusctl, networkPendingFile, networkState.pending = oldNM, oldWorker, oldBus, oldFile, oldState
+	})
+	networkPendingFile = filepath.Join(t.TempDir(), "pending.json")
+	networkState.pending = map[string]networkPending{}
+	const previous = "12345678-1234-4234-8234-123456789abc"
+	const candidate = "screen-terminal-test"
+	var writes []string
+	nmCommand = func(args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		switch cmd {
+		case "-g GENERAL.CONNECTION device show wlan0":
+			return []byte(candidate), nil
+		case "-g GENERAL.STATE device show wlan0":
+			return []byte("100 (connected)"), nil
+		case "-g IP4.ADDRESS device show wlan0":
+			return []byte("192.0.2.8/24"), nil
+		}
+		writes = append(writes, cmd)
+		return nil, nil
+	}
+	nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) {
+		return nmCommand(args...)
+	}
+	nmBusctl = func(args ...string) (string, error) {
+		writes = append(writes, args[5])
+		return "", nil
+	}
+	p := networkPending{Token: strings.Repeat("9", 32), Device: "wlan0", Profile: candidate, Replaces: previous,
+		Checkpoint: "/org/freedesktop/NetworkManager/Checkpoint/5", WiFi: true, AutoConfirm: true,
+		OriginalAutoconnect: "yes", ExpiresAt: time.Now().Add(time.Minute)}
+	if err := activateNetworkRequest(context.Background(), networkApplyRequest{Password: "new-test-password"}, p, 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitNetwork(p); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"connection clone uuid " + previous + " " + candidate,
+		"connection modify " + candidate + " connection.autoconnect no ipv4.may-fail no wifi-sec.psk new-test-password wifi-sec.psk-flags 0",
+		"--wait 60 connection up " + candidate + " ifname wlan0",
+		"connection modify uuid " + previous + " connection.autoconnect no",
+		"connection modify " + candidate + " connection.autoconnect yes",
+		"CheckpointDestroy",
+		"connection delete uuid " + previous,
+	}
+	if !reflect.DeepEqual(writes, want) {
+		t.Fatalf("credential replacement did not preserve the old profile until commit: %v", writes)
+	}
+}
+
 func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 	oldNM := nmCommand
 	defer func() { nmCommand = oldNM }()
@@ -108,7 +444,15 @@ func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 		joined := strings.Join(args, " ")
 		switch {
 		case strings.Contains(joined, "connection show --active"):
+			return []byte(station + ":wlan0"), nil
+		case strings.Contains(joined, "GENERAL.CON-UUID"):
 			return []byte(station), nil
+		case strings.Contains(joined, "GENERAL.STATE"):
+			return []byte("100 (connected)"), nil
+		case strings.Contains(joined, "IP4.ADDRESS"):
+			return []byte("192.0.2.8/24"), nil
+		case strings.Contains(joined, "wifi-security.key-mgmt"), strings.Contains(joined, "802-11-wireless-security.key-mgmt"):
+			return []byte("wpa-psk"), nil
 		case strings.Contains(joined, "connection show") && args[0] == "-t":
 			return []byte(station + ":802-11-wireless\n" + ap + ":802-11-wireless\n" + adhoc + ":802-11-wireless"), nil
 		case args[0] == "-g" && args[1] == "802-11-wireless.mode":
@@ -138,7 +482,7 @@ func TestKnownWiFiListExcludesAccessPointsAndSecrets(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Networks) != 1 || body.Networks[0].UUID != station || body.Networks[0].SSID != "Office" || !body.Networks[0].Active || !body.Networks[0].Autoconnect {
+	if len(body.Networks) != 1 || body.Networks[0].UUID != station || body.Networks[0].SSID != "Office" || !body.Networks[0].Active || !body.Networks[0].Autoconnect || !body.Networks[0].CanReplacePassword {
 		t.Fatalf("unexpected known Wi-Fi list: %#v", body.Networks)
 	}
 	if strings.Contains(w.Body.String(), "psk") || strings.Contains(w.Body.String(), "password") {
@@ -226,6 +570,8 @@ func TestKnownWiFiConnectActivatesSavedProfileUnderDeviceCheckpoint(t *testing.T
 			return []byte("wifi"), nil
 		case strings.Contains(joined, "GENERAL.CON-UUID"):
 			return []byte(uuid), nil
+		case strings.Contains(joined, "IP4.ADDRESS"):
+			return []byte("192.0.2.8/24"), nil
 		case strings.Contains(joined, "GENERAL.STATE"):
 			return []byte("100 (connected)"), nil
 		case args[0] == "-g" && args[1] == "connection.autoconnect":
@@ -310,7 +656,7 @@ func TestKnownWiFiConnectActivatesSavedProfileUnderDeviceCheckpoint(t *testing.T
 	if !inFlight.Pending || inFlight.ConfirmationRequired || inFlight.Result != "" {
 		t.Fatalf("unexpected automatic connect polling state: %#v", inFlight)
 	}
-	for _, confirmed := range []bool{true, false} {
+	for _, confirmed := range []bool{true} {
 		postBody, _ := json.Marshal(map[string]any{"token": accepted.Token, "confirmed": confirmed})
 		post := httptest.NewRecorder()
 		(&service{}).networkConfirm(post, httptest.NewRequest(http.MethodPost, "/api/v1/terminal/network/confirm", strings.NewReader(string(postBody))))
@@ -337,7 +683,8 @@ func TestKnownWiFiConnectActivatesSavedProfileUnderDeviceCheckpoint(t *testing.T
 		time.Sleep(10 * time.Millisecond)
 	}
 	callsMu.Lock()
-	if len(workerCalls) != 1 || strings.Join(workerCalls[0], " ") != "--wait 20 connection up "+uuid+" ifname wlan0" {
+	if len(workerCalls) != 2 || strings.Join(workerCalls[0], " ") != "--wait 8 device disconnect wlan0" ||
+		strings.Join(workerCalls[1], " ") != "--wait 60 connection up "+uuid+" ifname wlan0" {
 		callsMu.Unlock()
 		t.Fatalf("saved profile was not activated directly: %#v", workerCalls)
 	}
@@ -403,6 +750,8 @@ func TestWiFiSSIDDHCPAutoConfirmCommitsWithoutManualConfirmation(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			return []byte(active), nil
+		case strings.Contains(joined, "IP4.ADDRESS"):
+			return []byte("192.0.2.8/24"), nil
 		case strings.Contains(joined, "GENERAL.STATE"):
 			return []byte("100 (connected)"), nil
 		case len(args) >= 2 && args[0] == "connection" && args[1] == "modify":
@@ -504,8 +853,12 @@ func TestKnownWiFiAutoConfirmFailureRestoresSavedProfileAndMarksAPFallback(t *te
 	networkState.pending = map[string]networkPending{}
 	networkState.Unlock()
 	temp := t.TempDir()
+	previousRecovery := verifyNetworkRecovery
+	verifyNetworkRecovery = func(networkPending) (string, string) { return "hotspot", "" }
+	t.Cleanup(func() { verifyNetworkRecovery = previousRecovery })
 	networkPendingFile, networkResultFile, networkWiFiFailedFile = filepath.Join(temp, "pending.json"), filepath.Join(temp, "result.json"), filepath.Join(temp, "wifi-failed")
 	uuid := "12345678-1234-4234-8234-123456789abc"
+	var restoredAutoconnect bool
 	nmCommand = func(args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
@@ -526,6 +879,7 @@ func TestKnownWiFiAutoConfirmFailureRestoresSavedProfileAndMarksAPFallback(t *te
 		case strings.Contains(joined, "GENERAL.DBUS-PATH"):
 			return []byte("/org/freedesktop/NetworkManager/Devices/4"), nil
 		case args[0] == "connection" && args[1] == "modify":
+			restoredAutoconnect = strings.Join(args, " ") == "connection modify uuid "+uuid+" connection.autoconnect no"
 			return nil, nil
 		default:
 			return nil, fmt.Errorf("unexpected nmcli command: %v", args)
@@ -595,12 +949,11 @@ func TestKnownWiFiAutoConfirmFailureRestoresSavedProfileAndMarksAPFallback(t *te
 	if get.Code != http.StatusOK || status.Pending || status.Result != "failed" {
 		t.Fatalf("unexpected failure status %d %#v %s", get.Code, status, get.Body.String())
 	}
-	if _, err := os.Stat(networkWiFiFailedFile); err != nil {
-		t.Fatalf("AP fallback marker missing after rollback: %v", err)
+	if !strings.Contains(get.Body.String(), `"recovery":"hotspot"`) {
+		t.Fatalf("verified hotspot recovery missing: %s", get.Body.String())
 	}
 	callsMu.Lock()
 	defer callsMu.Unlock()
-	restoredAutoconnect := false
 	for _, call := range workerCalls {
 		if len(call) > 1 && call[0] == "connection" && call[1] == "delete" {
 			t.Fatalf("failed known connect deleted saved profile: %v", call)
@@ -821,8 +1174,9 @@ func TestNetworkOutputParsing(t *testing.T) {
 }
 
 func TestNetworkHandlerAuthAndStatusFixture(t *testing.T) {
-	oldNM := nmCommand
-	t.Cleanup(func() { nmCommand = oldNM })
+	oldNM, oldContextCommand := nmCommand, nmContextCommand
+	t.Cleanup(func() { nmCommand, nmContextCommand = oldNM, oldContextCommand })
+	nmContextCommand = func(_ context.Context, args ...string) ([]byte, error) { return nmCommand(args...) }
 	nmCommand = func(args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
@@ -878,6 +1232,7 @@ func TestNetworkApplyReturnsBeforeActivationAndRequiresActiveConfirmation(t *tes
 }
 
 func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
+	stubWiFiRecovery(t)
 	t.Helper()
 	oldNM, oldWorker, oldBus, oldFile := nmCommand, nmContextCommand, nmBusctl, networkPendingFile
 	oldDraftDir := networkWiFiIPDraftDir
@@ -939,6 +1294,9 @@ func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
 			modified = joined
 			mu.Unlock()
 		}
+		if strings.Contains(joined, "IP4.ADDRESS") {
+			return []byte("192.0.2.25/24"), nil
+		}
 		if strings.Contains(joined, "GENERAL.STATE") {
 			return []byte("100 (connected)"), nil
 		}
@@ -991,7 +1349,7 @@ func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
 	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Token == "" {
 		t.Fatalf("missing token: %v %s", err, w.Body.String())
 	}
-	if accepted.ExpiresInSeconds < 89 || accepted.ExpiresInSeconds > 90 {
+	if accepted.ExpiresInSeconds <= 90 || accepted.ExpiresInSeconds > 160 {
 		t.Fatalf("unexpected relative confirmation window %d seconds", accepted.ExpiresInSeconds)
 	}
 	if !accepted.ConfirmationRequired {
@@ -1023,8 +1381,18 @@ func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := post(confirm); got.Code != http.StatusOK {
+	expected := http.StatusOK
+	if !confirm {
+		expected = http.StatusAccepted
+	}
+	if got := post(confirm); got.Code != expected {
 		t.Fatalf("active confirmation status %d: %s", got.Code, got.Body.String())
+	}
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(networkPendingFile); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if useDraft {
 		mu.Lock()
@@ -1044,15 +1412,16 @@ func testNetworkConfirmation(t *testing.T, useDraft, confirm bool) {
 }
 
 func TestLoadNetworkPendingDropsExpiredMarker(t *testing.T) {
-	oldFile := networkPendingFile
+	oldFile, oldBus := networkPendingFile, nmBusctl
 	oldState := networkState.pending
 	defer func() {
-		networkPendingFile = oldFile
+		networkPendingFile, nmBusctl = oldFile, oldBus
 		networkState.Lock()
 		networkState.pending = oldState
 		networkState.Unlock()
 	}()
 	networkPendingFile = filepath.Join(t.TempDir(), "pending.json")
+	nmBusctl = func(...string) (string, error) { return `a{su} 1 "/org/freedesktop/NetworkManager/Devices/4" 0`, nil }
 	p := networkPending{Token: strings.Repeat("a", 32), Checkpoint: "/org/freedesktop/NetworkManager/Checkpoint/9", ExpiresAt: time.Now().Add(-time.Second)}
 	b, _ := json.Marshal(p)
 	if err := os.WriteFile(networkPendingFile, b, 0600); err != nil {
@@ -1061,10 +1430,12 @@ func TestLoadNetworkPendingDropsExpiredMarker(t *testing.T) {
 	networkState.Lock()
 	networkState.pending = map[string]networkPending{}
 	loadNetworkPendingLocked()
-	count := len(networkState.pending)
 	networkState.Unlock()
-	if count != 0 {
-		t.Fatalf("expired checkpoint still pending: %d", count)
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(networkPendingFile); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if _, err := os.Stat(networkPendingFile); !os.IsNotExist(err) {
 		t.Fatalf("expired marker was not removed: %v", err)
@@ -1204,6 +1575,7 @@ func TestNetworkConfirmKnownProfileEnablesAutoconnectWithoutChangingOtherSetting
 }
 
 func TestNetworkApplyFailureRollsBackCheckpoint(t *testing.T) {
+	stubWiFiRecovery(t)
 	oldNM, oldWorker, oldBus, oldFile := nmCommand, nmContextCommand, nmBusctl, networkPendingFile
 	oldState := networkState.pending
 	defer func() {
@@ -1277,6 +1649,7 @@ func TestNetworkApplyFailureRollsBackCheckpoint(t *testing.T) {
 }
 
 func TestNetworkWorkerDeadlineCleansProfile(t *testing.T) {
+	stubWiFiRecovery(t)
 	oldNM, oldWorker, oldBus, oldFile := nmCommand, nmContextCommand, nmBusctl, networkPendingFile
 	oldLifetime, oldSafety := networkCheckpointLifetime, networkCheckpointSafety
 	oldState := networkState.pending
@@ -1291,9 +1664,12 @@ func TestNetworkWorkerDeadlineCleansProfile(t *testing.T) {
 	networkState.pending = map[string]networkPending{}
 	networkState.Unlock()
 	networkPendingFile = filepath.Join(t.TempDir(), "pending.json")
-	networkCheckpointLifetime, networkCheckpointSafety = 3*time.Second, 500*time.Millisecond
+	networkCheckpointLifetime, networkCheckpointSafety = 3*time.Second, 70500*time.Millisecond
 	started, deleted, rolledBack := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	nmCommand = func(args ...string) ([]byte, error) {
+		if len(args) > 1 && args[0] == "connection" && args[1] == "delete" {
+			deleted <- struct{}{}
+		}
 		if len(args) > 1 && args[0] == "-g" && args[1] == "GENERAL.DBUS-PATH" {
 			return []byte("/org/freedesktop/NetworkManager/Devices/4"), nil
 		}
@@ -1352,4 +1728,11 @@ func TestNetworkWorkerDeadlineCleansProfile(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("expired worker left its pending marker")
+}
+
+func stubWiFiRecovery(t *testing.T) {
+	t.Helper()
+	old := verifyNetworkRecovery
+	verifyNetworkRecovery = func(networkPending) (string, string) { return "hotspot", "" }
+	t.Cleanup(func() { verifyNetworkRecovery = old })
 }

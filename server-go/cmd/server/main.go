@@ -2280,19 +2280,20 @@ type streamBridge struct {
 	agentStreamID  string
 }
 type app struct {
-	db             *sql.DB
-	redis          *redis.Client
-	sshCipher      *sshCredentialCipher
-	mu             sync.RWMutex
-	memory         map[string]*Gateway
-	conns          map[string]*agentConn
-	streams        map[string]*streamBridge
-	operatorTokens map[string]loginSession
-	proxyConfig    webProxyConfig
-	sessionMu      sync.Mutex
-	sessionUses    map[string]map[*sessionUse]struct{}
-	webLeases      map[string]*webLease
-	diagnostics    map[string]diagnosticWaiter
+	db                *sql.DB
+	redis             *redis.Client
+	sshCipher         *sshCredentialCipher
+	mu                sync.RWMutex
+	memory            map[string]*Gateway
+	conns             map[string]*agentConn
+	streams           map[string]*streamBridge
+	operatorTokens    map[string]loginSession
+	proxyConfig       webProxyConfig
+	sessionMu         sync.Mutex
+	sessionUses       map[string]map[*sessionUse]struct{}
+	terminalInputUses map[*terminalInputUse]struct{}
+	webLeases         map[string]*webLease
+	diagnostics       map[string]diagnosticWaiter
 }
 
 // tunnelMessage is shared by the management-side and Agent-side WebSocket
@@ -2966,15 +2967,31 @@ func (a *app) authSession(w http.ResponseWriter, r *http.Request) bool {
 	return a.authenticate(w, r, false)
 }
 
+func (a *app) loadValidatedLogin(ctx context.Context, tokenID string) (loginSession, bool, error) {
+	p, ok, err := a.loadLogin(ctx, tokenID)
+	if err != nil || !ok || a.db == nil {
+		return p, ok, err
+	}
+	var currentVersion int
+	err = a.db.QueryRowContext(ctx, `SELECT role,auth_version FROM users WHERE id::text=$1 AND NOT disabled AND deleted_at IS NULL`, p.UserID).Scan(&p.Role, &currentVersion)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && currentVersion != p.Version) {
+		a.forgetLogin(ctx, tokenID)
+		return loginSession{}, false, nil
+	}
+	if err != nil {
+		return loginSession{}, false, err
+	}
+	return p, true, nil
+}
+
 func (a *app) authenticate(w http.ResponseWriter, r *http.Request, allowQuery bool) bool {
 	c, err := r.Cookie("remote_ops_session")
 	if err != nil || strings.TrimSpace(c.Value) == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
 	}
-	tokenID := credentialHash(c.Value)
-	p, ok, loadErr := a.loadLogin(r.Context(), tokenID)
-	if loadErr != nil {
+	p, ok, err := a.loadValidatedLogin(r.Context(), credentialHash(c.Value))
+	if err != nil {
 		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
 		return false
 	}
@@ -2982,20 +2999,6 @@ func (a *app) authenticate(w http.ResponseWriter, r *http.Request, allowQuery bo
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
 	}
-	if a.db != nil {
-		var currentVersion int
-		err := a.db.QueryRowContext(r.Context(), `SELECT role,auth_version FROM users WHERE id::text=$1 AND NOT disabled AND deleted_at IS NULL`, p.UserID).Scan(&p.Role, &currentVersion)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && currentVersion != p.Version) {
-			a.forgetLogin(r.Context(), tokenID)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return false
-		}
-		if err != nil {
-			http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
-			return false
-		}
-	}
-	p.token = tokenID
 	*r = *r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
 	return true
 }
@@ -3757,6 +3760,7 @@ func main() {
 			defer t.Stop()
 			for range t.C {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				a.revalidateTerminalInputs(ctx)
 				a.expireSessions(ctx)
 				a.revalidateActiveSessions(ctx)
 				cancel()

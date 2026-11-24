@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -35,9 +36,13 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             owner.activate(None, 'network')
             menu = owner.network_window; one_window(menu)
             menu.open_wifi(); chooser = menu.wifi_window; one_window(chooser)
+            chooser.show_saved_networks('wlan0', [{'uuid': 'uuid', 'ssid': 'Home'}], '')
             chooser.open_saved_networks(); one_window(chooser.saved_window)
-            chooser.confirm_forget(None, 'uuid', 'Home'); one_window(owner.active_page())
+            chooser.saved_window.rows['uuid'].get_children()[-1].clicked()
+            one_window(chooser.saved_window)
+            self.assertIsNotNone(chooser.saved_window.inline_panel)
             owner.go_back(); one_window(chooser.saved_window)
+            self.assertIsNone(chooser.saved_window.inline_panel)
             owner.go_back(); one_window(chooser)
             chooser.select_network(None, '', 'wlan0', manual=True)
             self.assertIs(chooser.password_editor.get_parent(), chooser.nearby_box)
@@ -86,10 +91,11 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         with patch.object(settings.GLib, 'idle_add'):
             owner = settings.Settings(); owner.show_all(); owner.activate(None, 'network')
             owner.network_window.open_wifi(); chooser = owner.network_window.wifi_window
-            networks = [{'ssid': 'Network-%02d' % i, 'signal': 95 - i * 5, 'security': 'WPA2', 'active': i == 0} for i in range(12)]
-            chooser.finish_scan('wlan0', networks, [('home', 'Network-00')], 'home', '')
+            networks = [{'ssid': 'Network-%02d' % i, 'signal': 95 - i * 5, 'security': 'WPA2', 'active': i == 1} for i in range(12)]
+            profiles = [{'uuid': 'home', 'ssid': 'Network-00'}, {'uuid': 'current', 'ssid': 'Network-01', 'active': True}]
+            chooser.finish_scan('wlan0', networks, profiles, 'current', '')
             rows = chooser.nearby_box.get_children()
-            for button in (chooser.saved_button, chooser.manual_button, chooser.scan_button):
+            for button in (chooser.parameters_button, chooser.saved_button, chooser.manual_button, chooser.scan_button):
                 self.assertTrue(button.get_mapped(), button.get_label())
             self.assertEqual(len(rows), 12)
             with patch.object(chooser, 'load_networks') as scan, patch.object(settings.threading, 'Thread') as thread:
@@ -105,6 +111,10 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                 owner.go_back()
                 self.assertIs(owner.active_page(), chooser)
                 self.assertEqual(chooser.nearby_box.get_children(), rows)
+                rows[1].clicked()
+                self.assertIsNotNone(chooser.password_editor)
+                rows[1].clicked()
+                self.assertIsNone(chooser.password_editor)
                 rows[0].clicked()
                 self.assertFalse(chooser.password_editor.entry.get_visible())
                 self.assertEqual(chooser.password_editor.profile_uuid, 'home')
@@ -116,6 +126,59 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                 settings.apply_rounded_shape(chooser, 20, 0)
                 load.assert_not_called()
             owner.destroy()
+
+    def test_wireless_parameters_open_from_wifi_and_return_to_the_same_list(self):
+        with patch.object(settings.GLib, 'idle_add') as idle, patch.object(settings.threading, 'Thread') as thread:
+            owner = settings.Settings()
+            try:
+                owner.activate(None, 'network')
+                menu = owner.network_window
+                grid = menu.get_children()[0].get_children()[-1]
+                titles = [grid.get_child_at(column, row).get_child().get_children()[-1].get_children()[0].get_text()
+                          for row in range(2) for column in range(2)]
+                self.assertEqual(titles, ['当前网络状态', '连接 Wi‑Fi', '有线网络参数', '维护热点'])
+                self.assertEqual(len(grid.get_children()), 4)
+                grid.get_child_at(1, 0).clicked()
+                chooser = menu.wifi_window
+                profile = {'uuid': 'home', 'ssid': 'Home', 'active': True}
+                chooser.finish_scan('wlan0', ['Near'], [profile], 'home', '')
+                row = chooser.nearby_box.get_children()[0]
+                row.clicked()
+                editor = chooser.password_editor
+                editor.entry.set_text('unsaved-password')
+
+                chooser.set_action_busy(True)
+                self.assertFalse(chooser.parameters_button.get_sensitive())
+                chooser.set_action_busy(False)
+
+                def open_parameters():
+                    chooser.parameters_button.clicked()
+                    self.assertFalse(chooser.parameters_button.get_sensitive())
+                    with patch.object(settings, 'wifi_device', return_value='wlan0'), \
+                         patch.object(settings, 'active_wifi_profile', return_value=settings.ActiveWifiProfile('home', 'infrastructure')), \
+                         patch.object(settings, 'terminal_network_request', return_value={'networks': [profile]}) as request:
+                        thread.call_args.kwargs['target']()
+                        request.assert_called_once_with('network/known-wifi?device=wlan0', timeout=6)
+                    callback, *args = idle.call_args.args
+                    callback(*args)
+                    parameters = owner.active_page()
+                    self.assertIsInstance(parameters, settings.NetworkConfigWindow)
+                    self.assertIs(parameters.route_parent, chooser)
+                    self.assertEqual(parameters.wifi_choice.get_active_id(), 'home')
+                    self.assertEqual(parameters.method.get_active_id(), 'auto')
+                    return parameters
+
+                open_parameters()
+                owner.go_back()
+                self.assertIs(owner.active_page(), chooser)
+                self.assertIs(chooser.nearby_box.get_children()[0], row)
+                self.assertEqual(editor.entry.get_text(), 'unsaved-password')
+                open_parameters().applied({'saved': True}, '')
+                self.assertEqual(owner.active_page().get_title(), 'Wi‑Fi 配置已保存')
+                owner.go_back()
+                self.assertIs(owner.active_page(), chooser)
+            finally:
+                owner.destroy()
 
     def test_manual_wifi_security_and_nearby_metadata(self):
         parent = Gtk.Window(); parent.show_all()
@@ -138,13 +201,14 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         editor.show_all()
         self.assertFalse(editor.entry.get_visible())
         editor.ssid_entry.set_text('Hidden Guest')
-        with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), patch.object(settings.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            run.return_value.stdout = 'profile-id\n'
+        with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add'), \
+             patch.object(settings, 'terminal_network_request', return_value={'token': 'token', 'result': 'connected'}) as api:
             editor.connect_wifi(None)
             thread.call_args.kwargs['target']()
-        first = run.call_args_list[0].args[0]
-        self.assertEqual(first, ['nmcli', 'device', 'wifi', 'connect', 'Hidden Guest', 'ifname', 'wlan0', 'hidden', 'yes'])
+        api.assert_called_once_with('network/apply', {
+            'device': 'wlan0', 'type': 'wifi', 'mode': 'dhcp', 'ssid': 'Hidden Guest',
+            'password': '', 'hidden': True, 'autoConfirm': True,
+        }, timeout=15)
         editor.destroy(); chooser.destroy(); parent.destroy()
 
     def test_wifi_static_confirmation_stays_in_the_selected_row(self):
@@ -161,7 +225,8 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             self.assertIs(owner.active_page(), chooser)
             self.assertIs(confirmation.get_parent(), editor)
             self.assertFalse(editor.form.get_visible())
-            confirmation.finished('', False)
+            with patch.object(chooser, 'refresh_wifi_status'):
+                confirmation.finished('', False)
             self.assertIs(owner.active_page(), chooser)
             self.assertTrue(editor.form.get_visible())
             self.assertTrue(row.get_sensitive())
@@ -182,13 +247,41 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertFalse(window.buttons['start'].get_sensitive())
         self.assertTrue(window.buttons['stop'].get_sensitive())
         self.assertNotIn('192.168.50.1', window.status.get_text())
+        with patch.object(settings.threading, 'Thread'):
+            window.request('credentials')
+        self.assertIn('已开启', window.status.get_text())
+        self.assertIn('正在读取热点凭据', window.action_status.get_text())
         window.finished('credentials', value, '')
         self.assertTrue(window.credentials.get_visible())
+        window.finished(None, {**value, 'changing': True}, '')
+        self.assertIn('状态暂未确认', window.status.get_text())
+        self.assertIn('网络正在切换', window.notice.get_text())
         window.finished(None, {'supported': True, 'active': False}, '')
         self.assertTrue(window.buttons['start'].get_sensitive())
         self.assertFalse(window.buttons['stop'].get_sensitive())
         self.assertFalse(window.buttons['credentials'].get_sensitive())
         window.destroy(); parent.destroy()
+
+    def test_current_network_status_refreshes_until_closed(self):
+        parent = Gtk.Window()
+        window = settings.NetworkStatusWindow(parent)
+        window.show_all()
+        address = {'addresses': ['192.168.1.85/24'], 'masks': ['255.255.255.0'], 'gateways': [], 'dns': []}
+        snapshots = [({'eth0': address}, []), ({}, []), OSError('network unavailable')]
+        try:
+            with patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add') as idle, \
+                 patch.object(settings, 'collect_network_status', side_effect=snapshots) as read:
+                for expected in ('检测到 1 个活动网卡', '暂未检测到活动的 IPv4 网卡', '暂无法读取当前网络状态'):
+                    self.assertTrue(window.poll_status())
+                    thread.call_args.kwargs['target']()
+                    callback, snapshot = idle.call_args.args
+                    callback(snapshot)
+                    self.assertEqual(window.summary.get_text(), expected)
+                self.assertFalse(window.content.get_children())
+                self.assertEqual(read.call_count, 3)
+        finally:
+            window.destroy()
+            parent.destroy()
 
     def test_network_confirmation_uses_shared_rollback_api(self):
         parent = Gtk.Window(); parent.show_all()
@@ -268,7 +361,9 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         with patch.object(settings.GLib, 'idle_add'):
             chooser = settings.WifiChooser(parent)
         chooser.show_all()
-        chooser.show_saved_networks('wlan0', [('home', 'Home')], 'home')
+        profiles = [{'uuid': 'home', 'ssid': 'Home', 'autoconnect': True}]
+        chooser.show_saved_networks('wlan0', profiles, 'home')
+        chooser.finish_live_wifi_status('wlan0', settings.WifiLink('connected', 'home', 'Home'))
         manager = chooser.saved_window
         self.assertEqual(chooser.get_title(), 'Wi-Fi')
         self.assertEqual(chooser.saved_button.get_label(), '已保存网络（1）')
@@ -277,6 +372,7 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertNotIsInstance(manager, Gtk.Window)
         self.assertNotIn(manager.list_box, chooser.get_children())
         self.assertEqual(len(manager.list_box.get_children()), 1)
+        self.assertIn('自动连接', manager.list_box.get_children()[0].get_children()[0].get_text())
 
         chooser.open_saved_networks()
         self.assertTrue(manager.get_visible())
@@ -289,9 +385,10 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertTrue(manager.get_visible())
 
         chooser.load_networks = lambda: False
-        chooser.finish_scan('wlan0', ['Guest'], [('home', 'Home'), ('work', 'Work')], 'home', '')
+        profiles.append({'uuid': 'work', 'ssid': 'Work'})
+        chooser.finish_scan('wlan0', ['Guest'], profiles, 'home', '')
         self.assertEqual(len(manager.list_box.get_children()), 2)
-        chooser.show_saved_networks('wlan0', [('home', 'Home'), ('work', 'Work')], 'home')
+        chooser.show_saved_networks('wlan0', profiles, 'home')
         self.assertEqual(len(manager.list_box.get_children()), 2)
         self.assertEqual(chooser.saved_button.get_label(), '已保存网络（2）')
         chooser.destroy()
@@ -303,27 +400,246 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         with patch.object(settings.GLib, 'idle_add'):
             chooser = settings.WifiChooser(parent)
         chooser.show_all()
-        chooser.show_saved_networks('wlan0', [('home', 'Home')], 'home')
+        chooser.show_saved_networks('wlan0', [{'uuid': 'home', 'ssid': 'Home'}], 'home')
         chooser.open_saved_networks()
         row = chooser.saved_window.list_box.get_children()[0]
-        self.assertFalse(row.get_children()[1].get_sensitive())
+        self.assertTrue(row.get_children()[1].get_sensitive())
         with patch.object(settings.threading, 'Thread') as thread:
-            chooser._run_profile_action('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'home'])
+            chooser._run_profile_action('forget', 'home', 'Home')
             self.assertTrue(chooser.action_busy)
             self.assertFalse(row.get_children()[1].get_sensitive())
             self.assertFalse(row.get_children()[2].get_sensitive())
             self.assertFalse(chooser.saved_window.refresh_button.get_sensitive())
-            chooser._run_profile_action('忘记', ['nmcli', 'connection', 'delete', 'uuid', 'home'])
+            chooser._run_profile_action('forget', 'home', 'Home')
             self.assertEqual(thread.call_count, 1)
-        chooser._profile_action_done('忘记', '移除失败')
+        chooser._profile_action_done('forget', '移除失败')
         self.assertFalse(chooser.action_busy)
-        self.assertFalse(row.get_children()[1].get_sensitive())
+        self.assertTrue(row.get_children()[1].get_sensitive())
         self.assertTrue(row.get_children()[2].get_sensitive())
         self.assertTrue(chooser.saved_window.refresh_button.get_sensitive())
         manager = chooser.saved_window
         chooser.destroy()
         self.assertTrue(manager._closed)
         parent.destroy()
+
+    def test_wifi_pages_have_one_scroll_area_and_keep_controls_visible(self):
+        def allocate():
+            until = time.monotonic() + .1
+            while time.monotonic() < until:
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+                time.sleep(.01)
+
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings()
+            surface = Gtk.OffscreenWindow()
+            surface.set_size_request(*owner.get_default_size())
+            panel = owner.get_child()
+            owner.remove(panel)
+            surface.add(panel)
+            surface.show_all()
+            owner.activate(None, 'network')
+            owner.network_window.open_wifi()
+        try:
+            chooser = owner.network_window.wifi_window
+            home = {'uuid': 'home', 'ssid': 'Office', 'active': True, 'canReplacePassword': True}
+            chooser.finish_scan('wlan0', ['Network %s' % i for i in range(12)], [home], 'home', '')
+
+            def list_scroll(list_box):
+                scrolls = []
+                widget = list_box.get_parent()
+                while widget is not None:
+                    if isinstance(widget, Gtk.ScrolledWindow):
+                        scrolls.append(widget)
+                    widget = widget.get_parent()
+                self.assertEqual(len(scrolls), 1)
+                return scrolls[0].get_vadjustment()
+
+            def check_fixed_buttons(*buttons):
+                previous = []
+                for button in buttons:
+                    self.assertTrue(button.get_mapped())
+                    _, top = button.translate_coordinates(surface, 0, 0)
+                    self.assertGreaterEqual(top, 0)
+                    self.assertLessEqual(top + button.get_allocated_height(), surface.get_allocated_height())
+                    previous.append(top)
+                return previous
+
+            allocate()
+            nearby_adjustment = list_scroll(chooser.nearby_box)
+            bottom = nearby_adjustment.get_upper() - nearby_adjustment.get_page_size()
+            self.assertGreater(bottom, 0)
+            wifi_buttons = chooser.parameters_button, chooser.saved_button, chooser.manual_button, chooser.scan_button, owner.back_button
+            before = check_fixed_buttons(*wifi_buttons)
+            nearby_adjustment.set_value(bottom)
+            allocate()
+            self.assertEqual(nearby_adjustment.get_value(), bottom)
+            self.assertEqual(check_fixed_buttons(*wifi_buttons), before)
+
+            chooser.open_saved_networks()
+            manager = chooser.saved_window
+            row = manager.rows['home']
+            viewport = manager.list_box.get_parent()
+            adjustment = list_scroll(manager.list_box)
+
+            def assert_visible(widget):
+                self.assertTrue(widget.get_mapped())
+                _, top = widget.translate_coordinates(viewport, 0, 0)
+                self.assertGreaterEqual(top, 0)
+                self.assertLessEqual(top + widget.get_allocated_height(), viewport.get_allocated_height())
+
+            row.get_children()[2].clicked()
+            allocate()
+            editor = chooser.password_editor
+            for widget in (row, editor.entry, editor.connect_button):
+                assert_visible(widget)
+            self.assertEqual(adjustment.get_value(), 0)
+            self.assertEqual(adjustment.get_upper(), adjustment.get_page_size())
+
+            manager.go_back()
+            row.get_children()[-1].clicked()
+            allocate()
+            for widget in (row, manager.inline_panel, *manager.inline_panel.get_children()[-1].get_children()):
+                assert_visible(widget)
+            self.assertEqual(adjustment.get_upper(), adjustment.get_page_size())
+
+            manager.go_back()
+            chooser.show_saved_networks('wlan0', [home] + [
+                {'uuid': str(i), 'ssid': 'Network %s' % i} for i in range(12)
+            ], 'home')
+            allocate()
+            bottom = adjustment.get_upper() - adjustment.get_page_size()
+            self.assertGreater(bottom, 0)
+            saved_buttons = manager.refresh_button, owner.back_button
+            before = check_fixed_buttons(*saved_buttons)
+            adjustment.set_value(bottom)
+            allocate()
+            self.assertEqual(adjustment.get_value(), bottom)
+            self.assertEqual(check_fixed_buttons(*saved_buttons), before)
+        finally:
+            owner.destroy()
+            surface.destroy()
+
+    def test_saved_wifi_reconnect_and_password_stay_with_the_selected_row(self):
+        with patch.object(settings.GLib, 'idle_add'):
+            owner = settings.Settings()
+            owner.show_all()
+            owner.activate(None, 'network')
+            owner.network_window.open_wifi()
+            chooser = owner.network_window.wifi_window
+            profiles = [
+                {'uuid': 'home', 'ssid': 'Home', 'device': 'wlan0', 'active': True, 'canReplacePassword': True},
+                {'uuid': 'guest', 'ssid': 'Guest'},
+            ]
+            chooser.finish_scan('wlan0', ['Near'], profiles, 'home', '')
+            chooser.finish_live_wifi_status('wlan0', settings.WifiLink('connected', 'home', 'Home'))
+            chooser.open_saved_networks()
+            manager = chooser.saved_window
+            row = manager.rows['home']
+            label, connect, edit, _ = row.get_children()
+            with patch.object(settings.threading, 'Thread'), patch.object(chooser, 'load_networks') as refresh:
+                connect.clicked()
+                self.assertIs(owner.active_page(), manager)
+                self.assertEqual(manager.status.get_text(), '正在重新连接…')
+                self.assertIn('已连接', label.get_text())
+                chooser.finish_live_wifi_status('wlan0', settings.WifiLink('disconnected'))
+                self.assertNotIn('已连接', label.get_text())
+                chooser.update_wifi_operation_progress({'pending': True, 'operationStatus': 'recovering'})
+                self.assertEqual(manager.status.get_text(), '正在恢复网络接入…')
+                self.assertNotIn('已连接', label.get_text())
+                chooser._profile_action_done('connect', '', 'Home')
+                refresh.assert_called_once_with(connected_ssid='Home', rescan=False)
+            chooser.show_saved_networks('wlan0', profiles, 'home')
+            row = manager.rows['home']
+            row.get_children()[2].clicked()
+            editor = chooser.password_editor
+            editor.entry.set_text('test-password')
+            self.assertIs(owner.active_page(), manager)
+            self.assertEqual(manager.list_box.get_children(), [row, editor, manager.rows['guest']])
+            chooser.show_saved_networks('wlan0', [dict(profiles[0], active=False), profiles[1]], '')
+            self.assertEqual(editor.entry.get_text(), 'test-password')
+            self.assertNotIn('已连接', row.get_children()[0].get_text())
+            owner.go_back()
+            self.assertIsNone(chooser.password_editor)
+            self.assertIs(owner.active_page(), manager)
+            owner.destroy()
+
+    def test_wifi_link_state_follows_live_samples_during_and_outside_operations(self):
+        with patch.object(settings.GLib, 'idle_add') as idle, patch.object(settings.threading, 'Thread') as thread:
+            owner = settings.Settings()
+            owner.show_all()
+            owner.activate(None, 'network')
+            owner.network_window.open_wifi()
+            chooser = owner.network_window.wifi_window
+            profiles = [{'uuid': 'home', 'ssid': 'Home', 'active': True, 'device': 'wlan0'}]
+            nearby = [{'ssid': 'Home', 'signal': 92, 'security': 'WPA2', 'active': True}]
+            chooser.finish_scan('wlan0', nearby, profiles, 'home', '')
+            connected = settings.WifiLink('connected', 'home', 'Home')
+            disconnected = settings.WifiLink('disconnected')
+            chooser.finish_live_wifi_status('wlan0', connected)
+            row = chooser.nearby_box.get_children()[0]
+            row.clicked()
+            editor = chooser.password_editor
+            meta = row._wifi_meta[1]
+            self.assertIn('当前连接', meta.get_text())
+            editor.connect_button.clicked()
+            self.assertEqual(chooser.current_connection_label.get_text(), '已连接：Home')
+            self.assertEqual(chooser.status.get_text(), '正在重新连接…')
+            self.assertIn('当前连接', meta.get_text())
+
+            with patch.object(settings, 'read_wifi_link', return_value=disconnected) as read:
+                self.assertTrue(chooser.action_busy)
+                self.assertTrue(chooser.refresh_live_wifi_status())
+                thread.call_args.kwargs['target']()
+                read.assert_called_once_with('wlan0')
+                callback, *args = idle.call_args.args
+                callback(*args)
+            self.assertEqual(chooser.current_connection_label.get_text(), '尚未连接 Wi-Fi')
+            self.assertEqual(chooser.status.get_text(), '正在重新连接…')
+            self.assertNotIn('当前连接', meta.get_text())
+            chooser.finish_live_wifi_status('wlan0', settings.WifiLink('connecting', 'home'))
+            self.assertEqual(chooser.current_connection_label.get_text(), '正在接入 Wi-Fi…')
+            chooser.update_wifi_operation_progress({'pending': True, 'operationStatus': 'recovering'})
+            self.assertEqual(chooser.current_connection_label.get_text(), '正在接入 Wi-Fi…')
+            self.assertEqual(chooser.status.get_text(), '正在恢复网络接入…')
+            chooser.finish_live_wifi_status('wlan0', connected)
+            editor._connect_finished('连接失败，已恢复原 Wi-Fi。')
+            self.assertEqual(chooser.current_connection_label.get_text(), '已连接：Home')
+            self.assertEqual(editor.error.get_text(), '连接失败，已恢复原 Wi-Fi。')
+            self.assertIn('当前连接', meta.get_text())
+            self.assertFalse(chooser.action_busy)
+            chooser.finish_live_wifi_status('wlan0', disconnected)
+            chooser.finish_wifi_status_refresh('wlan0', None, profiles)
+            self.assertEqual(chooser.current_connection_label.get_text(), '尚未连接 Wi-Fi')
+            self.assertNotIn('当前连接', meta.get_text())
+            self.assertIs(owner.active_page(), chooser)
+            owner.destroy()
+
+    def test_saved_wifi_static_connection_confirmation_stays_inline(self):
+        with patch.object(settings.GLib, 'idle_add'), patch.object(settings.threading, 'Thread'):
+            owner = settings.Settings()
+            owner.show_all()
+            owner.activate(None, 'network')
+            owner.network_window.open_wifi()
+            chooser = owner.network_window.wifi_window
+            chooser.finish_scan('wlan0', [], [{'uuid': 'home', 'ssid': 'Home'}], '', '')
+            chooser.open_saved_networks()
+            manager = chooser.saved_window
+            row = manager.rows['home']
+            row.get_children()[1].clicked()
+            chooser._profile_action_done('connect', '', 'Home',
+                                         {'pending': True, 'token': 'a' * 32, 'expiresInSeconds': 90})
+            confirmation = chooser.pending_confirmation
+            self.assertIs(owner.active_page(), manager)
+            self.assertEqual(manager.list_box.get_children(), [row, confirmation])
+            owner.go_back()
+            self.assertIs(owner.active_page(), manager)
+            self.assertTrue(chooser.action_busy)
+            confirmation.finished('', False)
+            self.assertIsNone(chooser.pending_confirmation)
+            self.assertIsNone(manager.inline_panel)
+            self.assertIs(owner.active_page(), manager)
+            owner.destroy()
 
     def test_display_specific_application_id(self):
         with patch.dict(settings.os.environ, {"DISPLAY": ":0"}, clear=False):
@@ -336,7 +652,8 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         app = settings.SettingsApplication(); app.open("url")
         root, child = app.window, app.window.url_window
         original_open = builtins.open
-        with tempfile.NamedTemporaryFile() as target, patch("builtins.open", lambda *args, **kwargs: original_open(target.name, *args[1:], **kwargs)), patch.object(root, "get_application", return_value=app), patch.object(settings.subprocess, "run") as browser:
+        with tempfile.NamedTemporaryFile() as target, patch("builtins.open", lambda *args, **kwargs: original_open(target.name, *args[1:], **kwargs)), patch.object(root, "get_application", return_value=app), patch.object(settings.subprocess, "run") as browser, \
+             patch.object(settings, 'terminal_network_request', return_value={'url': 'https://example.test/screen'}) as api:
             child.entry.set_text("https://example.test/screen")
             child.save(None)
         self.assertTrue(app.restart_browser)
@@ -345,12 +662,14 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         self.assertFalse(child.get_visible())
         self.assertFalse(any(window.get_visible() for window in Gtk.Window.list_toplevels()))
         browser.assert_not_called()
+        api.assert_called_once_with('address/validate', {'kind': 'kiosk', 'url': 'https://example.test/screen'}, timeout=3)
 
     def test_empty_url_save_clears_config_and_requests_restart(self):
         app = settings.SettingsApplication(); app.open("url")
         root, child = app.window, app.window.url_window
         original_open = builtins.open
-        with tempfile.NamedTemporaryFile() as target, patch("builtins.open", lambda *args, **kwargs: original_open(target.name, *args[1:], **kwargs)), patch.object(root, "get_application", return_value=app):
+        with tempfile.NamedTemporaryFile() as target, patch("builtins.open", lambda *args, **kwargs: original_open(target.name, *args[1:], **kwargs)), patch.object(root, "get_application", return_value=app), \
+             patch.object(settings, 'terminal_network_request', return_value={'url': ''}):
             child.entry.set_text("   ")
             child.save(None)
             self.assertEqual(Path(target.name).read_text(), "\n")
@@ -387,7 +706,8 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         app = settings.SettingsApplication(); app.open("url")
         root, child = app.window, app.window.url_window
         child.entry.set_text("https://example.test/screen")
-        with patch("builtins.open", side_effect=OSError("disk unavailable")):
+        with patch("builtins.open", side_effect=OSError("disk unavailable")), \
+             patch.object(settings, 'terminal_network_request', return_value={'url': 'https://example.test/screen'}):
             child.save(None)
         self.assertFalse(app.restart_browser)
         self.assertIs(app.window, root)
@@ -463,7 +783,7 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             target, result, events = (temporary_path / name for name in ("kiosk-url", "result", "events"))
             runner = temporary_path / "real-main.py"
             runner.write_text(textwrap.dedent("""
-                import atexit, builtins, os, runpy, sys
+                import atexit, builtins, io, os, runpy, sys, urllib.request
                 from gi.repository import GLib, Gtk
                 source, target, result, mode = sys.argv[1:]
                 original_open = builtins.open
@@ -473,6 +793,12 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                         return original_open(target, *args, **kwargs)
                     return original_open(path, *args, **kwargs)
                 builtins.open = redirected
+                original_urlopen = urllib.request.urlopen
+                def validate(request, *args, **kwargs):
+                    if request.full_url.endswith('/address/validate'):
+                        return io.BytesIO(b'{"url":"https://example.test/screen"}')
+                    return original_urlopen(request, *args, **kwargs)
+                urllib.request.urlopen = validate
                 def widgets(widget):
                     yield widget
                     if isinstance(widget, Gtk.Container):

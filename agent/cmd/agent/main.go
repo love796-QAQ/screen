@@ -26,13 +26,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"example.edu/canteen-agent/internal/httpaddress"
 	"github.com/gorilla/websocket"
 	"golang.org/x/net/html"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 )
 
-var agentVersion = "1.1.5"
+var agentVersion = "1.1.6"
 
 type Config struct {
 	Server struct {
@@ -333,42 +334,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 // HTTP(S) service address; WebSocket URLs are an internal transport detail and
 // are intentionally not accepted as another configuration format.
 func normalizeServerURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", fmt.Errorf("server URL is empty")
-	}
-	if strings.ContainsAny(raw, "\r\n\t") {
-		return "", fmt.Errorf("server URL contains control characters")
-	}
-	candidate := raw
-	if !strings.Contains(candidate, "://") {
-		candidate = "http://" + candidate
-	}
-	u, err := url.Parse(candidate)
-	if err != nil {
-		return "", fmt.Errorf("invalid server URL: %w", err)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	switch scheme {
-	case "http", "https":
-	default:
-		return "", fmt.Errorf("unsupported server URL scheme %q", u.Scheme)
-	}
-	if u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("server URL must contain only a host and optional path")
-	}
-	if p := u.Port(); p != "" {
-		n, e := strconv.Atoi(p)
-		if e != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("invalid server URL port")
-		}
-	}
-	if strings.ContainsAny(u.Host, " \"'<>") {
-		return "", fmt.Errorf("invalid server URL host")
-	}
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawPath = ""
-	return strings.TrimRight(u.String(), "/"), nil
+	return httpaddress.Server(raw)
 }
 
 func websocketEndpoint(raw string) (string, error) {

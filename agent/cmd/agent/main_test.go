@@ -69,8 +69,8 @@ func TestNormalizeServerURL(t *testing.T) {
 }
 
 func TestAgentReleaseVersion(t *testing.T) {
-	if agentVersion != "1.1.5" {
-		t.Fatalf("agentVersion = %q, want 1.1.5", agentVersion)
+	if agentVersion != "1.1.6" {
+		t.Fatalf("agentVersion = %q, want 1.1.6", agentVersion)
 	}
 }
 

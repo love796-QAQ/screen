@@ -44,7 +44,6 @@ type service struct {
 	jobs    map[string]job
 }
 
-var urlPattern = regexp.MustCompile("^https?://[^\\s\\\\]+$")
 var jobIDPattern = regexp.MustCompile("^[0-9a-f-]{36}$")
 
 func main() {

@@ -1,4 +1,4 @@
 noVNC v1.6.0
 Source: https://github.com/novnc/noVNC/tree/v1.6.0
-Vendored core/ and vendor/pako/; upstream source files are unmodified.
+Vendored core/ and vendor/pako/. Local keyboard patches handle release-only PrintScreen, carry Shift into the canvas, and synchronize Caps Lock.
 Runtime has no CDN dependency. See LICENSE.txt, MPL-2.0.txt, AUTHORS and vendor/pako/LICENSE.

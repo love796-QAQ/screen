@@ -96,6 +96,17 @@ export default class Keyboard {
             numlock = null;
         }
 
+        // XKB applies the physical modifier on the terminal. A browser can
+        // first see a letter after Shift was pressed outside the canvas.
+        if (this.syncPhysicalShift && code !== 'ShiftLeft' && code !== 'ShiftRight') {
+            if (e.shiftKey && !('ShiftLeft' in this._keyDownList) && !('ShiftRight' in this._keyDownList)) {
+                this._sendKeyEvent(KeyTable.XK_Shift_L, 'ShiftLeft', true, numlock, capslock);
+            } else if (!e.shiftKey) {
+                this._sendKeyEvent(KeyTable.XK_Shift_L, 'ShiftLeft', false);
+                this._sendKeyEvent(KeyTable.XK_Shift_R, 'ShiftRight', false);
+            }
+        }
+
         // Windows doesn't have a proper AltGr, but handles it using
         // fake Ctrl+Alt. However the remote end might not be Windows,
         // so we need to merge those in to a single AltGr event. We
@@ -224,6 +235,13 @@ export default class Keyboard {
         if ((browser.isMac() || browser.isIOS()) && (code === 'CapsLock')) {
             this._sendKeyEvent(KeyTable.XK_Caps_Lock, 'CapsLock', true);
             this._sendKeyEvent(KeyTable.XK_Caps_Lock, 'CapsLock', false);
+            return;
+        }
+
+        // Windows can report PrintScreen only on release.
+        if (code === 'PrintScreen' && !(code in this._keyDownList)) {
+            this._sendKeyEvent(KeyTable.XK_Print, code, true);
+            this._sendKeyEvent(KeyTable.XK_Print, code, false);
             return;
         }
 
