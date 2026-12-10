@@ -27,8 +27,8 @@ printf '%s\n' "$agent_version" | grep -Eq '^[0-9]+(\.[0-9]+){2}$' || {
 rm -rf config auto clean binary chroot .build
 # firmware-linux is explicitly included in kiosk.list.chroot. Avoid b43
 # installer packages, which download firmware at build time and are not offline-capable.
-debian_mirror=${SCREEN_DEBIAN_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian/}
-debian_security_mirror=${SCREEN_DEBIAN_SECURITY_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian-security/}
+debian_mirror=${SCREEN_DEBIAN_MIRROR:-https://deb.debian.org/debian/}
+debian_security_mirror=${SCREEN_DEBIAN_SECURITY_MIRROR:-https://deb.debian.org/debian-security/}
 lb config \
   --architectures amd64 \
   --distribution trixie \
