@@ -38,6 +38,8 @@ jobs:
           trap 'kill "$monitor" 2>/dev/null || true' EXIT
           docker run --rm --interactive --privileged \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            -e SCREEN_DEBIAN_MIRROR=https://deb.debian.org/debian/ \
+            -e SCREEN_DEBIAN_SECURITY_MIRROR=https://deb.debian.org/debian-security/ \
             --workdir /workspace debian:13 bash -se <<'DEBIAN'
           set -o pipefail
           export DEBIAN_FRONTEND=noninteractive
