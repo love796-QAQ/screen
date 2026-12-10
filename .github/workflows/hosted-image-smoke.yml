@@ -1,7 +1,14 @@
-name: Hosted runner ISO and PXE smoke build
+name: Terminal ISO and PXE
 on:
   push:
     branches: [main]
+    paths:
+      - 'agent/**'
+      - 'iso-build/**'
+      - 'pxe-build/**'
+      - 'screen-version.txt'
+      - '.github/workflows/hosted-image-smoke.yml'
+    tags: ['terminal-v*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,7 +50,7 @@ jobs:
           sh pxe-build/build-pxe.sh "$iso" '' /var/tmp/screen-pxe-release
           (cd /var/tmp/screen-pxe-release && sha256sum -c SHA256SUMS)
           tar -C /var/tmp -czf /workspace/screen-kiosk-pxe-amd64.tar.gz screen-pxe-release
-          sha256sum "$iso" screen-kiosk-pxe-amd64.tar.gz
+          sha256sum "$iso" screen-kiosk-pxe-amd64.tar.gz | tee screen-terminal-SHA256SUMS
           DEBIAN
       - name: Report minimum available disk space
         if: always()
@@ -52,3 +59,14 @@ jobs:
           if test -s "$RUNNER_TEMP/screen-disk.log"; then
             awk 'NF == 6 && $4 ~ /^[0-9]+$/ { if (!seen++ || $4 < min) min=$4 } END { if (seen) printf "Minimum sampled workspace space: %.2f GiB\n", min / 1048576 }' "$RUNNER_TEMP/screen-disk.log"
           fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/terminal-v')
+        with:
+          name: screen-terminal-amd64
+          path: |
+            iso-build/screen-kiosk-offline-installer-amd64.iso
+            screen-kiosk-pxe-amd64.tar.gz
+            screen-terminal-SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
