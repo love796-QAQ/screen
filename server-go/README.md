@@ -8,25 +8,24 @@ and remaining release blockers.
 
 ## Online deployment
 
-Download `docker-compose.yml` from the desired `server-v…` Release and place it
-in the deployment directory. It already references that release's GHCR image
-and contains the database schema for fresh installations. Docker Compose 2.23.1
-or later is required for the inline schema.
-
-Download `deploy-online.sh` alongside `docker-compose.yml`. The script uses
-Bash and OpenSSL.
+On a Linux host with Docker Compose 2.23.1 or newer, Bash and OpenSSL:
 
 ```sh
+curl -fLO https://raw.githubusercontent.com/love796-QAQ/screen/main/server-go/deploy-online.sh
 bash deploy-online.sh
 ```
 
-On the first deployment the script prompts for the `admin` password and generates
-the database password and SSH encryption key in a private `.env` file.
-For an upgrade, replace the Compose file and script with the versions from the
-desired release, then run the same command. Keep the original `.env` and Compose
-project name so existing volumes and saved SSH identities remain usable.
-For manual configuration, the Release also includes `online.env.example`.
-Use the offline bundle below for an air-gapped host.
+The script pulls `ghcr.io/love796-qaq/screen-server:latest` and extracts its
+matching Compose configuration and environment template. On the first run it
+prompts for the `admin` password and saves the generated database password and
+SSH encryption key in a private `.env` file. Run the same local script to upgrade.
+Keep the deployment folder and its `.env` to retain the configuration and data
+volumes. To deploy a specific published version, set `SCREEN_SERVER_IMAGE` to
+its full GHCR image reference when running the script.
+
+Releasing a server version only requires pushing the corresponding `server-v…`
+tag. GitHub Actions publishes its versioned image and updates `latest` for the
+current main version. Use the offline bundle below for an air-gapped host.
 
 ## Docker Compose for local development
 

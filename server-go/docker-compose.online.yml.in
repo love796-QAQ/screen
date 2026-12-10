@@ -1,7 +1,7 @@
 name: remote-ops
 services:
   server:
-    image: "@@SERVER_IMAGE@@"
+    image: "${SCREEN_SERVER_IMAGE:-ghcr.io/love796-qaq/screen-server:latest}"
     restart: unless-stopped
     ports:
       - "${REMOTE_OPS_HOST_PORT:-18080}:18080"

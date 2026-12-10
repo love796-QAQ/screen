@@ -4,11 +4,36 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 compose=(docker compose --env-file .env -f docker-compose.yml)
 
-if [[ ! -f docker-compose.yml ]]; then
-  echo 'Place docker-compose.yml beside this script.' >&2
-  exit 1
-fi
 docker compose version >/dev/null
+
+image=${SCREEN_SERVER_IMAGE:-ghcr.io/love796-qaq/screen-server:latest}
+docker pull "$image"
+repo=${image%@*}
+if [[ ${repo##*/} == *:* ]]; then
+  repo=${repo%:*}
+fi
+# Read and deploy the same image even if the registry tag changes mid-deployment.
+digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")
+SCREEN_SERVER_IMAGE=$(grep -F -m 1 "$repo@" <<< "$digests")
+export SCREEN_SERVER_IMAGE
+
+deployment_tmp=$(mktemp -d .deployment.XXXXXX)
+container=''
+env_tmp=''
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm "$container" >/dev/null; fi
+  if [[ -n "$env_tmp" ]]; then rm -f -- "$env_tmp"; fi
+  rm -f -- "$deployment_tmp/docker-compose.yml" "$deployment_tmp/online.env.example"
+  rmdir -- "$deployment_tmp"
+}
+trap cleanup EXIT
+container=$(docker create "$SCREEN_SERVER_IMAGE")
+docker cp "$container:/deployment/docker-compose.yml" "$deployment_tmp/docker-compose.yml"
+docker cp "$container:/deployment/online.env.example" "$deployment_tmp/online.env.example"
+docker rm "$container" >/dev/null
+container=''
+test -s "$deployment_tmp/docker-compose.yml"
+test -s "$deployment_tmp/online.env.example"
 
 if [[ ! -e .env && ! -L .env ]]; then
   project=${COMPOSE_PROJECT_NAME:-remote-ops}
@@ -41,18 +66,20 @@ if [[ ! -e .env && ! -L .env ]]; then
 
   umask 077
   env_tmp=$(mktemp .env.XXXXXX)
-  trap 'rm -f -- "$env_tmp"' EXIT
   postgres_password=$(openssl rand -hex 24)
   ssh_secret=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
   printf 'POSTGRES_PASSWORD=%s\nSSH_SECRET_KEY=%s\nINITIAL_ADMIN_USERNAME=admin\nINITIAL_ADMIN_PASSWORD="%s"\n' \
     "$postgres_password" "$ssh_secret" "$admin_password" > "$env_tmp"
   ln -T -- "$env_tmp" .env
   rm -f -- "$env_tmp"
-  trap - EXIT
+  env_tmp=''
   unset postgres_password ssh_secret admin_password confirmation
   echo 'Created .env for this deployment.'
 fi
 
 # Compose normally gives exported shell variables priority over the saved file.
 unset POSTGRES_PASSWORD SSH_SECRET_KEY INITIAL_ADMIN_USERNAME INITIAL_ADMIN_PASSWORD
+docker compose --env-file .env -f "$deployment_tmp/docker-compose.yml" config --quiet
+mv -T -- "$deployment_tmp/docker-compose.yml" docker-compose.yml
+mv -T -- "$deployment_tmp/online.env.example" online.env.example
 "${compose[@]}" up -d --wait
