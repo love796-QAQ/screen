@@ -72,12 +72,13 @@ jobs:
           docker push "$image"
           docker buildx imagetools inspect "$image"
           sed -i "s|remote-ops-server:updated|$image|" "$RUNNER_TEMP/docker-compose.yml"
+          cp server-go/.env.online.example "$RUNNER_TEMP/online.env.example"
           cd "$RUNNER_TEMP"
           sha256sum docker-compose.yml > docker-compose.yml.sha256
           bash "$GITHUB_WORKSPACE/.github/scripts/upload-release-draft.sh" "$RELEASE_TAG" \
             "Server ${RELEASE_TAG#server-}" \
             "Online deployment with Docker Compose. Server image: $image" \
-            docker-compose.yml docker-compose.yml.sha256
+            docker-compose.yml docker-compose.yml.sha256 online.env.example
       - uses: actions/setup-go@v5
         if: inputs.offline_bundle
         with:

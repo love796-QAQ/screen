@@ -13,10 +13,9 @@ in the deployment directory. It already references that release's GHCR image
 and contains the database schema for fresh installations. Docker Compose 2.23.1
 or later is required for the inline schema.
 
-Create a `.env` beside it on the first deployment. Set `POSTGRES_PASSWORD` to
-a URL-safe secret, for example the output of `openssl rand -hex 24`. Set
-`SSH_SECRET_KEY`, `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` as
-described in `.env.example`. Keep the same database password, SSH secret key
+Copy the Release asset `online.env.example` to `.env` beside the Compose file
+on the first deployment. The same template is in `server-go/.env.online.example`.
+Replace the placeholders with deployment-specific values before starting. Keep the same database password, SSH secret key
 and Compose project name on upgrades so the existing volumes and saved SSH
 identities remain usable.
 
