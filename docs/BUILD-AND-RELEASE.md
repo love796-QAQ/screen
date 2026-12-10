@@ -111,3 +111,14 @@ QEMU 验收机另安装 `qemu-system-x86 ovmf`，检查 KVM 可用性，使用 M
 本轮验收详细结果见 [R3 验收报告](installer-release-acceptance-20261020.md)。本地 `deploy-artifacts` 是证据及制品输出目录，不纳入源码 Git；其不存在不影响重新构建。
 
 后续网关1.1.1 ISO及管理平台1.0.2 Docker的构建、部署和验收见 [1.1.1发布记录](release-1.1.1-20261020.md)。该轮仅生成ISO，未生成PXE；不能把旧PXE或旧版本的验收记录标成1.1.1。
+
+## 通过 GitHub Actions 打包和发布
+
+在 Actions 手动运行 Server Docker bundle 或 Terminal ISO and PXE，可以下载用于测试的 Artifact，保留 7 天。
+
+准备正式版本时，先提交对应源码和版本号，然后对该提交推送版本标签。
+
+- 服务端用 `server-v<版本号>`，版本号见 `server-go/cmd/server/version.go`。草稿包含 Docker Compose 离线包及其 SHA-256。
+- 终端用 `terminal-v<版本号>`，版本号见 `screen-version.txt`。草稿包含最终 ISO、从同一 ISO 提取的 PXE 包和 SHA-256 清单。
+
+Actions 会在构建和校验通过后创建相应的 Release 草稿，并检查附件上传状态。终端按本手册完成实机启动和安装验收后，在 Releases 页面审核并发布对应草稿。若打包失败，可在原标签对应的 Actions 运行重试，已发布的 Release 不会被工作流覆盖。
