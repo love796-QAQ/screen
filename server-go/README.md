@@ -6,7 +6,32 @@ Gateway persistence and administrator binding to a canteen.
 See [VALIDATION.md](VALIDATION.md) for tested artifacts, deployment boundaries,
 and remaining release blockers.
 
-## Docker Compose
+## Online deployment
+
+Download `docker-compose.yml` from the desired `server-v…` Release and place it
+in the deployment directory. It already references that release's GHCR image
+and contains the database schema for fresh installations. Docker Compose 2.23.1
+or later is required for the inline schema.
+
+Create a `.env` beside it on the first deployment. Set `POSTGRES_PASSWORD` to
+a URL-safe secret, for example the output of `openssl rand -hex 24`. Set
+`SSH_SECRET_KEY`, `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` as
+described in `.env.example`. Keep the same database password, SSH secret key
+and Compose project name on upgrades so the existing volumes and saved SSH
+identities remain usable.
+
+```sh
+docker compose pull
+docker compose up -d --wait
+curl --fail http://127.0.0.1:18080/healthz
+```
+
+For an upgrade, replace the Compose file with the one from the desired release
+and run the same commands. For an air-gapped host, use the offline bundle below.
+In Actions, the Server Docker image workflow's `offline_bundle` option
+generates that bundle on demand.
+
+## Docker Compose for local development
 
 From this directory run `docker compose up -d --build`. PostgreSQL is
 initialised from `../server/db/schema.sql`; Redis is included for health and
