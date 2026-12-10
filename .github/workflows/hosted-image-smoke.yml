@@ -36,7 +36,7 @@ jobs:
           ) > "$RUNNER_TEMP/screen-disk.log" &
           monitor=$!
           trap 'kill "$monitor" 2>/dev/null || true' EXIT
-          docker run --rm --privileged \
+          docker run --rm --interactive --privileged \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
             --workdir /workspace debian:13 bash -se <<'DEBIAN'
           set -o pipefail
@@ -57,6 +57,9 @@ jobs:
           sha256sum screen-kiosk-offline-installer-amd64.iso screen-kiosk-pxe-amd64.tar.gz > screen-terminal-SHA256SUMS
           sha256sum -c screen-terminal-SHA256SUMS
           DEBIAN
+          test -s screen-kiosk-offline-installer-amd64.iso
+          test -s screen-kiosk-pxe-amd64.tar.gz
+          sha256sum -c screen-terminal-SHA256SUMS
       - name: Report minimum available disk space
         if: always()
         run: |

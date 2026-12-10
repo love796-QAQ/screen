@@ -8,7 +8,10 @@ shift 3
 repo=${GITHUB_REPOSITORY:?}
 
 for asset in "$@"; do
-  test -s "$asset"
+  if [[ ! -s "$asset" ]]; then
+    echo "::error::Missing or empty Release asset: $asset"
+    exit 1
+  fi
 done
 
 draft=$(gh release list --repo "$repo" --limit 1000 --json tagName,isDraft \
