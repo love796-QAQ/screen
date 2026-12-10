@@ -1,46 +1,99 @@
-name: Server Docker bundle
+name: Server Docker image
 on:
   push:
     branches: [main]
     paths:
       - 'server-go/**'
       - 'server/db/schema.sql'
-      - 'agent/**'
       - '.github/scripts/upload-release-draft.sh'
       - '.github/workflows/server-docker.yml'
     tags: ['server-v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing server tag to publish to GHCR and update its draft (optional)'
+        type: string
+      offline_bundle:
+        description: 'Also build the optional offline bundle as an Actions artifact'
+        type: boolean
+        default: false
 permissions:
   contents: write
+  packages: write
 concurrency:
-  group: server-docker-${{ github.ref }}
+  group: server-docker-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 jobs:
-  bundle:
+  image:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Validate version and build the server image
+        run: |
+          if [[ -n "$RELEASE_TAG" ]]; then
+            version=$(sed -nE 's/^const serverVersion = "([^"]+)"$/\1/p' server-go/cmd/server/version.go)
+            test "$RELEASE_TAG" = "server-v$version"
+            git diff --quiet "refs/tags/$RELEASE_TAG" HEAD -- server-go/Dockerfile server-go/cmd server-go/web server-go/go.mod server-go/go.sum server-go/update-storage server/db/schema.sql
+          fi
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t remote-ops-server:updated server-go
+      - name: Prepare and test standalone Compose
+        run: |
+          python3 - "$RUNNER_TEMP/docker-compose.yml" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          template = Path('server-go/docker-compose.online.yml.in').read_text()
+          sql = Path('server/db/schema.sql').read_text().replace('$', '$$')
+          schema = '\n'.join('      ' + line if line else '' for line in sql.splitlines())
+          Path(sys.argv[1]).write_text(template.replace('@@SERVER_IMAGE@@', 'remote-ops-server:updated').replace('@@SCHEMA@@', schema))
+          PYTHON
+          export SSH_SECRET_KEY=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+          export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          compose=(docker compose -p screen-ci -f "$RUNNER_TEMP/docker-compose.yml")
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --wait
+          curl --retry 20 --retry-all-errors --retry-delay 2 --fail --silent http://127.0.0.1:18080/healthz \
+            | jq -e '.ok and .postgres and .redis'
+      - name: Push GHCR image and attach Compose to Release draft
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-server:${RELEASE_TAG#server-}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag remote-ops-server:updated "$image"
+          docker push "$image"
+          docker buildx imagetools inspect "$image"
+          sed -i "s|remote-ops-server:updated|$image|" "$RUNNER_TEMP/docker-compose.yml"
+          cd "$RUNNER_TEMP"
+          sha256sum docker-compose.yml > docker-compose.yml.sha256
+          bash "$GITHUB_WORKSPACE/.github/scripts/upload-release-draft.sh" "$RELEASE_TAG" \
+            "Server ${RELEASE_TAG#server-}" \
+            "Online deployment with Docker Compose. Server image: $image" \
+            docker-compose.yml docker-compose.yml.sha256
       - uses: actions/setup-go@v5
+        if: inputs.offline_bundle
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
-      - name: Build offline Docker bundle
+      - name: Build optional offline bundle
+        if: inputs.offline_bundle
         run: |
           sh agent/build.sh
-          sh server-go/build-offline-bundle.sh "$RUNNER_TEMP/remote-ops-offline"
-          (cd "$RUNNER_TEMP/remote-ops-offline" && sha256sum -c SHA256SUMS --quiet)
-      - name: Package and verify the bundle
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/server-v')
-        run: |
+          REMOTE_OPS_SERVER_IMAGE=remote-ops-server:updated sh server-go/build-offline-bundle.sh "$RUNNER_TEMP/remote-ops-offline"
           cd "$RUNNER_TEMP"
+          (cd remote-ops-offline && sha256sum -c SHA256SUMS --quiet)
           tar -czf remote-ops-offline.tar.gz remote-ops-offline
           sha256sum remote-ops-offline.tar.gz > remote-ops-offline.tar.gz.sha256
-          sha256sum -c remote-ops-offline.tar.gz.sha256
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: inputs.offline_bundle
         with:
           name: remote-ops-offline
           path: |
@@ -49,13 +102,3 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      - name: Upload server Release draft
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/server-v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          bash .github/scripts/upload-release-draft.sh "$GITHUB_REF_NAME" \
-            "Server ${GITHUB_REF_NAME#server-}" \
-            'Docker Compose offline deployment bundle. Verify the accompanying SHA-256 before deployment.' \
-            "$RUNNER_TEMP/remote-ops-offline.tar.gz" \
-            "$RUNNER_TEMP/remote-ops-offline.tar.gz.sha256"

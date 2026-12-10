@@ -1,0 +1,58 @@
+name: remote-ops
+services:
+  server:
+    image: "@@SERVER_IMAGE@@"
+    restart: unless-stopped
+    ports:
+      - "${REMOTE_OPS_HOST_PORT:-18080}:18080"
+    environment:
+      LISTEN_ADDR: ":18080"
+      DATABASE_URL: postgres://remote_ops:${POSTGRES_PASSWORD:?set the URL-safe POSTGRES_PASSWORD in .env}@postgres:5432/remote_ops?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      SSH_SECRET_KEY: ${SSH_SECRET_KEY:?set SSH_SECRET_KEY in .env}
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      TERMINAL_UPDATE_STORAGE_DIR: /updates
+      TERMINAL_UPDATE_PUBLIC_KEY: ${TERMINAL_UPDATE_PUBLIC_KEY:-QttereC7zKSgb78/9wC4iltPOzWmUVXHLo5+Ii/9I3w=}
+    volumes:
+      - terminalupdates:/updates
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: remote_ops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: remote_ops
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    configs:
+      - source: database_schema
+        target: /docker-entrypoint-initdb.d/001-schema.sql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "remote_ops", "-d", "remote_ops"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  terminalupdates:
+  pgdata:
+  redisdata:
+configs:
+  database_schema:
+    content: |
+@@SCHEMA@@
