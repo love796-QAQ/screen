@@ -445,6 +445,9 @@ button:disabled { cursor:default; }
 .clock-extra { margin-top:14px; color:var(--muted); font-size:12px; }
 .clock-extra summary { cursor:pointer; padding:3px 0; }
 .clock-extra .clock-details { display:grid; gap:7px; padding:10px 0; margin-top:4px; }
+.clock-ntp-form { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; gap:8px; margin-top:8px; }
+.clock-ntp-form label { grid-column:1 / -1; margin:0; }
+.clock-ntp-form input { min-width:0; }
 .address-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 16px; }
 .address-field { min-width:0; }
 .choice-native { position:absolute !important; width:1px !important; height:1px !important; min-height:0 !important; padding:0 !important; margin:0 !important; opacity:0; pointer-events:none; clip-path:inset(50%); }

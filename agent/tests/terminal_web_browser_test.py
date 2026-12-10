@@ -421,7 +421,7 @@ class TerminalBrowserTest(unittest.TestCase):
                            if fail else route.continue_())
             page.goto(self.url + '#page=maintenance')
             page.locator('#updateAvailable').filter(has_text='1.2.0').wait_for()
-            page.locator('#clockNtpState').filter(has_text='NTP 已同步').wait_for()
+            page.locator('#clockNtpState').filter(has_text='系统时钟已同步').wait_for()
             self.assertTrue(page.locator('#installUpdate').is_enabled())
             fail = True
             page.locator('#updateBadge').filter(has_text='状态未知').wait_for(timeout=9000)
@@ -1251,11 +1251,11 @@ class TerminalBrowserTest(unittest.TestCase):
                 self.assertTrue(page.locator('#syncClock').is_enabled())
                 if width == 1366:
                     Handler.device_ntp_synchronized = True
-                    page.locator('#clockNtpState').filter(has_text='NTP 已同步').wait_for(timeout=8000)
+                    page.locator('#clockNtpState').filter(has_text='系统时钟已同步').wait_for(timeout=8000)
                 page.locator('#syncNtp').click()
                 page.locator('#clockStatus').filter(has_text='已通过 NTP 校准').wait_for()
                 self.assertEqual([body for endpoint, body in POSTS if endpoint == 'time'][-1], {'source': 'ntp'})
-                self.assertIn('已与 NTP 同步', page.locator('#clockNtpSync').text_content())
+                self.assertIn('系统时钟：已同步', page.locator('#clockNtpSync').text_content())
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
                 page.route('**/api/v1/terminal/time', lambda route: route.fulfill(status=503, content_type='text/plain; charset=utf-8', body='校时服务不可用') if route.request.method == 'POST' else route.continue_())
                 page.locator('#syncNtp').click()

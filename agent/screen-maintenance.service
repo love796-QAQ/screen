@@ -13,6 +13,7 @@ RuntimeDirectory=screen-maintenance
 RuntimeDirectoryMode=0750
 StateDirectory=screen-maintenance
 StateDirectoryMode=0700
+ConfigurationDirectory=systemd/timesyncd.conf.d
 ExecStart=/usr/bin/python3 /usr/local/lib/screen-maintenance.py
 Restart=on-failure
 RestartSec=5

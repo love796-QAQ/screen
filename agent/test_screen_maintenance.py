@@ -14,6 +14,28 @@ spec.loader.exec_module(maintenance)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_ntp_server_saves_only_one_valid_address(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ntp.conf'
+            with patch.object(maintenance, 'NTP_CONFIG', path), patch.object(subprocess, 'run') as run:
+                for value in ('https://ntp.example.org', 'ntp.example.org pool.example.org', 'x\nNTP=y'):
+                    with self.assertRaises(ValueError):
+                        maintenance.set_ntp_server(value)
+                run.assert_not_called()
+                maintenance.set_ntp_server('172.21.96.8')
+                self.assertEqual(path.read_text(), '[Time]\nNTP=\nNTP=172.21.96.8\n')
+
+    def test_ntp_server_restores_previous_configuration_on_restart_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ntp.conf'
+            path.write_text('[Time]\nNTP=previous.example.org\n')
+            with patch.object(maintenance, 'NTP_CONFIG', path), patch.object(
+                subprocess, 'run', side_effect=[subprocess.CalledProcessError(1, 'systemctl'), None]
+            ):
+                with self.assertRaisesRegex(RuntimeError, '已恢复原配置'):
+                    maintenance.set_ntp_server('new.example.org')
+            self.assertEqual(path.read_text(), '[Time]\nNTP=previous.example.org\n')
+
     def test_interface_arp_policy_is_idempotent_and_preserves_stricter_values(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

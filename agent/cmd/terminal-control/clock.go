@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,8 +13,6 @@ import (
 	"sync"
 	"time"
 )
-
-const defaultNTPServer = "ntp.aliyun.com"
 
 var clockMu sync.Mutex
 var clockCommand = runClockCommand
@@ -24,6 +24,10 @@ type clockStatus struct {
 	NTPEnabled      bool   `json:"ntpEnabled"`
 	NTPSynchronized bool   `json:"ntpSynchronized"`
 	NTPServer       string `json:"ntpServer"`
+	// These fields describe the server selected by timesyncd. The kernel
+	// synchronization flag does not prove that this server has responded.
+	NTPServerName    string `json:"ntpServerName"`
+	NTPServerAddress string `json:"ntpServerAddress"`
 }
 
 func runClockCommand(ctx context.Context, program string, args ...string) ([]byte, error) {
@@ -32,7 +36,7 @@ func runClockCommand(ctx context.Context, program string, args ...string) ([]byt
 
 func readClockStatus(ctx context.Context) (clockStatus, error) {
 	output, err := clockCommand(ctx, "/usr/bin/timedatectl", "--no-pager", "show", "-p", "Timezone", "-p", "NTP", "-p", "NTPSynchronized")
-	status := clockStatus{UnixMillis: time.Now().UnixMilli(), NTPServer: defaultNTPServer}
+	status := clockStatus{UnixMillis: time.Now().UnixMilli()}
 	if err != nil {
 		return status, err
 	}
@@ -55,7 +59,85 @@ func readClockStatus(ctx context.Context) (clockStatus, error) {
 	if !ntpKnown {
 		return status, errors.New("NTP service state unavailable")
 	}
+	if servers, err := clockCommand(ctx, "/usr/bin/timedatectl", "--no-pager", "show-timesync", "-p", "SystemNTPServers", "-p", "ServerName", "-p", "ServerAddress"); err == nil {
+		for _, line := range strings.Split(string(servers), "\n") {
+			key, value, _ := strings.Cut(line, "=")
+			switch key {
+			case "SystemNTPServers":
+				status.NTPServer = strings.TrimSpace(value)
+			case "ServerName":
+				status.NTPServerName = strings.TrimSpace(value)
+			case "ServerAddress":
+				status.NTPServerAddress = strings.TrimSpace(value)
+			}
+		}
+	}
+	if status.NTPServer == "" {
+		if config, err := clockCommand(ctx, "/usr/bin/systemd-analyze", "--no-pager", "cat-config", "systemd/timesyncd.conf"); err == nil {
+			status.NTPServer = configuredNTPServers(string(config))
+		}
+	}
 	return status, nil
+}
+
+// cat-config emits the main file and effective drop-ins in application order.
+// NTP= appends to the list unless the assignment is empty, which clears it.
+func configuredNTPServers(config string) string {
+	var servers []string
+	var continued string
+	inTimeSection := false
+	for _, raw := range strings.Split(config, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "# /") && continued == "" {
+			inTimeSection = false
+		}
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		line = continued + line
+		if prefix, ok := strings.CutSuffix(line, "\\"); ok {
+			continued = prefix + " "
+			continue
+		}
+		continued = ""
+		if strings.HasPrefix(line, "[") {
+			inTimeSection = line == "[Time]"
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !inTimeSection || !ok || strings.TrimSpace(key) != "NTP" {
+			continue
+		}
+		if fields := strings.Fields(value); len(fields) == 0 {
+			servers = nil
+		} else {
+			servers = append(servers, fields...)
+		}
+	}
+	return strings.Join(servers, " ")
+}
+
+func saveNTPServer(w http.ResponseWriter, ctx context.Context, server string) {
+	payload, _ := json.Marshal(map[string]string{"server": server})
+	response, err := maintenanceRequest(ctx, http.MethodPost, "/ntp-server", payload)
+	if err != nil {
+		http.Error(w, "无法连接校时配置服务", http.StatusServiceUnavailable)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		http.Error(w, strings.TrimSpace(string(message)), response.StatusCode)
+		return
+	}
+	status, err := readClockStatus(ctx)
+	if err != nil {
+		http.Error(w, "服务器已保存，暂时无法读取同步状态", http.StatusServiceUnavailable)
+		return
+	}
+	status.NTPServer = server
+	w.Header().Set("Cache-Control", "no-store")
+	jsonReply(w, status)
 }
 
 func timedateCall(ctx context.Context, method, signature string, args ...string) error {
@@ -147,17 +229,21 @@ func (s *service) clock(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		UnixMillis int64  `json:"unixMillis"`
 		Source     string `json:"source,omitempty"`
+		NTPServer  string `json:"ntpServer,omitempty"`
 	}
 	if decodeJSON(w, r, &body) != nil {
 		return
 	}
 	// Never validate against the device clock: repairing a large offset is the point.
 	retryNTP := body.Source == "ntp"
-	if (body.Source != "" && !retryNTP) || (retryNTP && body.UnixMillis != 0) {
+	setNTPServer := body.Source == "ntp-server"
+	if (body.Source != "" && !retryNTP && !setNTPServer) ||
+		((retryNTP || setNTPServer) && body.UnixMillis != 0) ||
+		(!setNTPServer && body.NTPServer != "") {
 		http.Error(w, "校时来源无效", http.StatusBadRequest)
 		return
 	}
-	if !retryNTP && (body.UnixMillis < 946684800000 || body.UnixMillis >= 4102444800000) {
+	if !retryNTP && !setNTPServer && (body.UnixMillis < 946684800000 || body.UnixMillis >= 4102444800000) {
 		http.Error(w, "当前手机或电脑时间无效，请先检查其系统时间", http.StatusBadRequest)
 		return
 	}
@@ -166,6 +252,10 @@ func (s *service) clock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clockMu.Unlock()
+	if setNTPServer {
+		saveNTPServer(w, ctx, strings.TrimSpace(body.NTPServer))
+		return
+	}
 	// Do not jump the wall clock halfway through a network rollback transaction.
 	networkState.Lock()
 	loadNetworkPendingLocked()

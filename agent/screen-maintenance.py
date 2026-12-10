@@ -18,6 +18,7 @@ import signal
 import socket
 import socketserver
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -43,6 +44,7 @@ WIFI_LAST_CONNECTED = ''
 WIFI_FAILURE = Path('/var/lib/screen-kiosk/wifi-failed')
 NETWORK_PENDING = Path('/var/lib/screen-kiosk/network-pending.json')
 NETWORK_GATE = Path('/var/lib/screen-kiosk/network-operation.lock')
+NTP_CONFIG = Path('/etc/systemd/timesyncd.conf.d/99-screen-ntp.conf')
 BOOT_ID_FILE = Path('/proc/sys/kernel/random/boot_id')
 AUTO = True
 DEADLINE = threading.local()
@@ -1067,6 +1069,55 @@ def stop_manual_hotspot():
         raise RuntimeError('关闭热点失败，维护热点已恢复') from error
 
 
+def set_ntp_server(server):
+    if not isinstance(server, str) or not 1 <= len(server) <= 254:
+        raise ValueError('请输入一个 NTP 服务器的 IP 地址或主机名')
+    try:
+        ipaddress.ip_address(server)
+        valid = '%' not in server
+    except ValueError:
+        labels = server.removesuffix('.').split('.')
+        valid = all(re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', label)
+                    for label in labels)
+    if not valid:
+        raise ValueError('请输入一个 NTP 服务器的 IP 地址或主机名')
+
+    def replace_config(data):
+        with tempfile.NamedTemporaryFile(dir=NTP_CONFIG.parent, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(data)
+                output.flush()
+                os.fchmod(output.fileno(), 0o644)
+                os.fsync(output.fileno())
+                temporary.replace(NTP_CONFIG)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def reload_timesync():
+        subprocess.run(['/usr/bin/systemctl', 'try-restart', 'systemd-timesyncd.service'],
+                       check=True, capture_output=True, timeout=7)
+
+    try:
+        previous = NTP_CONFIG.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    replace_config(f'[Time]\nNTP=\nNTP={server}\n'.encode('ascii'))
+    try:
+        reload_timesync()
+    except (subprocess.SubprocessError, OSError) as error:
+        try:
+            if previous is None:
+                NTP_CONFIG.unlink()
+            else:
+                replace_config(previous)
+            reload_timesync()
+        except (subprocess.SubprocessError, OSError) as rollback_error:
+            logging.exception('could not restore NTP settings')
+            raise RuntimeError('应用新服务器失败，无法确认原配置已恢复') from rollback_error
+        raise RuntimeError('无法应用新服务器，已恢复原配置') from error
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -1088,6 +1139,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         value = LAST_STATUS
                     else:
                         value = dict(LAST_STATUS or {}, changing=True)
+            elif write and self.path == '/ntp-server':
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 1024:
+                    raise ValueError('无效参数')
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or set(payload) != {'server'}:
+                    raise ValueError('无效参数')
+                with network_gate() as owned:
+                    if not owned or network_change_pending():
+                        raise NetworkBusy('设备正在切换网络，请稍后重试')
+                    set_ntp_server(payload['server'])
+                value = {'saved': True}
             elif write and self.path in ('/start', '/stop', '/credentials', '/recover'):
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 <= length <= 1024:

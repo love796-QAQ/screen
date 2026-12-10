@@ -37,6 +37,38 @@ func TestClockPermissionsAndSameOrigin(t *testing.T) {
 	}
 }
 
+func TestClockReadsEffectiveNTPConfigurationWhenServiceIsStopped(t *testing.T) {
+	oldCommand := clockCommand
+	t.Cleanup(func() { clockCommand = oldCommand })
+	clockCommand = func(_ context.Context, program string, args ...string) ([]byte, error) {
+		switch {
+		case program == "/usr/bin/timedatectl" && args[1] == "show":
+			return []byte("Timezone=Asia/Shanghai\nNTP=no\nNTPSynchronized=no\n"), nil
+		case program == "/usr/bin/timedatectl":
+			return nil, errors.New("timesyncd is stopped")
+		case program == "/usr/bin/systemd-analyze":
+			return []byte("# /etc/systemd/timesyncd.conf\n[Time]\nNTP=ntp.aliyun.com\n"), nil
+		default:
+			t.Fatalf("unexpected command: %s %v", program, args)
+			return nil, nil
+		}
+	}
+	status, err := readClockStatus(context.Background())
+	if err != nil || status.NTPEnabled || status.NTPServer != "ntp.aliyun.com" || status.NTPServerName != "" {
+		t.Fatalf("got %+v, %v", status, err)
+	}
+}
+
+func TestConfiguredNTPServersHonorsDropInOrderAndReset(t *testing.T) {
+	config := "# /etc/systemd/timesyncd.conf\n[Time]\nNTP=ntp.aliyun.com\n" +
+		"# /etc/systemd/timesyncd.conf.d/10-extra.conf\n[Time]\nNTP=ntp.example.org\n" +
+		"# /etc/systemd/timesyncd.conf.d/99-screen-ntp.conf\n[Time]\nNTP=\nNTP=172.21.96.8 \\\n# comment\n 172.21.96.9\n" +
+		"[Other]\nNTP=ignored.example.org\n"
+	if got := configuredNTPServers(config); got != "172.21.96.8 172.21.96.9" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestClockSyncRestoresNTPAndUsesBrowserEpoch(t *testing.T) {
 	for _, setFails := range []bool{false, true} {
 		t.Run(strconv.FormatBool(setFails), func(t *testing.T) {
@@ -49,6 +81,9 @@ func TestClockSyncRestoresNTPAndUsesBrowserEpoch(t *testing.T) {
 			var micros int64
 			clockCommand = func(_ context.Context, program string, args ...string) ([]byte, error) {
 				if program == "/usr/bin/timedatectl" {
+					if args[1] == "show-timesync" {
+						return []byte("SystemNTPServers=172.21.96.8\nServerName=172.21.96.8\nServerAddress=172.21.96.8\n"), nil
+					}
 					return []byte("Timezone=Asia/Shanghai\nNTP=yes\nNTPSynchronized=no\n"), nil
 				}
 				call := strings.Join(args, " ")
@@ -87,7 +122,7 @@ func TestClockSyncRestoresNTPAndUsesBrowserEpoch(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
 					t.Fatal(err)
 				}
-				if !status.NTPEnabled || status.NTPSynchronized || status.NTPServer != defaultNTPServer {
+				if !status.NTPEnabled || status.NTPSynchronized || status.NTPServer != "172.21.96.8" || status.NTPServerAddress != "172.21.96.8" {
 					t.Fatalf("misleading sync status: %#v", status)
 				}
 			}
@@ -142,6 +177,9 @@ func TestClockRetryNTPRequiresNewSynchronization(t *testing.T) {
 	var calls []string
 	clockCommand = func(_ context.Context, program string, args ...string) ([]byte, error) {
 		if program == "/usr/bin/timedatectl" {
+			if args[1] == "show-timesync" {
+				return []byte("SystemNTPServers=172.21.96.8\n"), nil
+			}
 			return []byte("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized=yes\n"), nil
 		}
 		call := strings.Join(args, " ")

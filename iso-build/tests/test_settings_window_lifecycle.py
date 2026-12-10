@@ -313,11 +313,40 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
                 run.assert_not_called()
             window.destroy(); parent.destroy()
 
-    def test_local_version_only_displays_the_shared_terminal_version(self):
+    def test_local_system_information_uses_shared_ntp_settings(self):
         owner = settings.Settings()
-        with patch.object(builtins, 'open', return_value=io.StringIO('v1.1.1\nagent=1.1.1\ninstall-mode=offline-or-pxe\n')), patch.object(settings, 'InfoWindow') as info:
-            owner.show_info('version')
-            self.assertEqual(info.call_args.args[2], 'v1.1.1')
+        value = {'ntpEnabled': True, 'ntpSynchronized': True, 'ntpServer': 'ntp.example.org',
+                 'ntpServerName': 'ntp.example.org', 'ntpServerAddress': '192.0.2.1'}
+        with patch.object(builtins, 'open', return_value=io.StringIO('v1.1.6\nagent=1.1.6\n')), \
+                patch.object(settings.threading, 'Thread') as thread, patch.object(settings.GLib, 'idle_add') as idle, \
+                patch.object(settings, 'terminal_network_request', return_value=value) as request:
+            page = owner.show_info('version')
+            self.assertEqual(page.get_title(), '系统信息')
+            self.assertIs(owner.get_focus(), owner.close_button)
+            self.assertEqual(page.get_children()[0].get_children()[1].get_text(), '终端版本：v1.1.6')
+            thread.call_args.kwargs['target']()
+            request.assert_called_with('time', None, timeout=6)
+            callback, *args = idle.call_args.args
+            callback(*args)
+            self.assertEqual(page.configured.get_text(), '配置的 NTP 服务器：ntp.example.org')
+            self.assertEqual(page.current.get_text(), '当前校时目标：ntp.example.org · 192.0.2.1')
+            self.assertIs(owner.get_focus(), owner.close_button)
+            page.server.set_text('172.21.96.8')
+            page.save()
+            thread.call_args.kwargs['target']()
+            request.assert_called_with('time', {'source': 'ntp-server', 'ntpServer': '172.21.96.8'}, timeout=23)
+            self.assertFalse(page.save_button.get_sensitive())
+        owner.destroy()
+
+    def test_platform_address_does_not_grab_initial_focus(self):
+        owner = settings.Settings()
+        owner.show_all()
+        owner.activate(None, 'maintenance')
+        page = settings.ServerConfigWindow(owner.active_page())
+        page.show_all()
+        self.assertIs(owner.get_focus(), owner.back_button)
+        page.entry.grab_focus()
+        self.assertIs(owner.get_focus(), page.entry)
         owner.destroy()
 
     def tearDown(self):

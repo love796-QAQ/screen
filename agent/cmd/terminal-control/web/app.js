@@ -208,7 +208,8 @@
     setVisible($('hotspotCard'), caps.manage);
     setVisible($('wifiParameters'), caps.manage);
     setVisible($('ethernetConfig'), caps.manage);
-    setBusy([$('syncNtp'), $('syncClock')], !caps.manage || clockBusy);
+    setVisible($('ntpServerForm'), caps.manage);
+    setBusy([$('syncNtp'), $('syncClock'), $('saveNtpServer'), $('ntpServerInput')], !caps.manage || clockBusy);
     document.querySelectorAll('[data-key], [data-scroll]').forEach((button) => { button.disabled = !caps.input; });
 
     for (const button of document.querySelectorAll('.nav-item')) {
@@ -682,11 +683,18 @@
     $('deviceTimezone').textContent = state.timezone ? `时区：${state.timezone}` : '时区：未提供';
     $('browserClock').textContent = formatClock(Date.now());
     $('clockNtpEnabled').textContent = `NTP：${state.ntpEnabled ? '已启用' : '未启用'}`;
-    $('clockNtpSync').textContent = `同步状态：${state.ntpSynchronized ? '已与 NTP 同步' : '尚未与 NTP 同步'}`;
-    $('clockNtpServer').textContent = `默认 NTP 服务器：${state.ntpServer || '未提供'}`;
+    $('clockNtpSync').textContent = `系统时钟：${state.ntpSynchronized ? '已同步' : '尚未同步'}`;
+    $('clockNtpServer').textContent = `配置的 NTP 服务器：${state.ntpServer || '未提供'}`;
+    const source = [state.ntpServerName, state.ntpServerAddress].filter((value, index, values) => value && values.indexOf(value) === index).join(' · ');
+    $('clockNtpSource').textContent = `当前校时目标：${source || '尚未选择'}`;
+    const input = $('ntpServerInput');
+    if (input.value === input.defaultValue) {
+      const configured = (state.ntpServer || '').trim();
+      input.value = input.defaultValue = /\s/.test(configured) ? '' : configured;
+    }
     const badge = $('clockNtpState');
-    badge.textContent = state.ntpSynchronized ? 'NTP 已同步' : (state.ntpEnabled ? 'NTP 尚未同步' : 'NTP 未启用');
-    badge.classList.toggle('is-synced', !!state.ntpSynchronized);
+    badge.textContent = state.ntpEnabled ? (state.ntpSynchronized ? '系统时钟已同步' : '系统时钟尚未同步') : 'NTP 未启用';
+    badge.classList.toggle('is-synced', !!(state.ntpEnabled && state.ntpSynchronized));
   }
   async function refreshClock() {
     if (!['network', 'maintenance'].includes(activePage) || document.visibilityState !== 'visible' || clockBusy || clockReadInFlight) return;
@@ -702,28 +710,35 @@
       $('deviceTimezone').textContent = '时区：未知';
       $('browserClock').textContent = formatClock(Date.now());
       $('clockNtpEnabled').textContent = 'NTP：状态未知';
-      $('clockNtpSync').textContent = '同步状态：未知';
-      $('clockNtpServer').textContent = '默认 NTP 服务器：暂无法读取';
+      $('clockNtpSync').textContent = '系统时钟：状态未知';
+      $('clockNtpServer').textContent = '配置的 NTP 服务器：暂无法读取';
+      $('clockNtpSource').textContent = '当前校时目标：暂无法读取';
       $('clockNtpState').textContent = '校时状态暂不可用';
       $('clockNtpState').classList.remove('is-synced');
     }
     finally { clockReadInFlight = false; }
   }
-  async function syncDeviceClock(useNtp) {
-    const button = $(useNtp ? 'syncNtp' : 'syncClock');
+  async function syncDeviceClock(mode) {
+    const saveServer = mode === 'ntp-server';
+    const useNtp = mode === 'ntp';
+    const button = $(saveServer ? 'saveNtpServer' : useNtp ? 'syncNtp' : 'syncClock');
     if (button.disabled || !caps.manage || clockBusy) return;
-    const buttons = [$('syncNtp'), $('syncClock')];
+    const buttons = [$('syncNtp'), $('syncClock'), $('saveNtpServer'), $('ntpServerInput')];
     const label = button.textContent;
     clockGeneration += 1;
     clockBusy = true;
     setBusy(buttons, true);
-    button.textContent = useNtp ? '等待 NTP 响应…' : '正在同步…';
+    button.textContent = saveServer ? '正在保存…' : useNtp ? '等待 NTP 响应…' : '正在同步…';
     message('clockStatus', '');
     try {
-      const body = useNtp ? { source: 'ntp' } : { unixMillis: Date.now() };
+      const input = $('ntpServerInput');
+      const body = saveServer ? { source: mode, ntpServer: input.value.trim() } :
+        useNtp ? { source: mode } : { unixMillis: Date.now() };
       const state = await request('time', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(35000) });
+      if (saveServer) input.value = input.defaultValue = state.ntpServer || '';
       showClockState(state);
-      message('clockStatus', useNtp ? '设备时间已通过 NTP 校准。' : '设备时间已按当前手机/电脑时间设置。');
+      message('clockStatus', saveServer ? 'NTP 服务器已保存。' :
+        useNtp ? '设备时间已通过 NTP 校准。' : '设备时间已按当前手机/电脑时间设置。');
     } catch (error) { message('clockStatus', error.message || '同步设备时间失败，请重试。', true); }
     finally {
       clockBusy = false;
@@ -731,8 +746,12 @@
       setBusy(buttons, !caps.manage);
     }
   }
-  $('syncNtp').addEventListener('click', () => syncDeviceClock(true));
-  $('syncClock').addEventListener('click', () => syncDeviceClock(false));
+  $('syncNtp').addEventListener('click', () => syncDeviceClock('ntp'));
+  $('syncClock').addEventListener('click', () => syncDeviceClock('manual'));
+  $('ntpServerForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    syncDeviceClock('ntp-server');
+  });
   function networkDeviceType(dev) {
     const kind = String(dev.type || dev.deviceType || '').toLowerCase();
     if (kind.includes('wifi') || kind.includes('wireless') || kind.includes('802-11')) return 'wifi';

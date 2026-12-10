@@ -23,7 +23,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11, GdkPixbuf, Gio, GLib, Gtk
+from gi.repository import Gdk, GdkX11, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 
 LOCK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#748195" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>'
@@ -1356,6 +1356,7 @@ class Settings(Gtk.Window):
         header.pack_start(title, True, True, 0)
         close = Gtk.Button(label="关闭"); close.connect('clicked', lambda *_: self.destroy())
         close.get_style_context().add_class('wifi-action')
+        self.close_button = close
         header.pack_end(close, False, False, 0)
         panel.pack_start(header, False, False, 0)
         body = Gtk.Box(spacing=16); panel.pack_start(body, True, True, 0)
@@ -1403,6 +1404,8 @@ class Settings(Gtk.Window):
         self.set_default(getattr(page, "default_widget", None))
         self.back_button.set_sensitive(isinstance(page.route_parent, SettingsPage))
         self.back_button.set_visible(isinstance(page.route_parent, SettingsPage))
+        if getattr(page, 'focus_navigation_on_show', False):
+            self.set_focus(self.back_button if self.back_button.get_visible() else self.close_button)
         # Nested pages share the header navigation, instead of repeating it
         # at the bottom of each form.
         if isinstance(page.route_parent, SettingsPage):
@@ -1504,12 +1507,7 @@ class Settings(Gtk.Window):
     def show_info(self, action):
         if action == 'status':
             return self.show_child('info_window', lambda: NetworkStatusWindow(self))
-        try:
-            with open('/var/lib/screen-kiosk/version', encoding='utf-8') as source:
-                text = source.readline().strip() or '版本信息不可用'
-        except OSError:
-            text = '版本信息不可用'
-        return self.show_child('info_window', lambda: InfoWindow(self, '系统版本', text))
+        return self.show_child('info_window', lambda: SystemInformationPage(self))
 
 
 class MaintenancePage(SettingsPage):
@@ -1529,7 +1527,7 @@ class MaintenancePage(SettingsPage):
             ('↑', '系统更新', '检查并安装应用新版本', lambda: SystemUpdatePage(self), 'green'),
             ('⇄', '运维平台', '设置服务端并查看连接状态', lambda: ServerConfigWindow(self), 'violet'),
             ('↻', '浏览器维护', '清理缓存并重新加载大屏', lambda: BrowserMaintenancePage(self), 'amber'),
-            ('i', '系统版本', '查看当前应用版本', self.version_page, ''),
+            ('i', '系统信息', '查看版本、时区和 NTP 校时', lambda: SystemInformationPage(self), ''),
         ]
         for index, (glyph_text, label, description, callback, color) in enumerate(options):
             button = Gtk.Button(); button.set_hexpand(True)
@@ -1550,13 +1548,156 @@ class MaintenancePage(SettingsPage):
             button.connect('clicked', lambda _button, factory=callback: factory().show_all())
             grid.attach(button, index % 2, index // 2, 1, 1)
 
-    def version_page(self):
+
+class SystemInformationPage(SettingsPage):
+    focus_navigation_on_show = True
+
+    def __init__(self, parent):
+        super().__init__()
+        self.set_transient_for(parent)
+        self.set_title('系统信息')
+        self.reading = False
+        self.action = None
+        self.poll_source = None
+        self.saved_input = ''
+        self.generation = 0
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel.get_style_context().add_class('dialog-panel')
+        self.add(panel)
+
+        def add_label(text, style='dialog-text'):
+            label = Gtk.Label(label=text)
+            label.set_xalign(0)
+            label.set_line_wrap(True)
+            label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_max_width_chars(46)
+            label.get_style_context().add_class(style)
+            panel.pack_start(label, False, False, 0)
+            return label
+
+        add_label('系统信息', 'dialog-title')
         try:
             with open('/var/lib/screen-kiosk/version', encoding='utf-8') as source:
-                text = source.readline().strip() or '版本信息不可用'
+                version = source.readline().strip() or '版本信息不可用'
         except OSError:
-            text = '版本信息不可用'
-        return InfoWindow(self, '系统版本', text)
+            version = '版本信息不可用'
+        add_label('终端版本：' + version)
+        panel.pack_start(Gtk.Separator(), False, False, 2)
+        self.clock = add_label('设备时间：读取中…')
+        self.timezone = add_label('时区：读取中…')
+        self.sync = add_label('NTP：读取中…')
+        self.configured = add_label('配置的 NTP 服务器：读取中…')
+        self.current = add_label('当前校时目标：读取中…')
+        label = add_label('NTP 服务器', 'form-label')
+        self.server = Gtk.Entry()
+        self.server.get_style_context().add_class('form-entry')
+        self.server.set_max_length(254)
+        self.server.set_width_chars(16)
+        self.server.set_placeholder_text('输入 IP 地址或主机名')
+        label.set_mnemonic_widget(self.server)
+        self.server.connect('activate', self.save)
+        panel.pack_start(self.server, False, False, 0)
+        self.message = add_label('', 'hint')
+        footer = Gtk.Box(spacing=10)
+        footer.set_halign(Gtk.Align.END)
+        self.save_button = Gtk.Button(label='保存服务器')
+        self.save_button.get_style_context().add_class('primary-button')
+        self.save_button.connect('clicked', self.save)
+        self.retry_button = Gtk.Button(label='立即尝试 NTP 同步')
+        self.retry_button.get_style_context().add_class('secondary-button')
+        self.retry_button.connect('clicked', lambda _button: self.request('ntp'))
+        footer.pack_start(self.retry_button, False, False, 0)
+        footer.pack_start(self.save_button, False, False, 0)
+        panel.pack_start(footer, False, False, 0)
+        self.connect('destroy', self.stop_poll)
+
+    def on_page_shown(self):
+        self.request()
+        if self.poll_source is None:
+            self.poll_source = GLib.timeout_add_seconds(3, self.poll)
+
+    def stop_poll(self, *_args):
+        if self.poll_source is not None:
+            GLib.source_remove(self.poll_source)
+            self.poll_source = None
+
+    def poll(self):
+        if self._page_destroyed or not self.get_visible():
+            self.poll_source = None
+            return False
+        self.request()
+        return True
+
+    def save(self, *_args):
+        server = self.server.get_text().strip()
+        if not server:
+            self.message.set_text('请输入一个 NTP 服务器的 IP 地址或主机名。')
+            return
+        self.request('ntp-server', server)
+
+    def request(self, action=None, server=None):
+        if self._page_destroyed or self.action or (self.reading and action is None):
+            return
+        if action:
+            self.action = action
+            self.generation += 1
+            for widget in (self.server, self.save_button, self.retry_button):
+                widget.set_sensitive(False)
+            self.message.set_text('正在保存…' if server else '等待 NTP 响应…')
+        else:
+            self.reading = True
+        body = None if not action else {'source': action}
+        if server:
+            body['ntpServer'] = server
+        generation = self.generation
+
+        def worker():
+            try:
+                value = terminal_network_request('time', body, timeout=23 if action else 6)
+                if not isinstance(value, dict):
+                    raise ValueError('终端服务返回了无效校时状态')
+            except (OSError, RuntimeError, ValueError) as error:
+                GLib.idle_add(self.finished, action, generation, None, str(error))
+            else:
+                GLib.idle_add(self.finished, action, generation, value, '')
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finished(self, action, generation, value, error):
+        if self._page_destroyed:
+            return False
+        if action:
+            self.action = None
+            for widget in (self.server, self.save_button, self.retry_button):
+                widget.set_sensitive(True)
+            self.message.set_text(error or ('NTP 服务器已保存。' if action == 'ntp-server' else '设备时间已通过 NTP 校准。'))
+        else:
+            self.reading = False
+            if self.action or self.generation != generation:
+                return False
+        if value is None:
+            if action is None:
+                self.sync.set_text('NTP：暂无法读取')
+                self.current.set_text('当前校时目标：暂无法读取')
+            return False
+        epoch = value.get('unixMillis')
+        date = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(epoch / 1000)) if isinstance(epoch, (int, float)) else '未提供'
+        self.clock.set_text('设备时间：' + date)
+        self.timezone.set_text('时区：' + (value.get('timezone') or '未提供'))
+        synchronized = value.get('ntpSynchronized')
+        enabled = value.get('ntpEnabled')
+        self.sync.set_text('NTP：' + ('已启用' if enabled else '未启用')
+                           + '　系统时钟：' + ('已同步' if synchronized else '尚未同步'))
+        configured = (value.get('ntpServer') or '').strip()
+        self.configured.set_text('配置的 NTP 服务器：' + (configured or '未提供'))
+        sources = dict.fromkeys(filter(None, (value.get('ntpServerName'), value.get('ntpServerAddress'))))
+        self.current.set_text('当前校时目标：' + (' · '.join(sources) if sources else '尚未选择'))
+        if action == 'ntp-server' or self.server.get_text() == self.saved_input:
+            self.saved_input = configured if len(configured.split()) == 1 else ''
+            if self.server.get_text() != self.saved_input:
+                self.server.set_text(self.saved_input)
+                self.server.set_position(-1)
+        return False
 
 
 class SystemUpdatePage(SettingsPage):
@@ -3858,6 +3999,7 @@ class NetworkMenu(SettingsPage):
 
 class ServerConfigWindow(SettingsPage):
     """Configure the central server URL without requiring a local backend."""
+    focus_navigation_on_show = True
     CONFIG_DIR = "/home/screen/.config/canteen-agent"
     CONFIG_FILE = CONFIG_DIR + "/server-url"
     AGENT_CONFIG_FILE = "/etc/canteen-agent/config.json"
@@ -3894,9 +4036,7 @@ class ServerConfigWindow(SettingsPage):
         self.entry.set_placeholder_text("例如：https://ops.example.edu.cn")
         self.entry.set_margin_top(7)
         self.entry.set_text(self.saved_address() or '')
-        # Keep the configured address visible without selecting the whole value
-        # when the dialog receives its initial focus.
-        GLib.idle_add(self.clear_entry_selection)
+        self.entry.set_position(-1)
         panel.pack_start(self.entry, False, False, 0)
         self.status = Gtk.Label(); self.status.set_xalign(0); self.status.set_line_wrap(False); self.status.set_use_markup(True); self.status.set_margin_top(15)
         self.status.get_style_context().add_class("network-note"); panel.pack_start(self.status, False, False, 0)
@@ -3914,11 +4054,6 @@ class ServerConfigWindow(SettingsPage):
         self._restart_error = ""
         self._status_timer = GLib.timeout_add(1200, self.check_save_result)
         self.connect("destroy", self.stop_status_timer)
-
-    def clear_entry_selection(self):
-        self.entry.select_region(0, 0)
-        self.entry.set_position(-1)
-        return False
 
     def saved_address(self):
         try:

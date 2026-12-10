@@ -124,10 +124,14 @@ class ServerConfigTests(unittest.TestCase):
         self.assertIn("重启失败", self.window.action_status.get_text())
 
     def test_cursor_goes_to_end_without_selection(self):
-        self.window.entry.set_text("http://192.168.1.218:18080")
-        self.window.clear_entry_selection()
-        self.assertEqual(self.window.entry.get_position(), len(self.window.entry.get_text()))
-        self.assertFalse(self.window.entry.get_selection_bounds())
+        address = "http://192.168.1.218:18080"
+        with patch.object(settings.ServerConfigWindow, 'saved_address', return_value=address):
+            reopened = settings.ServerConfigWindow()
+        try:
+            self.assertEqual(reopened.entry.get_position(), len(address))
+            self.assertFalse(reopened.entry.get_selection_bounds())
+        finally:
+            reopened.destroy()
 
 
 if __name__ == "__main__":
