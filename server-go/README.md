@@ -13,22 +13,20 @@ in the deployment directory. It already references that release's GHCR image
 and contains the database schema for fresh installations. Docker Compose 2.23.1
 or later is required for the inline schema.
 
-Copy the Release asset `online.env.example` to `.env` beside the Compose file
-on the first deployment. The same template is in `server-go/.env.online.example`.
-Replace the placeholders with deployment-specific values before starting. Keep the same database password, SSH secret key
-and Compose project name on upgrades so the existing volumes and saved SSH
-identities remain usable.
+Download `deploy-online.sh` alongside `docker-compose.yml`. The script uses
+Bash and OpenSSL.
 
 ```sh
-docker compose pull
-docker compose up -d --wait
-curl --fail http://127.0.0.1:18080/healthz
+bash deploy-online.sh
 ```
 
-For an upgrade, replace the Compose file with the one from the desired release
-and run the same commands. For an air-gapped host, use the offline bundle below.
-In Actions, the Server Docker image workflow's `offline_bundle` option
-generates that bundle on demand.
+On the first deployment the script prompts for the `admin` password and generates
+the database password and SSH encryption key in a private `.env` file.
+For an upgrade, replace the Compose file and script with the versions from the
+desired release, then run the same command. Keep the original `.env` and Compose
+project name so existing volumes and saved SSH identities remain usable.
+For manual configuration, the Release also includes `online.env.example`.
+Use the offline bundle below for an air-gapped host.
 
 ## Docker Compose for local development
 
