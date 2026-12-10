@@ -57,7 +57,7 @@ jobs:
           export COMPOSE_PROJECT_NAME=screen-ci
           compose=(docker compose --env-file "$RUNNER_TEMP/.env" -f "$RUNNER_TEMP/docker-compose.yml")
           trap 'if test -f "$RUNNER_TEMP/.env"; then "${compose[@]}" down -v; fi' EXIT
-          password='ci-"quote"-dollar$-backslash\'
+          password='Ci7-"quote"-dollar$-backslash\'
           printf '%s\n' "$password" "$password" | bash "$RUNNER_TEMP/deploy-online.sh"
           test "$(stat -c '%a' "$RUNNER_TEMP/.env")" = 600
           server=$("${compose[@]}" ps -q server)
@@ -68,6 +68,9 @@ jobs:
           test "$(sha256sum "$RUNNER_TEMP/.env")" = "$first_env"
           curl --retry 20 --retry-all-errors --retry-delay 2 --fail --silent http://127.0.0.1:18080/healthz \
             | jq -e '.ok and .postgres and .redis'
+          jq -n --arg password "$password" '{username:"admin",password:$password}' \
+            | curl --fail --silent --show-error -H 'Content-Type: application/json' \
+                --data-binary @- http://127.0.0.1:18080/api/v1/auth/login >/dev/null
       - name: Push GHCR image and attach Compose to Release draft
         if: env.RELEASE_TAG != ''
         env:

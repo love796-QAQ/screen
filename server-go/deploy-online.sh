@@ -28,6 +28,12 @@ if [[ ! -e .env && ! -L .env ]]; then
     exit 1
   fi
 
+  password_bytes=$(printf '%s' "$admin_password" | wc -c)
+  if ((password_bytes > 72)) || [[ ! "$admin_password" =~ [[:upper:]] || ! "$admin_password" =~ [[:lower:]] || ! "$admin_password" =~ [[:digit:]] || ! "$admin_password" =~ [[:punct:]] ]]; then
+    echo 'Use uppercase and lowercase letters, a digit, and a symbol. Maximum: 72 bytes.' >&2
+    exit 1
+  fi
+
   # Double-quoted Compose dotenv values need quoting and interpolation escapes.
   admin_password=${admin_password//\\/\\\\}
   admin_password=${admin_password//\"/\\\"}
