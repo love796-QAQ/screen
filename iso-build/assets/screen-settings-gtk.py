@@ -897,6 +897,22 @@ def close_window(window, *_args):
     return True
 
 
+SETTINGS_ACTION_GAP = 16
+
+
+def pack_settings_actions(panel, row, *, at_end=False):
+    # Include the container's own spacing so action rows have one consistent gap.
+    row.set_margin_top(max(0, SETTINGS_ACTION_GAP - panel.get_spacing()))
+    pack = panel.pack_end if at_end else panel.pack_start
+    pack(row, False, False, 0)
+
+
+def hide_empty_settings_label(label):
+    label.set_no_show_all(True)
+    label.set_visible(bool(label.get_text()))
+    label.connect("notify::label", lambda widget, _prop: widget.set_visible(bool(widget.get_text())))
+
+
 class SettingsPage(Gtk.Box):
     """A settings route: content belongs to the single Settings window."""
     scroll_page = True
@@ -1298,7 +1314,6 @@ class WebAccessWindow(SettingsPage):
         panel.pack_start(self.status, False, False, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(24)
         refresh = Gtk.Button(label="刷新地址")
         refresh.get_style_context().add_class("secondary-button")
         refresh.connect("clicked", self.refresh_addresses)
@@ -1307,7 +1322,7 @@ class WebAccessWindow(SettingsPage):
         close.connect("clicked", lambda *_: self.destroy())
         footer.pack_start(refresh, False, False, 0)
         footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.refresh_addresses()
 
     def on_key_press(self, _widget, event):
@@ -1561,7 +1576,7 @@ class SystemInformationPage(SettingsPage):
         self.poll_source = None
         self.saved_input = ''
         self.generation = 0
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         panel.get_style_context().add_class('dialog-panel')
         self.add(panel)
 
@@ -1597,7 +1612,6 @@ class SystemInformationPage(SettingsPage):
         label.set_mnemonic_widget(self.server)
         self.server.connect('activate', self.save)
         panel.pack_start(self.server, False, False, 0)
-        self.message = add_label('', 'hint')
         footer = Gtk.Box(spacing=10)
         footer.set_halign(Gtk.Align.END)
         self.save_button = Gtk.Button(label='保存服务器')
@@ -1608,8 +1622,14 @@ class SystemInformationPage(SettingsPage):
         self.retry_button.connect('clicked', lambda _button: self.request('ntp'))
         footer.pack_start(self.retry_button, False, False, 0)
         footer.pack_start(self.save_button, False, False, 0)
-        panel.pack_start(footer, False, False, 0)
+        pack_settings_actions(panel, footer)
+        self.message = add_label('', 'hint')
+        self.message.set_no_show_all(True)
         self.connect('destroy', self.stop_poll)
+
+    def show_message(self, message):
+        self.message.set_text(message)
+        self.message.set_visible(bool(message))
 
     def on_page_shown(self):
         self.request()
@@ -1631,7 +1651,7 @@ class SystemInformationPage(SettingsPage):
     def save(self, *_args):
         server = self.server.get_text().strip()
         if not server:
-            self.message.set_text('请输入一个 NTP 服务器的 IP 地址或主机名。')
+            self.show_message('请输入一个 NTP 服务器的 IP 地址或主机名。')
             return
         self.request('ntp-server', server)
 
@@ -1643,7 +1663,7 @@ class SystemInformationPage(SettingsPage):
             self.generation += 1
             for widget in (self.server, self.save_button, self.retry_button):
                 widget.set_sensitive(False)
-            self.message.set_text('正在保存…' if server else '等待 NTP 响应…')
+            self.show_message('正在保存…' if server else '等待 NTP 响应…')
         else:
             self.reading = True
         body = None if not action else {'source': action}
@@ -1670,7 +1690,7 @@ class SystemInformationPage(SettingsPage):
             self.action = None
             for widget in (self.server, self.save_button, self.retry_button):
                 widget.set_sensitive(True)
-            self.message.set_text(error or ('NTP 服务器已保存。' if action == 'ntp-server' else '设备时间已通过 NTP 校准。'))
+            self.show_message(error or ('NTP 服务器已保存。' if action == 'ntp-server' else '设备时间已通过 NTP 校准。'))
         else:
             self.reading = False
             if self.action or self.generation != generation:
@@ -1740,7 +1760,7 @@ class SystemUpdatePage(SettingsPage):
             if action == 'cancel': button.set_no_show_all(True)
             button.connect('clicked', lambda _button, task=action: self.request(task))
             self.buttons[action] = button; actions.pack_start(button, False, False, 0)
-        panel.pack_start(actions, False, False, 0)
+        pack_settings_actions(panel, actions)
         self.connect('destroy', self._on_destroy)
         GLib.idle_add(self.request)
 
@@ -1893,7 +1913,7 @@ class SystemUpdateConfirmPage(SettingsPage):
         cancel.connect('clicked', lambda *_: self.destroy()); actions.pack_start(cancel, False, False, 0)
         install = Gtk.Button(label='确认安装'); install.get_style_context().add_class('primary-button')
         install.connect('clicked', self._install); actions.pack_start(install, False, False, 0)
-        panel.pack_end(actions, False, False, 0)
+        pack_settings_actions(panel, actions, at_end=True)
 
     def _install(self, *_args):
         parent = self.route_parent
@@ -1952,11 +1972,11 @@ class UrlEditor(SettingsPage):
         self.error.set_xalign(0)
         self.error.set_margin_top(7)
         self.error.get_style_context().add_class("error-text")
+        hide_empty_settings_label(self.error)
         panel.pack_start(self.error, False, False, 0)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(22)
         cancel = Gtk.Button(label="取消")
         cancel.get_style_context().add_class("secondary-button")
         cancel.connect("clicked", lambda *_: self.destroy())
@@ -1965,7 +1985,7 @@ class UrlEditor(SettingsPage):
         save.connect("clicked", self.save)
         footer.pack_start(cancel, False, False, 0)
         footer.pack_start(save, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.set_default(save)
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
@@ -2328,7 +2348,7 @@ class PasswordEditor(Gtk.Box):
         self.connect_button = connect
         footer.pack_start(cancel, False, False, 0)
         footer.pack_start(connect, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
 
     def security_changed(self, *_args):
         self.secured = self.secured_button.get_active() and (not self.profile_uuid or self.replace_password)
@@ -2515,7 +2535,6 @@ class WifiChooser(SettingsPage):
         panel.pack_start(nearby_scroll, True, True, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(16)
         self.scan_button = Gtk.Button(label="重新扫描")
         self.scan_button.get_style_context().add_class("wifi-action")
         self.scan_button.connect("clicked", lambda *_: self.load_networks())
@@ -2530,7 +2549,7 @@ class WifiChooser(SettingsPage):
         close.get_style_context().add_class("wifi-action")
         close.connect("clicked", lambda *_: self.destroy())
         footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.saved_window = SavedWifiWindow(self)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.on_destroy)
@@ -2955,7 +2974,7 @@ class WifiChooser(SettingsPage):
         confirm.connect('clicked', accepted)
         actions.pack_start(cancel, False, False, 0)
         actions.pack_start(confirm, False, False, 0)
-        panel.pack_start(actions, False, False, 0)
+        pack_settings_actions(panel, actions)
         self.saved_window.show_inline(row, panel, cancel, _button)
 
     def activate_saved(self, _button, profile_uuid, name):
@@ -3211,7 +3230,6 @@ class SavedWifiWindow(SettingsPage):
         panel.pack_start(scroll, True, True, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(16)
         self.refresh_button = Gtk.Button(label="刷新")
         self.refresh_button.get_style_context().add_class("wifi-action")
         self.refresh_button.connect("clicked", lambda *_: chooser.load_networks(rescan=False))
@@ -3220,7 +3238,7 @@ class SavedWifiWindow(SettingsPage):
         close.get_style_context().add_class("wifi-action")
         close.connect("clicked", lambda *_: self.hide_manager())
         footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.connect("delete-event", self.on_delete)
         self.connect("destroy", self.on_destroy)
 
@@ -3369,10 +3387,10 @@ class NetworkConfigWindow(SettingsPage):
         self.error.set_xalign(0)
         self.error.set_margin_top(10)
         self.error.get_style_context().add_class("error-text")
+        hide_empty_settings_label(self.error)
         panel.pack_start(self.error, False, False, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer.set_halign(Gtk.Align.END)
-        footer.set_margin_top(22)
         cancel = Gtk.Button(label="取消")
         cancel.get_style_context().add_class("secondary-button")
         cancel.connect("clicked", lambda *_: self.destroy())
@@ -3381,7 +3399,7 @@ class NetworkConfigWindow(SettingsPage):
         save.connect("clicked", self.save)
         footer.pack_start(cancel, False, False, 0)
         footer.pack_start(save, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.set_default(save)
         self.connect("delete-event", close_window)
         self.connect("key-press-event", self.on_key_press)
@@ -3545,7 +3563,7 @@ class NetworkConfirmationWindow(SettingsPage):
         if not inline:
             close = Gtk.Button(label='返回'); close.connect('clicked', lambda *_: self.destroy()); close.get_style_context().add_class('wifi-action')
             footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.connect('destroy', lambda *_: setattr(self, '_closed', True))
         self.connect('delete-event', close_window)
         self.timer = 0
@@ -3727,13 +3745,13 @@ class HotspotWindow(SettingsPage):
             button.connect('clicked', lambda _button, task=action: self.request(task))
             button.set_sensitive(False)
             self.buttons[action] = button; actions.pack_start(button, False, False, 0)
-        panel.pack_start(actions, False, False, 0)
+        pack_settings_actions(panel, actions)
         footer = Gtk.Box(spacing=10); footer.set_halign(Gtk.Align.END)
         refresh = Gtk.Button(label='刷新'); refresh.connect('clicked', lambda *_: self.request())
         refresh.get_style_context().add_class('secondary-button'); footer.pack_start(refresh, False, False, 0)
         close = Gtk.Button(label='返回'); close.connect('clicked', lambda *_: self.destroy())
         close.get_style_context().add_class('primary-button'); footer.pack_start(close, False, False, 0)
-        panel.pack_end(footer, False, False, 0)
+        pack_settings_actions(panel, footer, at_end=True)
         self.connect('destroy', self.stop_status_polling)
         self.connect('delete-event', close_window)
         self.connect('key-press-event', lambda _widget, event: close_window(self) if event.keyval == Gdk.KEY_Escape else False)
@@ -4044,10 +4062,10 @@ class ServerConfigWindow(SettingsPage):
         self.action_status.set_margin_top(6)
         panel.pack_start(self.action_status, False, False, 0)
         self.refresh_status()
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10); footer.set_halign(Gtk.Align.END); footer.set_margin_top(22)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10); footer.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="返回"); cancel.get_style_context().add_class("secondary-button"); cancel.connect("clicked", lambda *_: self.destroy())
         save = Gtk.Button(label="保存"); save.get_style_context().add_class("primary-button"); save.connect("clicked", self.save)
-        footer.pack_end(save, False, False, 0); footer.pack_end(cancel, False, False, 0); panel.pack_end(footer, False, False, 0)
+        footer.pack_end(save, False, False, 0); footer.pack_end(cancel, False, False, 0); pack_settings_actions(panel, footer, at_end=True)
         self.connect("key-press-event", self.on_key_press); self.connect("delete-event", close_window)
         self._save_started = None
         self._restart = None
