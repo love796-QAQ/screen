@@ -51,3 +51,4 @@ iso-build/config/
 **/update-signing-private.key
 
 /server-go/tests/version-management-*.png
+/pxe-build/pxe-root/

@@ -1,0 +1,54 @@
+name: Hosted runner ISO and PXE smoke build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hosted-image-smoke
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify on Debian 13
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          (
+            while true; do
+              date -u
+              df -Pk "$GITHUB_WORKSPACE"
+              sleep 15
+            done
+          ) > "$RUNNER_TEMP/screen-disk.log" &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          docker run --rm --privileged \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            --workdir /workspace debian:13 bash -se <<'DEBIAN'
+          set -o pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y git golang-go live-build debootstrap xorriso isolinux syslinux-common \
+            shim-signed grub-efi-amd64-signed grub-efi-amd64-bin dosfstools mtools squashfs-tools python3 nftables util-linux ca-certificates
+          sh agent/build.sh
+          printf '\n' > iso-build/screen-kiosk-url.txt
+          sh iso-build/build.sh
+          sh iso-build/manual-package.sh
+          iso=iso-build/screen-kiosk-offline-installer-amd64.iso
+          sh iso-build/verify-iso.sh "$iso"
+          sh pxe-build/build-pxe.sh "$iso" '' /var/tmp/screen-pxe-release
+          (cd /var/tmp/screen-pxe-release && sha256sum -c SHA256SUMS)
+          tar -C /var/tmp -czf /workspace/screen-kiosk-pxe-amd64.tar.gz screen-pxe-release
+          sha256sum "$iso" screen-kiosk-pxe-amd64.tar.gz
+          DEBIAN
+      - name: Report minimum available disk space
+        if: always()
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          if test -s "$RUNNER_TEMP/screen-disk.log"; then
+            awk 'NF == 6 && $4 ~ /^[0-9]+$/ { if (!seen++ || $4 < min) min=$4 } END { if (seen) printf "Minimum sampled workspace space: %.2f GiB\n", min / 1048576 }' "$RUNNER_TEMP/screen-disk.log"
+          fi

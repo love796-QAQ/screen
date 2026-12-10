@@ -1,0 +1,44 @@
+name: Server Docker bundle
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server-go/**'
+      - 'server/db/schema.sql'
+      - 'agent/**'
+      - '.github/workflows/server-docker.yml'
+    tags: ['server-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Build offline Docker bundle
+        run: |
+          sh agent/build.sh
+          sh server-go/build-offline-bundle.sh "$RUNNER_TEMP/remote-ops-offline"
+          (cd "$RUNNER_TEMP/remote-ops-offline" && sha256sum -c SHA256SUMS --quiet)
+      - name: Package and upload the bundle
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/server-v')
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -czf remote-ops-offline.tar.gz remote-ops-offline
+          sha256sum remote-ops-offline.tar.gz > remote-ops-offline.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/server-v')
+        with:
+          name: remote-ops-offline
+          path: |
+            ${{ runner.temp }}/remote-ops-offline.tar.gz
+            ${{ runner.temp }}/remote-ops-offline.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
