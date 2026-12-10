@@ -6,17 +6,23 @@ on:
       - 'server-go/**'
       - 'server/db/schema.sql'
       - 'agent/**'
+      - '.github/scripts/upload-release-draft.sh'
       - '.github/workflows/server-docker.yml'
     tags: ['server-v*']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: server-docker-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   bundle:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: agent/go.mod
@@ -26,14 +32,15 @@ jobs:
           sh agent/build.sh
           sh server-go/build-offline-bundle.sh "$RUNNER_TEMP/remote-ops-offline"
           (cd "$RUNNER_TEMP/remote-ops-offline" && sha256sum -c SHA256SUMS --quiet)
-      - name: Package and upload the bundle
+      - name: Package and verify the bundle
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/server-v')
         run: |
           cd "$RUNNER_TEMP"
           tar -czf remote-ops-offline.tar.gz remote-ops-offline
           sha256sum remote-ops-offline.tar.gz > remote-ops-offline.tar.gz.sha256
+          sha256sum -c remote-ops-offline.tar.gz.sha256
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/server-v')
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: remote-ops-offline
           path: |
@@ -42,3 +49,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Upload server Release draft
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/server-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/upload-release-draft.sh "$GITHUB_REF_NAME" \
+            "Server ${GITHUB_REF_NAME#server-}" \
+            'Docker Compose offline deployment bundle. Verify the accompanying SHA-256 before deployment.' \
+            "$RUNNER_TEMP/remote-ops-offline.tar.gz" \
+            "$RUNNER_TEMP/remote-ops-offline.tar.gz.sha256"
