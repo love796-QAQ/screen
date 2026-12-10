@@ -27,15 +27,17 @@ printf '%s\n' "$agent_version" | grep -Eq '^[0-9]+(\.[0-9]+){2}$' || {
 rm -rf config auto clean binary chroot .build
 # firmware-linux is explicitly included in kiosk.list.chroot. Avoid b43
 # installer packages, which download firmware at build time and are not offline-capable.
+debian_mirror=${SCREEN_DEBIAN_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian/}
+debian_security_mirror=${SCREEN_DEBIAN_SECURITY_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian-security/}
 lb config \
   --architectures amd64 \
   --distribution trixie \
   --archive-areas 'main contrib non-free non-free-firmware' \
-  --mirror-bootstrap 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
-  --mirror-chroot 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
-  --mirror-chroot-security 'https://mirrors.tuna.tsinghua.edu.cn/debian-security/' \
-  --mirror-binary 'https://mirrors.tuna.tsinghua.edu.cn/debian/' \
-  --mirror-binary-security 'https://mirrors.tuna.tsinghua.edu.cn/debian-security/' \
+  --mirror-bootstrap "$debian_mirror" \
+  --mirror-chroot "$debian_mirror" \
+  --mirror-chroot-security "$debian_security_mirror" \
+  --mirror-binary "$debian_mirror" \
+  --mirror-binary-security "$debian_security_mirror" \
   --binary-images iso-hybrid \
   --bootloader grub-efi \
   --uefi-secure-boot enable \
