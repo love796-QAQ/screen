@@ -60,7 +60,9 @@ jobs:
           password='ci-"quote"-dollar$-backslash\'
           printf '%s\n' "$password" "$password" | bash "$RUNNER_TEMP/deploy-online.sh"
           test "$(stat -c '%a' "$RUNNER_TEMP/.env")" = 600
-          test "$("${compose[@]}" config --format json | jq -r '.services.server.environment.INITIAL_ADMIN_PASSWORD')" = "$password"
+          server=$("${compose[@]}" ps -q server)
+          docker inspect --format '{{json .Config.Env}}' "$server" \
+            | jq -e --arg expected "INITIAL_ADMIN_PASSWORD=$password" 'index($expected) != null'
           first_env=$(sha256sum "$RUNNER_TEMP/.env")
           bash "$RUNNER_TEMP/deploy-online.sh" < /dev/null
           test "$(sha256sum "$RUNNER_TEMP/.env")" = "$first_env"
