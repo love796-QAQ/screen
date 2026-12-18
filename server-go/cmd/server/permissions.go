@@ -30,7 +30,9 @@ func (a *app) me(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		jsonOut(w, map[string]any{"userId": p.UserID, "username": p.Username, "role": p.Role, "platformAdmin": platformAdmin, "expiresAt": p.ExpiresAt})
+		response := a.loginResponse(p)
+		response["userId"], response["username"], response["role"], response["platformAdmin"] = p.UserID, p.Username, p.Role, platformAdmin
+		jsonOut(w, response)
 	}
 }
 
@@ -60,8 +62,8 @@ func (a *app) activity(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	a.setOperatorCookie(w, r, c.Value, p.ExpiresAt)
-	jsonOut(w, map[string]any{"expiresAt": p.ExpiresAt})
+	a.setOperatorCookie(w, r, c.Value)
+	jsonOut(w, a.loginResponse(p))
 }
 
 type userView struct {
@@ -685,12 +687,7 @@ func authorizeAdminTransaction(w http.ResponseWriter, r *http.Request, tx *sql.T
 
 func revokeSessions(ctx context.Context, tx *sql.Tx, userID, actorID string, all bool, gatewayID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `WITH ended AS (
-		WITH RECURSIVE descendants AS (
-			SELECT m.department_id AS id FROM organization_memberships m
-			WHERE m.user_id::text=$1 AND m.state='active' AND m.deleted_at IS NULL AND m.department_id IS NOT NULL
-			UNION ALL
-			SELECT c.id FROM canteens c JOIN descendants d ON c.parent_id=d.id
-		), permitted AS (
+		WITH permitted AS (
 			SELECT s.id FROM remote_sessions s
 			JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id JOIN schools school ON school.id=c.school_id
 			WHERE s.user_id::text=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
@@ -701,15 +698,14 @@ func revokeSessions(ctx context.Context, tx *sql.Tx, userID, actorID string, all
 					SELECT 1 FROM organization_memberships m JOIN organization_membership_roles mr ON mr.membership_id=m.id
 					JOIN organization_roles role ON role.id=mr.role_id
 					WHERE m.user_id::text=$1 AND m.school_id=c.school_id AND m.state='active' AND m.deleted_at IS NULL
+					  AND m.access_department_ids IS NULL AND role.school_id=m.school_id
 					  AND role.system_key='org_admin' AND role.state='active' AND role.deleted_at IS NULL)
 				OR EXISTS(
 					SELECT 1 FROM organization_memberships m JOIN organization_membership_roles mr ON mr.membership_id=m.id
 					JOIN organization_roles role ON role.id=mr.role_id AND role.school_id=c.school_id AND role.state='active' AND role.deleted_at IS NULL
 					JOIN organization_role_permissions permission ON permission.role_id=role.id AND permission.action=s.access_action
 					WHERE m.user_id::text=$1 AND m.school_id=c.school_id AND m.state='active' AND m.deleted_at IS NULL
-					  AND (permission.scope='organization'
-						OR (permission.scope='self_department' AND m.department_id=c.id)
-						OR (permission.scope='subtree' AND EXISTS(SELECT 1 FROM descendants d WHERE d.id=c.id))))
+					  AND tenant_permission_scope_allows(m.school_id,m.department_id,m.access_department_ids,permission.scope,c.id::text))
 			  )
 		)
 		UPDATE remote_sessions s SET status='closed',last_active_at=now(),ended_at=now()

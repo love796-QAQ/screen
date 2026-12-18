@@ -49,7 +49,55 @@ try:
    page.evaluate("ManagementSettingsAccess.roleForm('r')")
    page.evaluate("ManagementSettings.closeDialog();ManagementSettingsAccess.roleForm()")
    assert page.locator('#roleResetDefaults').count() == 0
+   page.evaluate("""() => {
+    ManagementSettings.closeDialog();
+    ManagementSettings.state.roles = [{
+     id:'custom', name:'Existing custom role',
+     permissions:[{action:'gateway.scan',scope:'organization'},{action:'device.read',scope:'subtree'}]
+    }];
+    ManagementSettingsAccess.roleSummary('custom');
+   }""")
+   summary = page.locator('#managementDialogBody')
+   assert summary.locator('dt').all_text_contents() == ['整个组织', '本部门及下级部门']
+   assert summary.locator('dd').all_text_contents() == ['扫描网关', '查看设备']
+   assert summary.locator('input').count() == 0
+   page.locator('#managementDialogAccept').click()
+   assert page.locator('[data-action="gateway.scan"] input').is_checked()
+   page.evaluate("ManagementSettings.closeDialog();ManagementSettingsAccess.createRole()")
+   assert page.locator('#managementRolePreset').input_value() == ''
+   page.locator('#managementRoleName').fill('New read-only role')
+   page.locator('#managementRolePreset').select_option('readonly')
+   page.locator('#managementRoleDefaultScope').select_option('self_department')
+   assert '查看设备' in page.locator('#managementRolePresetPreview').text_content()
+   assert '扫描网关' not in page.locator('#managementRolePresetPreview').text_content()
+   with page.expect_request(lambda request: request.method == 'POST' and request.url.endswith('/organizations/o/roles')) as request:
+    page.locator('#managementDialogAccept').click()
+   body = request.value.post_data_json
+   assert body['name'] == 'New read-only role'
+   assert body['defaultScope'] == 'self_department' and body['scopeOverrides'] == []
+   assert {p['action'] for p in body['permissions']} == {
+    'organization.read', 'department.read', 'gateway.read', 'device.read', 'audit.read'
+   }
+   assert all(p['scope'] == 'self_department' for p in body['permissions'])
+   page.locator('#managementDialog').wait_for(state='hidden')
+   page.evaluate("""() => {
+    const state=ManagementSettings.state;
+    state.departments=[{id:'one',name:'First',state:'active'},{id:'two',name:'Second',state:'active'}];
+    state.roles=[{id:'role',name:'Operator',systemKey:'operator'}];
+    state.members=[{userId:'user',departmentId:'one',state:'active',roles:[{id:'role'}]}];
+    ManagementSettingsAccess.memberForm('user');
+   }""")
+   mode = page.locator('#managementMemberAccessMode')
+   departments = page.locator('#managementMemberAccessDepartments')
+   assert mode.input_value() == 'role' and not departments.is_visible()
+   mode.select_option('departments')
+   assert departments.is_visible()
+   departments.locator('input[value="one"]').check()
+   departments.locator('input[value="two"]').check()
+   with page.expect_request(lambda request: request.method == 'PATCH' and request.url.endswith('/organizations/o/members/user')) as request:
+    page.locator('#managementDialogAccept').click()
+   assert request.value.post_data_json['accessDepartmentIds'] == ['one','two']
    browser.close()
-   print(engine.name, 'PASS reset, cancel, presets, custom role')
+   print(engine.name, 'PASS role presets and member department selection')
 finally:
  server.shutdown()

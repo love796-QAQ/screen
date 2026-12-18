@@ -175,18 +175,12 @@ For stronger browser-origin isolation, optionally configure a dedicated
 single-origin path mode remains the default for IP:port, HTTP domain-path and
 HTTPS domain-path deployments.
 
-SSH, SFTP and HTTP open a session-bound `net.Conn` directly inside the
-Server. They do not use a loopback WebSocket or a hard-coded listening port
-for internal access. The enrolled Gateway Ed25519 key
-authenticates the Server-to-Gateway tunnel; target SSH hosts do not require a
-separate fingerprint-enrollment step.
+SSH, SFTP and HTTP use the management node's authorized Tailscale routes.
+The gateway Ed25519 identity authenticates its control connection.
 
 Gateway-local SSH is a separate, deliberately narrow operation:
 `POST /api/v1/gateways/{gateway-id}/self-ssh` creates an SSH session only for
-`127.0.0.1:22`. It is not a general temporary-access escape hatch. The Agent
-accepts that loopback target only when the Server marks the open request as
-`gateway_self`; normal target opens remain restricted to `allowedNetworks`.
-An operator with normal Gateway access can use this Gateway-local SSH entry.
+`127.0.0.1:22` through the gateway's authorized SSH listener.
 
 Temporary access and network diagnostics remain Gateway-scoped. `POST
 /api/v1/gateways/{gateway-id}/temporary-sessions` accepts only a non-loopback
@@ -218,8 +212,7 @@ disk. Multipart field `path` must precede the single `file` part. Metadata is
 limited to 16 KiB; the complete upload defaults to 1 GiB, configurable with
 `MAX_SFTP_UPLOAD_BYTES`. Oversized uploads return 413. Like a direct SFTP
 upload, cancellation can leave a partial target file.
-Agent/client WebSocket writes have a five-second deadline and failed sockets
-are closed. Each external session socket allows up to 64 active TCP streams.
+Agent control writes have a five-second deadline. Failed sockets are closed.
 
 浏览器管理页：`/admin`。输入管理员令牌后可创建基础数据、绑定网关、发起扫描并查看设备。
 
@@ -278,4 +271,4 @@ with `ok:false` if either dependency is unhealthy.
 
 ## Transport
 
-Gateway TCP payloads use WebSocket binary frames. JSON is reserved for registration, authentication, heartbeats and stream control messages.
+The Agent WebSocket carries JSON control messages only. Remote sessions require [Headscale setup](docs/headscale.md). Temporary sessions can reach unregistered hosts over an authorized 4via6 route within the selected gateway’s allowed networks.

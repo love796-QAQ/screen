@@ -1061,6 +1061,8 @@ def collect_network_status():
             continue
         device, address, prefix = match.groups()
         device = device.split("@", 1)[0]
+        if device == "tailscale0":
+            continue
         info = ensure(device)
         address_value = "%s/%s" % (address, prefix)
         if address_value not in info["addresses"]:
@@ -1080,9 +1082,10 @@ def collect_network_status():
             continue
         gateway = fields[fields.index("via") + 1] if "via" in fields else ""
         device = fields[fields.index("dev") + 1] if "dev" in fields else ""
-        if not device:
+        device = device.split("@", 1)[0]
+        if not device or device == "tailscale0":
             continue
-        info = ensure(device.split("@", 1)[0])
+        info = ensure(device)
         if gateway and gateway not in info["gateways"]:
             info["gateways"].append(gateway)
 

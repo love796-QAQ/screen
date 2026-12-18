@@ -296,7 +296,7 @@ func (a *app) sshHostTrustSettings(w http.ResponseWriter, r *http.Request, id st
 		http.Error(w, "managed target unavailable or access denied", 404)
 		return
 	}
-	s := &remoteSession{Port: 22}
+	s := &remoteSession{Type: "ssh", Port: 22}
 	if gateway {
 		err = a.db.QueryRowContext(r.Context(), `SELECT g.gateway_id,'', '127.0.0.1',COALESCE(x.port,22) FROM gateways g LEFT JOIN ssh_connection_settings x ON x.gateway_id=g.id WHERE g.gateway_id=$1`, id).Scan(&s.GatewayID, &s.DeviceID, &s.Host, &s.Port)
 		s.TargetType = "gateway_self"

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -210,26 +211,21 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	session := &remoteSession{ID: "terminal-config", GatewayID: gatewayID, Type: "web", TargetType: "terminal_config", UserID: principal(r).UserID, AccessAction: action}
-	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return a.dialSessionTarget(ctx, session) }}
+	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if r.Method != http.MethodGet {
+			return a.dialSessionTarget(ctx, session)
+		}
+		return a.dialTerminalRead(r.Context(), session)
+	}}
 	defer transport.CloseIdleConnections()
-	forward := r.Clone(r.Context())
-	forward.URL = &url.URL{Scheme: "http", Host: "terminal-control", Path: path, RawQuery: r.URL.RawQuery}
-	forward.Host = "terminal-control"
-	forward.Header = forward.Header.Clone()
-	forward.Header.Del("Authorization")
-	forward.Header.Del("Cookie")
-	forward.Header.Del("Origin")
-	forward.Header.Del("Referer")
-	requestID, err := newAgentStreamID()
+	forward, err := terminalProxyRequest(r, path, gatewayID, action)
 	if err != nil {
-		http.Error(w, "internal error", 500)
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	forward.Header.Set("X-Terminal-User", principal(r).UserID)
-	forward.Header.Set("X-Terminal-Gateway", gatewayID)
-	forward.Header.Set("X-Terminal-Action", action)
-	forward.Header.Set("X-Terminal-Expires", time.Now().Add(90*time.Second).UTC().Format(time.RFC3339))
-	forward.Header.Set("X-Terminal-Request-ID", requestID)
+	if path == "/" {
+		forward.Header.Set("Accept-Encoding", "identity")
+	}
 	resp, err := transport.RoundTrip(forward)
 	if err != nil {
 		http.Error(w, "terminal unavailable", http.StatusBadGateway)
@@ -242,8 +238,20 @@ func (a *app) terminalConfig(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add(key, value)
 		}
 	}
+	var body io.Reader = resp.Body
+	if path == "/" && r.Method == http.MethodGet && resp.StatusCode == 200 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") && resp.Header.Get("Content-Encoding") == "" {
+		// Only the managed terminal shell gets the platform activity listener.
+		html, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+		if err != nil || len(html) > 2<<20 {
+			http.Error(w, "invalid terminal page", http.StatusBadGateway)
+			return
+		}
+		body = bytes.NewReader(bytes.Replace(html, []byte("</head>"), []byte(`<script defer data-terminal-control src="/auth.js?v=20261218-session"></script></head>`), 1))
+		w.Header().Del("Content-Length")
+		w.Header().Del("ETag")
+	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, body)
 	outcome := "success"
 	if resp.StatusCode >= 400 {
 		outcome = "failed"
@@ -271,24 +279,11 @@ func (a *app) proxyTerminalDesktopWithDial(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer conn.Close()
-	requestID, err := newAgentStreamID()
+	forward, err := terminalProxyRequest(r, path, gatewayID, action)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	forward := r.Clone(r.Context())
-	forward.URL = &url.URL{Path: path}
-	forward.Host = "terminal-control"
-	forward.RequestURI = ""
-	forward.Header = r.Header.Clone()
-	for _, key := range []string{"Authorization", "Cookie", "Origin", "Referer", "Proxy-Authorization", "Proxy-Connection"} {
-		forward.Header.Del(key)
-	}
-	forward.Header.Set("X-Terminal-User", principal(r).UserID)
-	forward.Header.Set("X-Terminal-Gateway", gatewayID)
-	forward.Header.Set("X-Terminal-Action", action)
-	forward.Header.Set("X-Terminal-Expires", time.Now().Add(90*time.Second).UTC().Format(time.RFC3339))
-	forward.Header.Set("X-Terminal-Request-ID", requestID)
 	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		http.Error(w, "terminal unavailable", http.StatusBadGateway)
 		return
@@ -400,4 +395,50 @@ func (a *app) auditTerminalConfig(r *http.Request, gatewayID, action, outcome, p
 		return
 	}
 	_, _ = a.db.ExecContext(r.Context(), `INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,target_port,result,action,outcome,started_at,ended_at) SELECT NULLIF($1,'')::uuid,c.school_id,g.canteen_id,g.id,0,$4,$2,$3,$5,now() FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$6`, principal(r).UserID, action, outcome, path, started, gatewayID)
+}
+
+func terminalProxyRequest(r *http.Request, path, gatewayID, action string) (*http.Request, error) {
+	requestID, err := newRequestID()
+	if err != nil {
+		return nil, err
+	}
+	forward := r.Clone(r.Context())
+	forward.URL = &url.URL{Scheme: "http", Host: "terminal-control", Path: path, RawQuery: r.URL.RawQuery}
+	forward.Host = "terminal-control"
+	forward.RequestURI = ""
+	for _, key := range []string{"Authorization", "Cookie", "Origin", "Referer", "Proxy-Authorization", "Proxy-Connection"} {
+		forward.Header.Del(key)
+	}
+	forward.Header.Set("X-Terminal-User", principal(r).UserID)
+	forward.Header.Set("X-Terminal-Gateway", gatewayID)
+	forward.Header.Set("X-Terminal-Action", action)
+	forward.Header.Set("X-Terminal-Expires", time.Now().Add(90*time.Second).UTC().Format(time.RFC3339))
+	forward.Header.Set("X-Terminal-Request-ID", requestID)
+	return forward, nil
+}
+
+// On startup a valid gateway can still be absent from conns. Give it a
+// bounded window to register and obtain an authorized route before dialing.
+// No HTTP request has been sent yet. Writes are never replayed.
+func (a *app) dialTerminalRead(ctx context.Context, s *remoteSession) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		conn, err := a.dialSessionTarget(ctx, s)
+		if err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+		a.mu.RLock()
+		agent := a.conns[s.GatewayID]
+		recovering := time.Since(a.startedAt) < 45*time.Second || (agent != nil && time.Since(agent.registeredAt) < 45*time.Second)
+		a.mu.RUnlock()
+		if !recovering {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(750 * time.Millisecond):
+		}
+	}
 }

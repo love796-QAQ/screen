@@ -10,6 +10,7 @@ Restart=always
 RestartSec=3
 StateDirectory=canteen-agent
 StateDirectoryMode=0755
+ExecStopPost=-/usr/local/bin/canteen-agent --restore-headscale-shields
 ExecStopPost=/usr/bin/rm -f /var/lib/canteen-agent/connected /var/lib/canteen-agent/bound
 NoNewPrivileges=true
 PrivateTmp=true

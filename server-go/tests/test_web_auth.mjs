@@ -69,12 +69,12 @@ test('expired sessions do not leave the previous workspace visible behind the lo
   assert.match(admin, /\.authenticated \.app-shell\{visibility:visible;pointer-events:auto;user-select:auto\}/);
 });
 test('devices are reached through the canteen and gateway hierarchy, not a global navigation page', () => {
-  assert.match(admin, /data-view="canteen"[^>]*>部门工作台</);
+  assert.match(admin, /data-view="canteen"[^>]*>运维工作台</);
   assert.equal(admin.includes('data-view="devices"'), false);
   assert.equal(admin.includes('data-page="devices"'), false);
   assert.match(admin, /组织、部门、网关与设备的分层运维控制台/);
-  assert.match(admin, /function openGatewayWorkspace\(gatewayId\)/);
-  assert.match(admin, /function backToCanteenGateways\(\)/);
+  assert.match(admin, /openGatewayWorkspace=async function\(gatewayId\)/);
+  assert.match(admin, /backToCanteenGateways=function\(\)/);
   assert.match(admin, /function gatewayDeviceRows\(gatewayId,devices\)/);
   assert.match(admin, /gatewayDeviceRows\(gatewayId,devices\)/);
   assert.match(admin, /进入网关/);
@@ -108,18 +108,25 @@ test('discovered Web services open directly without a protocol and port dialog',
   assert.equal(admin.includes('id="webSessionDialog"'), false);
   assert.equal(admin.includes('openWebSessionDialog'), false);
   assert.match(admin, /function openDetectedWeb\(deviceId\)/);
-  assert.match(admin, /JSON\.stringify\(\{deviceId,type:'web'\}\)/);
+  assert.match(admin, /JSON\.stringify\(\{deviceId,type:'web',purpose:'web_request'\}\)/);
   assert.match(admin, /Server chooses the service discovered by the latest scan/);
   assert.match(admin, /临时访问.*手动指定协议和端口/);
 });
 
-test('closing SSH and SFTP pages explicitly ends their temporary access', () => {
+test('refresh permits reconnection but explicit disconnect closes the session', () => {
+  const sshLife=readFileSync(new URL('terminal-session.js',web),'utf8');
+  const fileLife=readFileSync(new URL('sftp-session.js',web),'utf8');
 	assert.match(terminal, /\/vendor\/xterm\/xterm\.js/);
-	assert.match(terminal, /term\.onData/);
-	assert.match(terminal, /type:'resize'/);
-  assert.match(terminal, /window\.addEventListener\('pagehide',\(\)=>stop\(\)\)/);
-  assert.match(sftp, /function closeSession\(\)\{if\(sessionClosed\|\|!id\|\|!RemoteOpsAuth\.token\(\)\)return;sessionClosed=true;RemoteOpsAuth\.request\(url,\{method:'DELETE',keepalive:true\}\)/);
-  assert.match(sftp, /window\.addEventListener\('pagehide',closeSession\)/);
+	assert.match(sshLife, /term\.onData/);
+	assert.match(sshLife, /type:'resize'/);
+  for (const source of [sshLife,fileLife]) {
+    assert.match(source,/pagehide/);
+    assert.match(source,/method:'DELETE'/);
+    assert.match(source,/addEventListener\('online'/);
+  }
+  assert.match(fileLife,/sessionStorage\.getItem/);
+  assert.match(fileLife,/attachmentId/);
+  assert.doesNotMatch(sshLife,/pagehide',\(\)=>stop/);
   assert.match(sftp, /id="close" class="danger"/);
   assert.match(sftp, /url\+'\/sftp\/rename'/);
   assert.match(sftp, /\['重命名',\(\)=>renameEntry/);

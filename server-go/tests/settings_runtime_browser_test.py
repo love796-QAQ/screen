@@ -95,7 +95,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         FixtureHandler.requests.append(self.path)
         if path in {"/admin", "/admin.html"}:
             return self.send_file(WEB / "admin.html", "text/html; charset=utf-8")
-        if path in {"/auth.js", "/time.js", "/select-ui.js", "/host-trust.js", "/scrollbars.css", "/select-ui.css", "/admin-ui.css"}:
+        if path in {"/auth.js", "/time.js", "/select-ui.js", "/host-trust.js", "/scrollbars.css", "/select-ui.css", "/admin-ui.css", "/network-details.css", "/device-share.js", "/headscale.js", "/headscale-clients.js", "/headscale-lan.js", "/headscale-derp.js"}:
             return self.send_file(WEB / path.lstrip("/"), "text/javascript" if path.endswith(".js") else "text/css")
         if path == "/api/v1/auth/me":
             return self.send_json({"username": "runtime-admin", "role": "admin", "platformAdmin": True, "expiresAt": "2099-01-01T00:00:00Z"})

@@ -41,7 +41,7 @@ func parseActiveNetworkStatus(addresses, routes, resolver string, devices []map[
 		name, _, _ = strings.Cut(name, "@")
 		profile := profiles[name]
 		mode, hasMode := profile["wifiMode"]
-		if name == "" || mode == "ap" {
+		if name == "" || name == "tailscale0" || mode == "ap" {
 			return nil
 		}
 		if iface := byName[name]; iface != nil {

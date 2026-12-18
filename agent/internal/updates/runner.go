@@ -1,6 +1,7 @@
 package updates
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -212,6 +213,9 @@ func run(recoverOnly bool, supplied *Request) (err error) {
 		return e
 	}
 	defer unlock()
+	if err = recoverAgentLocked(false); err != nil {
+		return err
+	}
 	if err = recoverTransaction(); err != nil {
 		return err
 	}
@@ -506,7 +510,21 @@ func install(stage string, m Manifest) error {
 		return e
 	}
 	changes = append(changes, rotation...)
+	deployedAgent := binaryAgentVersion(rootPath(agentPath))
+	verified := m
 	for _, f := range m.Files {
+		if f.Path == agentPath && deployedAgent != "" {
+			candidate := binaryAgentVersion(filepath.Join(stage, agentPath))
+			if cmp, err := Compare(candidate, deployedAgent); err != nil || cmp < 0 {
+				pinned, exists, checkErr := installedComponent(agentPath)
+				if checkErr != nil || !exists {
+					return fmt.Errorf("cannot verify existing gateway binary")
+				}
+				verified.Files = preserveAgent(m.Files, pinned)
+				verified.Target = preserveAgent(m.Target, pinned)
+				continue
+			}
+		}
 		if ConfigPath(f.Path) {
 			continue
 		}
@@ -608,7 +626,7 @@ func install(stage string, m Manifest) error {
 	if e := healthUnitStates(j.Units); e != nil {
 		return failed(e)
 	}
-	if e := checkInstalledComponents(m); e != nil {
+	if e := checkInstalledComponents(verified); e != nil {
 		return failed(e)
 	}
 	if e := checkConfigurations(expectedConfigs); e != nil {
@@ -723,7 +741,11 @@ func restoreFiles(root, backup string, files []backupFile) error {
 }
 
 func displayVersion(old []byte, version string) []byte {
-	lines := []string{"v" + version, "agent=" + version}
+	v := binaryAgentVersion(rootPath(agentPath))
+	if v == "" {
+		v = version
+	}
+	lines := []string{"v" + version, "agent=" + v}
 	for _, line := range strings.Split(string(old), "\n")[1:] {
 		if strings.HasPrefix(line, "install-mode=") {
 			lines = append(lines, line)
@@ -745,4 +767,30 @@ func durableRemove(p string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+func binaryAgentVersion(path string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	b, e := exec.CommandContext(ctx, path, "--version").Output()
+	if e != nil {
+		return ""
+	}
+	v := strings.TrimSpace(string(b))
+	if _, e = Compare(v, v); e != nil {
+		return ""
+	}
+	return v
+}
+
+// Verify the original trusted binary after a full update retains a newer Agent.
+// Keep the signed manifest and differential baseline checks unchanged.
+func preserveAgent(files []File, pinned File) []File {
+	out := append([]File(nil), files...)
+	for i := range out {
+		if out[i].Path == agentPath {
+			out[i] = pinned
+		}
+	}
+	return out
 }

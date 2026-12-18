@@ -19,7 +19,13 @@ func (a *app) beginTerminalInput(parent context.Context, p loginSession, gateway
 	if p.token == "" || !ok || login.UserID != p.UserID || !time.Now().Before(login.ExpiresAt) || parent.Err() != nil {
 		return nil, nil, false
 	}
-	ctx, cancel := context.WithDeadline(parent, login.ExpiresAt)
+	// Idle deadlines move with user activity. The periodic permission check
+	// handles those, while this connection can never outlive the login cap.
+	deadline := login.AbsoluteExpiresAt
+	if deadline.IsZero() {
+		deadline = login.ExpiresAt
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	use := &terminalInputUse{token: p.token, user: p.UserID, gateway: gateway, cancel: cancel}
 	if a.terminalInputUses == nil {
 		a.terminalInputUses = make(map[*terminalInputUse]struct{})

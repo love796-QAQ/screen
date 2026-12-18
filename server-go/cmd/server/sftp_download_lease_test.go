@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,15 +49,27 @@ func TestSFTPDownloadLeaseDetachAndRacePostgres(t *testing.T) {
 		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id=$1::uuid`, school)
 		_, _ = db.ExecContext(ctx, `DELETE FROM users WHERE id=$1::uuid`, user)
 	}()
+	token := credentialHash("sftp-lifecycle-cookie")
 	newSession := func(status string) string {
 		var id string
-		must(db.QueryRowContext(ctx, `INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,access_action) VALUES($1::uuid,$2::uuid,'ssh','192.0.2.22',22,$3,now()+interval '1 hour','sftp_list') RETURNING id::text`, user, gateway, status).Scan(&id))
+		must(db.QueryRowContext(ctx, `INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,access_action,login_token_hash) VALUES($1::uuid,$2::uuid,'ssh','192.0.2.22',22,$3,now()+interval '1 hour','sftp_list',$4) RETURNING id::text`, user, gateway, status, token).Scan(&id))
 		return id
 	}
-	token := credentialHash("sftp-lifecycle-cookie")
 	p := loginSession{token: token, UserID: user, Username: "lease-test", Role: "admin", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}
 	a := &app{db: db, operatorTokens: map[string]loginSession{token: p}, sessionUses: map[string]map[*sessionUse]struct{}{}}
 	id := newSession("active")
+	attachment, err := a.attachSession(ctx, id, p)
+	must(err)
+	detach := func(id, attachment string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+id+"/detach", strings.NewReader(`{"attachmentId":"`+attachment+`"}`))
+		req.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "sftp-lifecycle-cookie"})
+		resp := httptest.NewRecorder()
+		a.detachSession(resp, req, id)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("detach: %d %s", resp.Code, resp.Body.String())
+		}
+	}
 	useCtx, useCancel := context.WithCancel(context.Background())
 	defer useCancel()
 	use := &sessionUse{cancel: useCancel, token: token, action: "sftp_download"}
@@ -66,13 +79,7 @@ func TestSFTPDownloadLeaseDetachAndRacePostgres(t *testing.T) {
 	useCtx = context.WithValue(useCtx, sessionUseContextKey{}, use)
 	release, err := a.acquireSFTPDownloadLease(useCtx, id)
 	must(err)
-	detachReq := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+id+"/detach", nil)
-	detachReq.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "sftp-lifecycle-cookie"})
-	detachResp := httptest.NewRecorder()
-	a.detachSession(detachResp, detachReq, id)
-	if detachResp.Code != http.StatusOK {
-		t.Fatalf("detach: %d %s", detachResp.Code, detachResp.Body.String())
-	}
+	detach(id, attachment)
 	var status string
 	must(db.QueryRowContext(ctx, `SELECT status FROM remote_sessions WHERE id::text=$1`, id).Scan(&status))
 	if status != "active" {
@@ -91,20 +98,35 @@ func TestSFTPDownloadLeaseDetachAndRacePostgres(t *testing.T) {
 	}
 	release()
 	must(db.QueryRowContext(ctx, `SELECT status FROM remote_sessions WHERE id::text=$1`, id).Scan(&status))
-	if status != "closed" {
-		t.Fatalf("last lease release left session %q open", status)
+	if status != "active" {
+		t.Fatalf("last lease release skipped grace: status=%q", status)
 	}
+	_, err = db.ExecContext(ctx, `UPDATE remote_sessions SET detached_at=now()-interval '1 hour' WHERE id::text=$1`, id)
+	must(err)
+	a.expireSessions(ctx)
+	must(db.QueryRowContext(ctx, `SELECT status FROM remote_sessions WHERE id::text=$1`, id).Scan(&status))
+	if status != "closed" {
+		t.Fatalf("detached session after grace: status=%q", status)
+	}
+
 	createdID := newSession("created")
-	createdDetach := httptest.NewRecorder()
-	createdReq := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+createdID+"/detach", nil)
-	createdReq.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "sftp-lifecycle-cookie"})
-	a.detachSession(createdDetach, createdReq, createdID)
-	if createdDetach.Code != http.StatusOK {
-		t.Fatalf("created-session detach: %d %s", createdDetach.Code, createdDetach.Body.String())
+	oldAttachment, err := a.attachSession(ctx, createdID, p)
+	must(err)
+	detach(createdID, oldAttachment)
+	newAttachment, err := a.attachSession(ctx, createdID, p)
+	must(err)
+	if newAttachment == oldAttachment {
+		t.Fatal("reattach reused the old generation")
 	}
-	must(db.QueryRowContext(ctx, `SELECT status FROM remote_sessions WHERE id::text=$1`, createdID).Scan(&status))
-	if status != "closed" {
-		t.Fatalf("unleased created session remains %q", status)
+	stale, err := a.detachAttachment(ctx, createdID, p, oldAttachment)
+	must(err)
+	if stale {
+		t.Fatal("stale detach disconnected the new attachment")
+	}
+	var attached bool
+	must(db.QueryRowContext(ctx, `SELECT detached_at IS NULL AND attachment_id::text=$2 FROM remote_sessions WHERE id::text=$1`, createdID, newAttachment).Scan(&attached))
+	if !attached {
+		t.Fatal("reattachment was not retained")
 	}
 	forceID := newSession("active")
 	forceCtx, forceCancel := context.WithCancel(context.Background())

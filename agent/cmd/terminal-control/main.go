@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -136,6 +137,12 @@ func hostMatchesLocalIP(host string, localIP net.IP) bool {
 		return false
 	}
 	ip := net.ParseIP(hostname)
+	// tsnet forwards authorized port 80 connections to loopback, preserving Host.
+	if localIP.IsLoopback() {
+		if addr, err := netip.ParseAddr(hostname); err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+			return true
+		}
+	}
 	return ip != nil && normalizeIP(ip).Equal(normalizeIP(localIP))
 }
 

@@ -14,18 +14,20 @@ import (
 // membership never owns the user account, so organization administrators
 // cannot accidentally alter a user's global disabled state.
 type tenantMemberRequest struct {
-	UserID       string   `json:"userId"`
-	DepartmentID *string  `json:"departmentId"`
-	RoleIDs      []string `json:"roleIds"`
+	UserID              string   `json:"userId"`
+	DepartmentID        *string  `json:"departmentId"`
+	RoleIDs             []string `json:"roleIds"`
+	AccessDepartmentIDs []string `json:"accessDepartmentIds"`
 }
 
 // Raw fields let PATCH distinguish an omitted field from JSON null.  In
 // particular, departmentId:null clears a member's primary department and an
 // empty roleIds array deliberately removes all roles.
 type tenantMemberPatchRequest struct {
-	DepartmentID json.RawMessage `json:"departmentId"`
-	State        *string         `json:"state"`
-	RoleIDs      json.RawMessage `json:"roleIds"`
+	DepartmentID        json.RawMessage `json:"departmentId"`
+	State               *string         `json:"state"`
+	RoleIDs             json.RawMessage `json:"roleIds"`
+	AccessDepartmentIDs json.RawMessage `json:"accessDepartmentIds"`
 }
 
 // tenantMemberPasswordResetRequest is deliberately separate from a membership
@@ -35,11 +37,12 @@ type tenantMemberPasswordResetRequest struct {
 }
 
 type tenantCreateMemberAccountRequest struct {
-	Username     string   `json:"username"`
-	DisplayName  string   `json:"displayName"`
-	Password     string   `json:"password"`
-	DepartmentID *string  `json:"departmentId"`
-	RoleIDs      []string `json:"roleIds"`
+	Username            string   `json:"username"`
+	DisplayName         string   `json:"displayName"`
+	Password            string   `json:"password"`
+	DepartmentID        *string  `json:"departmentId"`
+	RoleIDs             []string `json:"roleIds"`
+	AccessDepartmentIDs []string `json:"accessDepartmentIds"`
 }
 
 // tenantMyRoleSummary exposes only the caller's active membership roles in one
@@ -146,6 +149,10 @@ func (a *app) tenantCreateMemberAccount(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "membership could not be created", http.StatusServiceUnavailable)
 		return
 	}
+	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, body.AccessDepartmentIDs, body.RoleIDs) {
+		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
+		return
+	}
 	if !tenantReplaceMemberRoles(r, tx, membershipID, body.RoleIDs) {
 		http.Error(w, "member roles could not be assigned", http.StatusServiceUnavailable)
 		return
@@ -155,7 +162,7 @@ func (a *app) tenantCreateMemberAccount(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	roles := a.tenantMemberRoleViews(r, body.RoleIDs)
-	tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": userID, "username": body.Username, "displayName": body.DisplayName, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": "active", "roles": roles})
+	tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": userID, "username": body.Username, "displayName": body.DisplayName, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "accessDepartmentIds": body.AccessDepartmentIDs, "state": "active", "roles": roles})
 }
 
 func (a *app) tenantMemberRoleViews(r *http.Request, roleIDs []string) []map[string]string {
@@ -198,10 +205,10 @@ func (a *app) tenantMembers(w http.ResponseWriter, r *http.Request, organization
 		if !a.tenantMemberCreateAllowed(w, r, organizationID, body.UserID) {
 			return
 		}
-		if !a.tenantCreateMember(w, r, organizationID, body.UserID, departmentID, body.RoleIDs) {
+		if !a.tenantCreateMember(w, r, organizationID, body.UserID, departmentID, body.RoleIDs, body.AccessDepartmentIDs) {
 			return
 		}
-		tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": body.UserID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": "active", "roleIds": body.RoleIDs})
+		tenantJSONStatus(w, http.StatusCreated, map[string]any{"userId": body.UserID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "accessDepartmentIds": body.AccessDepartmentIDs, "state": "active", "roleIds": body.RoleIDs})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -209,7 +216,7 @@ func (a *app) tenantMembers(w http.ResponseWriter, r *http.Request, organization
 
 func (a *app) tenantMembersList(w http.ResponseWriter, r *http.Request, organizationID string) {
 	rows, err := a.db.QueryContext(r.Context(), `
-SELECT m.user_id::text,u.username,COALESCE(NULLIF(u.display_name,''),u.username),COALESCE(m.department_id::text,''),m.state,
+SELECT m.user_id::text,u.username,COALESCE(NULLIF(u.display_name,''),u.username),COALESCE(m.department_id::text,''),m.state,COALESCE(to_json(m.access_department_ids),'null'::json),
        COALESCE(ro.id::text,''),COALESCE(ro.name,''),COALESCE(ro.system_key,'')
 FROM organization_memberships m
 JOIN users u ON u.id=m.user_id
@@ -226,13 +233,14 @@ ORDER BY u.username,ro.name,ro.id`, organizationID)
 	order := []string{}
 	for rows.Next() {
 		var userID, username, displayName, departmentID, state, roleID, roleName, systemKey string
-		if err := rows.Scan(&userID, &username, &displayName, &departmentID, &state, &roleID, &roleName, &systemKey); err != nil {
+		var accessDepartmentsJSON json.RawMessage
+		if err := rows.Scan(&userID, &username, &displayName, &departmentID, &state, &accessDepartmentsJSON, &roleID, &roleName, &systemKey); err != nil {
 			http.Error(w, "members unavailable", http.StatusInternalServerError)
 			return
 		}
 		item := byUser[userID]
 		if item == nil {
-			item = map[string]any{"userId": userID, "username": username, "displayName": displayName, "state": state, "roles": []map[string]string{}}
+			item = map[string]any{"userId": userID, "username": username, "displayName": displayName, "state": state, "accessDepartmentIds": accessDepartmentsJSON, "roles": []map[string]string{}}
 			if departmentID != "" {
 				item["departmentId"] = departmentID
 			}
@@ -254,7 +262,7 @@ ORDER BY u.username,ro.name,ro.id`, organizationID)
 	jsonOut(w, out)
 }
 
-func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organizationID, userID, departmentID string, roleIDs []string) bool {
+func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organizationID, userID, departmentID string, roleIDs, accessDepartmentIDs []string) bool {
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
@@ -269,6 +277,10 @@ func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organiz
 	err = tx.QueryRowContext(r.Context(), `INSERT INTO organization_memberships(user_id,school_id,department_id,state,deleted_at) VALUES($1::uuid,$2::uuid,NULLIF($3,'')::uuid,'active',NULL) RETURNING id::text`, userID, organizationID, departmentID).Scan(&membershipID)
 	if err != nil {
 		http.Error(w, "membership already exists or could not be created", http.StatusConflict)
+		return false
+	}
+	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs) {
+		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
 		return false
 	}
 	if !tenantReplaceMemberRoles(r, tx, membershipID, roleIDs) {
@@ -402,7 +414,8 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 		return
 	}
 	var membershipID, currentDepartment, currentState string
-	err = tx.QueryRowContext(r.Context(), `SELECT id::text,COALESCE(department_id::text,''),state FROM organization_memberships WHERE user_id::text=$1 AND school_id::text=$2 AND deleted_at IS NULL FOR UPDATE`, userID, organizationID).Scan(&membershipID, &currentDepartment, &currentState)
+	var currentAccessDepartments []byte
+	err = tx.QueryRowContext(r.Context(), `SELECT id::text,COALESCE(department_id::text,''),state,COALESCE(to_json(access_department_ids),'null'::json) FROM organization_memberships WHERE user_id::text=$1 AND school_id::text=$2 AND deleted_at IS NULL FOR UPDATE`, userID, organizationID).Scan(&membershipID, &currentDepartment, &currentState, &currentAccessDepartments)
 	if err == sql.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -421,6 +434,15 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 			return
 		}
 	}
+	var accessDepartmentIDs []string
+	accessSet := len(body.AccessDepartmentIDs) != 0
+	if !accessSet {
+		body.AccessDepartmentIDs = currentAccessDepartments
+	}
+	if json.Unmarshal(body.AccessDepartmentIDs, &accessDepartmentIDs) != nil {
+		http.Error(w, "invalid member access departments", http.StatusBadRequest)
+		return
+	}
 	state := currentState
 	if body.State != nil {
 		state = *body.State
@@ -437,6 +459,11 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 		http.Error(w, "member update failed", http.StatusServiceUnavailable)
 		return
 	}
+	if (accessSet || (rolesSet && accessDepartmentIDs != nil)) &&
+		!tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs) {
+		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
+		return
+	}
 	if rolesSet && !tenantReplaceMemberRoles(r, tx, membershipID, roleIDs) {
 		http.Error(w, "member roles could not be assigned", http.StatusInternalServerError)
 		return
@@ -449,7 +476,7 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 	for _, sessionID := range closed {
 		a.cancelSessionLocked(sessionID)
 	}
-	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": state, "roleIds": roleIDs})
+	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": state, "accessDepartmentIds": accessDepartmentIDs, "roleIds": roleIDs})
 }
 
 func (a *app) tenantDeleteMember(w http.ResponseWriter, r *http.Request, organizationID, userID string) {
@@ -510,6 +537,30 @@ func tenantMemberTargetsValid(r *http.Request, tx *sql.Tx, organizationID, userI
 	return true
 }
 
+// An explicit scope caps every assigned role. Legacy organization administrators
+// keep their existing shortcut and cannot be assigned a departmental scope.
+func tenantSetMemberAccessDepartments(r *http.Request, tx *sql.Tx, membershipID, organizationID string, departmentIDs, roleIDs []string) bool {
+	if !tenantUniqueIDs(departmentIDs) {
+		return false
+	}
+	ctx := r.Context()
+	if departmentIDs != nil {
+		var valid bool
+		err := tx.QueryRowContext(ctx, `
+SELECT (SELECT count(*) FROM canteens WHERE school_id::text=$1 AND id::text=ANY($2::text[])
+        AND state='active' AND deleted_at IS NULL)=cardinality($2::text[])
+  AND NOT EXISTS(SELECT 1 FROM organization_roles WHERE id::text=ANY($3::text[]) AND system_key='org_admin')`,
+			organizationID, departmentIDs, roleIDs).Scan(&valid)
+		if err != nil || !valid {
+			return false
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE organization_memberships
+SET access_department_ids=CASE WHEN $2::text[] IS NULL THEN NULL
+    ELSE ARRAY(SELECT unnest($2::text[])::uuid) END WHERE id::text=$1`, membershipID, departmentIDs)
+	return err == nil
+}
+
 func tenantReplaceMemberRoles(r *http.Request, tx *sql.Tx, membershipID string, roleIDs []string) bool {
 	if _, err := tx.ExecContext(r.Context(), `DELETE FROM organization_membership_roles WHERE membership_id=$1::uuid`, membershipID); err != nil {
 		return false
@@ -543,7 +594,7 @@ func tenantMemberRoleIDs(r *http.Request, tx *sql.Tx, membershipID string) ([]st
 // built-in role cannot accidentally defeat the last-admin safeguard.
 func tenantKeepsOrganizationAdmin(r *http.Request, tx *sql.Tx, organizationID, membershipID, nextState string, nextRoleIDs []string) bool {
 	var currentAdmin bool
-	err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.id=$1::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL)`, membershipID).Scan(&currentAdmin)
+	err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.id=$1::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND m.access_department_ids IS NULL AND ro.school_id=m.school_id AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL)`, membershipID).Scan(&currentAdmin)
 	if err != nil || !currentAdmin {
 		return err == nil
 	}
@@ -562,7 +613,7 @@ func tenantKeepsOrganizationAdmin(r *http.Request, tx *sql.Tx, organizationID, m
 		return true
 	}
 	var others int
-	err = tx.QueryRowContext(r.Context(), `SELECT count(DISTINCT m.id) FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.school_id::text=$1 AND m.id<>$2::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL`, organizationID, membershipID).Scan(&others)
+	err = tx.QueryRowContext(r.Context(), `SELECT count(DISTINCT m.id) FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN schools s ON s.id=m.school_id JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id WHERE m.school_id::text=$1 AND m.id<>$2::uuid AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND m.access_department_ids IS NULL AND ro.school_id=m.school_id AND ro.system_key='org_admin' AND ro.state='active' AND ro.deleted_at IS NULL`, organizationID, membershipID).Scan(&others)
 	return err == nil && others > 0
 }
 

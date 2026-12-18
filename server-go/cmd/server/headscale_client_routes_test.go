@@ -1,0 +1,268 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClientSubnetPolicy(t *testing.T) {
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
+	const route = "10.106.2.174/32"
+	for _, raw := range []string{"0.0.0.0/0", "10.0.0.0/7", "192.168.1.1/24", "100.64.0.0/10", "::/0", "8.8.8.8/32"} {
+		if clientSubnetAllowed(raw) {
+			t.Fatal(raw)
+		}
+	}
+	n := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "5", Online: true, IPAddresses: []string{"100.64.0.5"}}, MachineKey: "k", AvailableRoutes: []string{route}}
+	grants := []headscalePolicyGrant{{Scope: "mesh", SourceID: "5", SourceKey: "k"}}
+	check := func(expected bool) {
+		b, _, e := buildHeadscaleClientPolicy(grants, []headscaleNodeDetails{n})
+		if e != nil || strings.Contains(string(b), route+":*") != expected {
+			t.Fatal(string(b), e)
+		}
+	}
+	check(false)
+	n.ApprovedRoutes = []string{route}
+	n.SubnetRoutes = []string{route}
+	check(true)
+	n.AvailableRoutes = nil
+	check(false)
+	n.AvailableRoutes = []string{route}
+	n.MachineKey = "changed"
+	check(false)
+	if !subnetConflict([]headscaleNodeDetails{n}, "6", "10.106.2.0/24") {
+		t.Fatal("overlap")
+	}
+}
+
+func TestClientSubnetGrantExpiry(t *testing.T) {
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
+	const route = "10.106.2.174/32"
+	provider := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "5", Online: true, IPAddresses: []string{"100.64.0.5"}}, MachineKey: "provider", AvailableRoutes: []string{route}, ApprovedRoutes: []string{route}, SubnetRoutes: []string{route}}
+	client := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "6", Online: true, IPAddresses: []string{"100.64.0.6"}}, MachineKey: "client"}
+	nodes := []headscaleNodeDetails{provider, client}
+	expires := time.Now().Add(time.Hour)
+	grant := headscalePolicyGrant{Scope: "subnet", SourceID: "6", SourceKey: "client", TargetID: "5", TargetKey: "provider", Prefix: route, ExpiresAt: &expires}
+	policy, _, err := buildHeadscaleClientPolicy([]headscalePolicyGrant{grant}, nodes)
+	if err != nil || !strings.Contains(string(policy), route+":*") {
+		t.Fatal(string(policy), err)
+	}
+	expires = time.Now().Add(-time.Second)
+	policy, _, err = buildHeadscaleClientPolicy([]headscalePolicyGrant{grant}, nodes)
+	if err != nil || strings.Contains(string(policy), route+":*") {
+		t.Fatal(string(policy), err)
+	}
+	// The client's separate mesh permission continues to cover the subnet.
+	mesh := headscalePolicyGrant{Scope: "mesh", SourceID: "6", SourceKey: "client"}
+	providerScope := headscalePolicyGrant{Scope: "provider", SourceID: "5", SourceKey: "provider"}
+	policy, _, err = buildHeadscaleClientPolicy([]headscalePolicyGrant{grant, mesh, providerScope}, nodes)
+	if err != nil || !strings.Contains(string(policy), route+":*") {
+		t.Fatal(string(policy), err)
+	}
+}
+
+func TestClientSubnetPostgres(t *testing.T) {
+
+	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Skip(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	suffix := fmt.Sprintf("hs-lan-%d", time.Now().UnixNano())
+	insert := func(q string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, q+" RETURNING id::text", args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := insert(`INSERT INTO users(username,password_hash,role) VALUES($1,'unused','operator')`, suffix)
+	defer exec(`DELETE FROM users WHERE id::text=$1`, user)
+	t.Setenv("HEADSCALE_MANAGE_CLIENT_POLICY", "false")
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
+	const route = "10.106.2.174/32"
+	n := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "5", Online: true, IPAddresses: []string{"100.64.0.5"}}, MachineKey: "k", AvailableRoutes: []string{route}, ApprovedRoutes: []string{"192.168.1.0/24"}}
+	reader := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "6", Online: true, IPAddresses: []string{"100.64.0.6"}}, MachineKey: "read"}
+	browser := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "1", Online: true, IPAddresses: []string{"100.64.0.1"}}, MachineKey: "server"}
+	policy := `{"acls":[]}`
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/policy":
+			if r.Method == "PUT" {
+				var in struct{ Policy string }
+				json.NewDecoder(r.Body).Decode(&in)
+				policy = in.Policy
+			}
+			jsonOut(w, map[string]any{"policy": policy, "updatedAt": time.Now()})
+		case "/api/v1/node":
+			jsonOut(w, map[string]any{"nodes": []headscaleNodeDetails{n, browser, reader}})
+		case "/api/v1/node/5/approve_routes":
+			var body struct{ Routes []string }
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Error("bad update")
+			}
+			n.ApprovedRoutes = body.Routes
+			jsonOut(w, map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := headscaleHTTPClient
+	headscaleHTTPClient = srv.Client()
+	defer func() { headscaleHTTPClient = old }()
+	id := insert("INSERT INTO headscale_client_enrollments(origin,user_id,node_id,machine_key,application_state,gateway_scope) VALUES($1,$2,'5','k','registered','')", srv.URL, user)
+	defer exec("DELETE FROM headscale_client_enrollments WHERE id=$1", id)
+	defer exec("DELETE FROM audit_logs WHERE user_id=$1", user)
+	cfg := headscaleClientConfig{origin: srv.URL, apiKey: "test"}
+	a := &app{db: db}
+	change := func(admin bool, action, prefix string, want int) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/", strings.NewReader(fmt.Sprintf(`{"action":%q,"id":%q,"prefix":%q}`, action, id, prefix)))
+		r.Header.Set("Content-Type", "application/json")
+		a.updateHeadscaleClient(w, r, cfg, user, admin)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	change(false, "approveRoute", route, 403)
+	change(true, "approveRoute", "10.1.1.1/32", 409)
+	change(true, "approveRoute", route, 200)
+	if !slices.Contains(n.ApprovedRoutes, route) {
+		t.Fatal("not approved")
+	}
+	w := httptest.NewRecorder()
+	a.listHeadscaleClients(w, httptest.NewRequest("GET", "/", nil), cfg, user, true)
+	if !strings.Contains(w.Body.String(), route) {
+		t.Fatal(w.Body.String())
+	}
+	n.SubnetRoutes = []string{route}
+	for _, key := range []string{"HEADSCALE_MANAGE_CLIENT_POLICY", "HEADSCALE_BROWSER_AUTO_GRANTS", "HEADSCALE_USERSPACE_EXPERIMENTAL"} {
+		t.Setenv(key, "true")
+	}
+	t.Setenv("HEADSCALE_URL", srv.URL)
+	t.Setenv("HEADSCALE_API_KEY", "test")
+	t.Setenv("HEADSCALE_ENROLL_POLICY_SHA256", headscalePolicySHA([]byte(policy)))
+	exec("UPDATE users SET platform_admin=true,role='admin' WHERE id=$1", user)
+	var version int
+	if e := db.QueryRow("SELECT auth_version FROM users WHERE id=$1", user).Scan(&version); e != nil {
+		t.Fatal(e)
+	}
+	a.operatorTokens = map[string]loginSession{credentialHash("test"): {UserID: user, Version: version, ExpiresAt: time.Now().Add(time.Hour)}}
+	b := insert("INSERT INTO headscale_client_enrollments(origin,user_id,node_id,machine_key) VALUES($1,$2,'1','server')", srv.URL, user)
+	defer exec("DELETE FROM headscale_client_enrollments WHERE id=$1", b)
+	defer exec("DELETE FROM headscale_client_policy_state WHERE origin=$1", srv.URL)
+	hub := shareHub{a: a, jump: "test:2222", web: []string{"agent.test:18494"}}
+	create := func(subnet, host string, want int) string {
+		req := httptest.NewRequest("POST", "/", strings.NewReader(fmt.Sprintf(`{"Client":%q,"Subnet":%q,"Target":%q,"SSHPort":2222,"Minutes":60}`, id, subnet, host)))
+		req.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "test"})
+		w := httptest.NewRecorder()
+		hub.admin(w, req)
+		if w.Code != want {
+			state, _ := a.headscaleClientPolicyState(ctx, srv.URL)
+			t.Fatal(w.Code, w.Body.String(), state.LastError)
+		}
+		var out map[string]string
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return out["id"]
+	}
+	create(route, "10.106.2.175", 409)
+	create("", "100.64.0.1", 409)
+	self := create("", "", 200)
+	sub := create(route, "10.106.2.174", 200)
+	if hub.lookup(ctx, self) == nil || hub.lookup(ctx, sub) == nil || !strings.Contains(policy, "10.106.2.174:2222") || !strings.Contains(policy, "100.64.0.5:2222") {
+		t.Fatal("missing share grants", policy)
+	}
+	if strings.Contains(policy, route+":*") {
+		t.Fatal("implicit grant", policy)
+	}
+	exec("UPDATE headscale_client_enrollments SET gateway_scope='mesh' WHERE id=$1", id)
+	exec("UPDATE headscale_client_enrollments SET gateway_scope='' WHERE id=$1", id)
+	if hub.lookup(ctx, sub) == nil {
+		t.Fatal("scope change revoked share")
+	}
+	rid := insert("INSERT INTO headscale_client_enrollments(origin,user_id,node_id,machine_key,application_state) VALUES($1,$2,'6','read','registered')", srv.URL, user)
+	defer exec("DELETE FROM headscale_client_enrollments WHERE id=$1", rid)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = saveSubnetGrant(ctx, tx, srv.URL, rid, id, route, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.syncHeadscaleClientPolicy(ctx); err != nil || !strings.Contains(policy, route+":*") || strings.Contains(policy, "100.64.0.5:*") || !strings.Contains(policy, "100.64.0.6") {
+		t.Fatal(err, policy)
+	}
+	change(true, "disableRoute", route, 200)
+	var count int
+	if err = db.QueryRow("SELECT count(*) FROM headscale_subnet_grants WHERE client_id=$1", rid).Scan(&count); err != nil || count != 0 || strings.Contains(policy, route+":*") {
+		t.Fatal(err, count, policy)
+	}
+	if hub.lookup(ctx, sub) != nil || hub.lookup(ctx, self) == nil || strings.Contains(policy, "10.106.2.174:2222") {
+		t.Fatal("incorrect route revocation", policy)
+	}
+	exec("UPDATE headscale_client_enrollments SET revoked_at=now() WHERE id=$1", id)
+	if hub.lookup(ctx, self) != nil {
+		t.Fatal("share survived client removal")
+	}
+	if !slices.Equal(n.ApprovedRoutes, []string{"192.168.1.0/24"}) {
+		t.Fatal(n.ApprovedRoutes)
+	}
+}
+
+type timeoutTransport func(*http.Request) (*http.Response, error)
+
+func (f timeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestClientSubnetReadbackAfterTimeout(t *testing.T) {
+	old := headscaleHTTPClient
+	defer func() { headscaleHTTPClient = old }()
+	writes, reads := 0, 0
+	headscaleHTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: timeoutTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			writes++
+			return nil, context.DeadlineExceeded
+		}
+		reads++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"nodes":[{"id":"5","machineKey":"key","approvedRoutes":["10.0.0.0/24"]}]}`))}, nil
+	})}
+	cfg := headscaleClientConfig{origin: "https://example.test", apiKey: "test"}
+	if err := cfg.approveRoutes(context.Background(), "5", "key", []string{"10.0.0.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.approveRoutes(context.Background(), "5", "key", nil); err == nil {
+		t.Fatal("accepted wrong routes")
+	}
+	if writes != 2 || reads != 2 {
+		t.Fatal(writes, reads)
+	}
+}

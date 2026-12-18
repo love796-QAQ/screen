@@ -1104,6 +1104,11 @@
       const result = await request('network/known-wifi', { method: 'POST', body: JSON.stringify({ action: 'connect', uuid: item.uuid, device: $('wifiNetDevice').value, password }), signal: AbortSignal.timeout(15000) });
       $('wifiPassword').value = '';
       if ($('knownWifiDialog').open) $('knownWifiDialog').close();
+      if (result.confirmationRequired) {
+        beginNetworkConfirmation(result);
+        message('knownWifiStatus','连接恢复后请确认保存，超时将自动恢复原网络。');
+        return;
+      }
       beginWifiAutoProgress(result, item.ssid);
       message('knownWifiStatus', `正在连接“${item.ssid}”，成功后会自动保存，无需确认。`);
     } catch (error) {
@@ -1215,7 +1220,7 @@
     $('checkpointKicker').textContent = '需要确认的网络更改';
     $('checkpointTitle').textContent = '网络更改正在应用，请确认连接';
     $('checkpointMessage').hidden = false;
-    $('checkpointMessage').textContent = '网络更改正在应用。终端可能断开并使用新的 IP 地址；请连接回同一网络，在新的终端地址打开此页面，再点击“连接正常，确认保存”。如果无法确认，系统会在倒计时结束后自动恢复原设置。';
+    $('checkpointMessage').textContent = platform ? '请等待网关重新连接，再从管理端点击“连接正常，确认保存”。倒计时结束前未确认，终端会自动恢复原网络。' : '网络更改正在应用。终端可能断开并使用新的 IP 地址；请连接回同一网络，在新的终端地址打开此页面，再点击“连接正常，确认保存”。如果无法确认，系统会在倒计时结束后自动恢复原设置。';
     $('checkpointManualActions').hidden = false;
     $('confirmNetwork').hidden = false; $('restoreNetwork').hidden = false;
     $('confirmNetwork').disabled = !!data.applying;
@@ -1405,7 +1410,7 @@
       if (stillSelected) $('wifiPassword').value = '';
       if (result.confirmationRequired) {
         beginNetworkConfirmation(result);
-        if (stillSelected) message('wifiConnectStatus', '正在使用预存的静态地址连接，连通后请确认。');
+        if (stillSelected) message('wifiConnectStatus', '连接恢复后请确认保存，超时将自动恢复原网络。');
       } else {
         beginWifiAutoProgress(result, choice.ssid);
         if (stillSelected) message('wifiConnectStatus', '正在连接；成功后自动保存，无需确认。');

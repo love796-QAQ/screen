@@ -1,0 +1,19 @@
+# Optional management node. Keep the state volume between upgrades.
+services:
+  management-node:
+    image: ${TAILSCALE_IMAGE:-tailscale/tailscale:v1.106.6}
+    network_mode: service:server
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - management-state:/var/lib/tailscale
+    environment:
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: screen-management
+      TS_EXTRA_ARGS: "--login-server=${HEADSCALE_URL:?set HEADSCALE_URL} --accept-routes --accept-dns=false --shields-up"
+volumes:
+  management-state:

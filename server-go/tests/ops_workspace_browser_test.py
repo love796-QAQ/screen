@@ -21,7 +21,7 @@ class Fixture(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlparse(self.path).path
   if path in ('/admin','/admin.html'): return self.file(WEB/'admin.html','text/html')
-  if path in ('/auth.js','/time.js','/select-ui.js','/host-trust.js','/scrollbars.css','/select-ui.css','/admin-ui.css'): return self.file(WEB/path[1:],'text/javascript' if path.endswith('.js') else 'text/css')
+  if path in ('/headscale.js','/auth.js','/time.js','/select-ui.js','/host-trust.js','/scrollbars.css','/select-ui.css','/admin-ui.css'): return self.file(WEB/path[1:],'text/javascript' if path.endswith('.js') else 'text/css')
   data={'/api/v1/auth/me':{'username':'fixture','role':'admin','platformAdmin':True,'expiresAt':'2099-01-01T00:00:00Z'},'/api/v1/schools':[{'id':'org-a','name':'当前组织'},{'id':'org-b','name':'外部组织'}],'/api/v1/canteens':[{'id':'dept-root','schoolId':'org-a','name':'总务部'},{'id':'dept-child','schoolId':'org-a','name':'后勤组'},{'id':'dept-b','schoolId':'org-b','name':'外部部门'}],'/api/v1/gateways':[{'gatewayId':'gw-a1','canteenId':'dept-root','name':'A 网关','lanIp':'10.1.0.2','status':'online'},{'gatewayId':'gw-a2','canteenId':'dept-child','name':'B 网关','lanIp':'10.1.0.3','status':'offline'},{'gatewayId':'gw-b','canteenId':'dept-b','name':'不可见网关','lanIp':'10.9.0.2','status':'online'}],'/api/v1/devices':[{'id':'dev-a','gatewayId':'gw-a1','currentIp':'10.1.0.30','isFixed':True,'status':'online'}],'/api/v1/organization-directory':[{'id':'org-a','name':'当前组织','active':True},{'id':'org-b','name':'外部组织'}],'/api/v1/trash/organizations':[],'/api/v1/audits':[],'/api/v1/gateways/pending':[]}
   if path=='/api/v1/organizations/org-a/departments': return self.json([{'id':'dept-root','name':'总务部','state':'active'},{'id':'dept-child','name':'后勤组','parentId':'dept-root','state':'active'}])
   if path.startswith('/api/v1/organizations/'): return self.json([])
@@ -59,6 +59,23 @@ class OpsWorkspaceBrowserTest(unittest.TestCase):
    scan=page.get_by_role('button',name='扫描局域网'); self.assertTrue(scan.is_visible()); scan.click(); page.locator('#scanDialogSave').click(); queued=page.locator('.gateway-scan-progress.is-queued'); queued.wait_for(); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); self.assertEqual(queued.evaluate('e=>getComputedStyle(e).backgroundColor'),'rgba(0, 0, 0, 0)'); self.assertEqual(Fixture.scan_posts,1)
    Fixture.scan_status='running'; page.locator('.gateway-scan-progress.is-running').wait_for(timeout=5000); Fixture.scan_poll_error=True; page.wait_for_timeout(2700); self.assertTrue(page.locator('.gateway-scan-progress.is-running').is_visible()); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); self.assertFalse(errors,errors)
    Fixture.scan_poll_error=False; page.reload(wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.locator('#opsSearchFilter').fill('10.1.0.2'); page.locator('#canteenOps .gateway-workspace').wait_for(); page.wait_for_timeout(800); page.locator('.gateway-scan-progress.is-running').wait_for(); Fixture.scan_status='completed'; page.locator('.gateway-scan-progress.is-completed').wait_for(timeout=5000); self.assertEqual(page.get_by_role('button',name='扫描局域网').count(),0); page.wait_for_timeout(4200); self.assertTrue(page.get_by_role('button',name='扫描局域网').is_visible()); page.locator('.nav [data-view="overview"]').click(); self.assertFalse(page.locator('.gateway-scan-progress').is_visible()); self.assertFalse(errors,errors); browser.close()
+ def test_switch_to_single_gateway_and_smooth_progress(self):
+  with sync_playwright() as p:
+   Fixture.scan_status='running'; Fixture.scan_poll_error=False
+   browser=p.chromium.launch(); page=browser.new_page(); page.set_default_timeout(6000)
+   page.route('**/api/v1/organizations/org-b/departments',lambda r:r.fulfill(json=[{'id':'dept-b','schoolId':'org-b','name':'外部部门','state':'active'}]))
+   page.goto(self.url+'/admin#canteen')
+   page.locator('.gateway-card').first.wait_for()
+   page.evaluate("ManagementSettings.switchOrganization('org-b')")
+   page.get_by_role('button',name='扫描局域网').wait_for()
+   page.evaluate("ManagementSettings.switchOrganization('org-a')")
+   page.evaluate("openGatewayWorkspace('gw-a1')")
+   bar=page.locator('.is-running .gateway-scan-track i')
+   bar.wait_for()
+   bar.evaluate('e=>window.scanTrack=e')
+   page.wait_for_timeout(2750)
+   self.assertTrue(bar.evaluate("e=>window.scanTrack===e && getComputedStyle(e).animationDirection==='alternate'"))
+   browser.close()
  def test_direct_workspace_reload_loads_scan_state(self):
   with sync_playwright() as p:
    Fixture.scan_status='none'; Fixture.scan_poll_error=False

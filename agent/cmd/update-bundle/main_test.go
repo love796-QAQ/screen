@@ -1,18 +1,94 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"example.edu/canteen-agent/internal/updates"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAgentBundleSignsOnlyStagedBinary(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "usr/local/bin/canteen-agent")
+	if err := os.MkdirAll(filepath.Dir(bin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(source, []byte("package main\nvar agentVersion string\nfunc main(){ println(agentVersion) }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-ldflags=-X main.agentVersion=1.2.3", "-o", bin, source)
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v %s", err, output)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := t.TempDir()
+	key, pub := filepath.Join(keys, "private"), filepath.Join(keys, "public")
+	for p, b := range map[string][]byte{key: private, pub: public} {
+		if err := os.WriteFile(p, []byte(base64.StdEncoding.EncodeToString(b)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(root, "agent.tar.gz")
+	if err := runAgentBundle(root, "1.2.4", "", "", key, pub, out); err == nil {
+		t.Fatal("accepted mismatched binary version")
+	}
+	if err := runAgentBundle(root, "1.2.3", "1.2.2", "test", key, pub, out); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	contents := map[string][]byte{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents[h.Name], err = io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var manifest updates.Manifest
+	if len(contents) != 3 || json.Unmarshal(contents["manifest.json"], &manifest) != nil || manifest.Profile != "agent" || manifest.Arch != "amd64" || len(manifest.Files) != 1 || manifest.Files[0].Mode != 0755 {
+		t.Fatalf("unexpected bundle: %+v", manifest)
+	}
+	sig, err := base64.StdEncoding.DecodeString(string(contents["signature.ed25519"]))
+	if err != nil || !ed25519.Verify(public, contents["manifest.json"], sig) {
+		t.Fatal("invalid signature", err)
+	}
+	digest := sha256.Sum256(contents["payload/usr/local/bin/canteen-agent"])
+	if hex.EncodeToString(digest[:]) != manifest.Files[0].SHA256 {
+		t.Fatal("payload hash mismatch")
+	}
+}
 
 func testFile(p, body string, mode int64) updates.File {
 	s := sha256.Sum256([]byte(body))

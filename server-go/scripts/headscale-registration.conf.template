@@ -1,0 +1,39 @@
+# Front only the public Headscale listener. Keep the original host for Noise and DERP.
+map $http_upgrade $hs_connection {
+    default upgrade;
+    '' close;
+}
+server {
+    listen 18491 ssl;
+    ssl_certificate /tls/cert;
+    ssl_certificate_key /tls/key;
+    access_log off;
+    server_tokens off;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $control headscale:18491;
+
+    location ~ ^/register/(hskey-authreq-[A-Za-z0-9_-]+)/?$ {
+        add_header Referrer-Policy no-referrer always;
+        add_header Cache-Control no-store always;
+        return 302 "${OPS_ORIGIN}/admin#join=$1";
+    }
+
+    location / {
+        proxy_pass https://$control;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $hs_connection;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_ssl_server_name on;
+        proxy_ssl_name $host;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1d;
+        proxy_send_timeout 1d;
+    }
+}

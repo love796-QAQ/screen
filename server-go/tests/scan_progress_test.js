@@ -36,9 +36,9 @@ for (const required of [
   'hideWorkspaceScan(gatewayId,current.id)',
   'scanProgressMarkup(gateway.gatewayId)',
   '${progress||`<button class="primary" onclick="scanGateway(${js(gateway.gatewayId)})">扫描局域网</button>`}',
-  '准备中',
+  '读取状态中…',
   'canteenScans={...canteenScans,[gateway.gatewayId]:Array.isArray(scans)?scans:[]}',
-  'currentWorkspaceGateway()!==gatewayId',
+  'currentWorkspaceGateway()===gatewayId',
   'stopWorkspaceScanPoll();state.gateway=\'\''
 ]) if (!workspace.includes(required)) throw new Error(`final workspace scan guard missing: ${required}`);
 console.log('scan progress rendering and stale-task guards: PASS');

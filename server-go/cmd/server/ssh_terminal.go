@@ -160,19 +160,11 @@ func (a *app) sshTerminal(w http.ResponseWriter, r *http.Request, id string) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, remote, release, ok := a.beginSessionWithAction(w, r, id, "ssh", "ssh_terminal")
+	ctx, remote, release, ok := a.beginSessionForAttachment(w, r, id, "ssh", "ssh_terminal")
 	if !ok {
 		return
 	}
 	defer release()
-	// A terminal WebSocket is owned by exactly one browser page.  Unlike a Web
-	// proxy page there is no reconnection grace period: once its socket ends,
-	// the SSH transport and the temporary access record must end with it.
-	defer func() {
-		if _, closeErr := a.endSession(context.Background(), id, principal(r)); closeErr != nil {
-			log.Printf("close terminal session %s: %v", id, closeErr)
-		}
-	}()
 	started, outcome := time.Now(), "failed"
 	defer func() {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -188,6 +180,16 @@ func (a *app) sshTerminal(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer client.Close()
+	attachment, err := a.attachSession(ctx, id, principal(r))
+	if err != nil {
+		writeTerminalError(client, "Session expired or unavailable")
+		return
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, _ = a.detachAttachment(cleanupCtx, id, principal(r), attachment)
+	}()
 	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stopClient()
 	auth, err := a.sshAuthForSession(ctx, remote)
@@ -197,7 +199,22 @@ func (a *app) sshTerminal(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	transportCtx, cancelTransport := context.WithCancel(ctx)
-	input, inputDone := readTerminalEvents(transportCtx, client, cancelTransport)
+	var lastActivity time.Time
+	input, inputDone := readTerminalEventsWithActivity(transportCtx, client, cancelTransport, func() bool {
+		if time.Since(lastActivity) < 30*time.Second {
+			return true
+		}
+		_, ok, err := a.touchRemoteSession(transportCtx, id, principal(r), attachment)
+		if err != nil || !ok {
+			return false
+		}
+		_, ok, err = a.touchLogin(transportCtx, principal(r))
+		if err != nil || !ok {
+			return false
+		}
+		lastActivity = time.Now()
+		return true
+	})
 	defer func() {
 		cancelTransport()
 		_ = client.Close()
@@ -253,6 +270,13 @@ func (a *app) sshTerminal(w http.ResponseWriter, r *http.Request, id string) {
 		_ = output.Close()
 	})
 	<-shellDone
+	if outcome == "completed" {
+		_ = client.SetWriteDeadline(time.Now().Add(sshHandshakeTimeout))
+		_ = client.WriteJSON(map[string]bool{"ended": true})
+		if _, err := a.endSession(context.Background(), id, principal(r)); err != nil {
+			log.Printf("close terminal session %s: %v", id, err)
+		}
+	}
 }
 
 func validTerminalResize(message terminalResizeMessage) bool {
@@ -260,6 +284,10 @@ func validTerminalResize(message terminalResizeMessage) bool {
 }
 
 func readTerminalEvents(ctx context.Context, client *websocket.Conn, cancel context.CancelFunc) (<-chan terminalInputEvent, <-chan struct{}) {
+	return readTerminalEventsWithActivity(ctx, client, cancel, nil)
+}
+
+func readTerminalEventsWithActivity(ctx context.Context, client *websocket.Conn, cancel context.CancelFunc, activity func() bool) (<-chan terminalInputEvent, <-chan struct{}) {
 	input := make(chan terminalInputEvent, 16)
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
@@ -286,6 +314,9 @@ func readTerminalEvents(ctx context.Context, client *websocket.Conn, cancel cont
 					}
 					event = terminalInputEvent{resize: &resize}
 				}
+			}
+			if event.resize == nil && len(event.data) > 0 && activity != nil && !activity() {
+				return
 			}
 			select {
 			case input <- event:
@@ -336,6 +367,8 @@ func relaySSHTerminal(ctx context.Context, client *websocket.Conn, stdin io.Writ
 }
 
 func relaySSHTerminalEvents(ctx context.Context, client *websocket.Conn, input <-chan terminalInputEvent, stdin io.Writer, stdout io.Reader, resize func(rows, cols int) error, waitShell func() error, closeSSH func()) string {
+	relayCtx, cancelRelay := context.WithCancel(ctx)
+	defer cancelRelay()
 	done := make(chan string, 2)
 	var workers sync.WaitGroup
 	workers.Add(2)
@@ -359,7 +392,7 @@ func relaySSHTerminalEvents(ctx context.Context, client *websocket.Conn, input <
 					done <- "failed"
 					return
 				}
-			case <-ctx.Done():
+			case <-relayCtx.Done():
 				done <- "closed"
 				return
 			}
@@ -378,7 +411,8 @@ func relaySSHTerminalEvents(ctx context.Context, client *websocket.Conn, input <
 				}
 			}
 			if err != nil {
-				if errors.Is(err, io.EOF) && waitShell() == nil {
+				var exitErr *ssh.ExitError
+				if (errors.Is(err, io.EOF) && waitShell() == nil) || errors.As(err, &exitErr) {
 					done <- "completed"
 				} else {
 					done <- "failed"
@@ -393,6 +427,7 @@ func relaySSHTerminalEvents(ctx context.Context, client *websocket.Conn, input <
 	case <-ctx.Done():
 		outcome = "closed"
 	}
+	cancelRelay()
 	closeSSH()
 	workers.Wait()
 	return outcome

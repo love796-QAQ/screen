@@ -87,6 +87,87 @@ func TestTerminalUpdateRejectTamperedPayload(t *testing.T) {
 	}
 }
 
+func TestAgentUpdateContractAndPublicationIsolation(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERMINAL_UPDATE_PUBLIC_KEYS", base64.StdEncoding.EncodeToString(public))
+	root := t.TempDir()
+	t.Setenv("TERMINAL_UPDATE_STORAGE_DIR", root)
+	body := []byte("agent binary")
+	digest := sha256.Sum256(body)
+	file := updateFile{Path: "usr/local/bin/canteen-agent", SHA256: hex.EncodeToString(digest[:]), Mode: 0755}
+	manifest := updateManifest{Profile: "agent", Version: "1.2.3", Arch: "amd64", MinVersion: "1.2.2", Files: []updateFile{file}}
+	for name, mutate := range map[string]func(*updateManifest){
+		"remove":    func(m *updateManifest) { m.Remove = []string{file.Path} },
+		"target":    func(m *updateManifest) { m.Target = []updateFile{file} },
+		"base":      func(m *updateManifest) { m.Bases = []updateBase{{Version: "1.2.2"}} },
+		"migration": func(m *updateManifest) { m.ConfigMigrations = []updateConfigMigration{{Path: file.Path}} },
+		"rotation":  func(m *updateManifest) { m.KeyRotation = &updateKeyRotation{} },
+		"reboot":    func(m *updateManifest) { m.RequiresReboot = true },
+		"path":      func(m *updateManifest) { m.Files[0].Path = "usr/local/bin/screen-update" },
+		"mode":      func(m *updateManifest) { m.Files[0].Mode = 0644 },
+		"version":   func(m *updateManifest) { m.MinVersion = m.Version },
+	} {
+		m := manifest
+		m.Files = append([]updateFile(nil), manifest.Files...)
+		mutate(&m)
+		if _, err := inspectUpdate(writeManagedPackage(t, m, private, body)); err == nil {
+			t.Errorf("accepted invalid agent %s", name)
+		}
+	}
+	filename := writeManagedPackage(t, manifest, private, body)
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := manifest
+	ordinary.Profile = ""
+	ordinary.Version = "1.3.0"
+	ordinaryData, err := os.ReadFile(writeManagedPackage(t, ordinary, private, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{operatorTokens: map[string]loginSession{credentialHash("updates-test"): {Role: "admin", ExpiresAt: time.Now().Add(time.Hour)}}}
+	call := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/v1/admin/terminal-updates"+path, bytes.NewReader(body))
+		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "updates-test"})
+		w := httptest.NewRecorder()
+		a.adminTerminalUpdates(w, r)
+		return w
+	}
+	ids := make([]string, 0, 2)
+	for _, pkg := range [][]byte{ordinaryData, data} {
+		w := call("POST", "", pkg)
+		var release updateRelease
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &release) != nil {
+			t.Fatalf("upload: %d %s", w.Code, w.Body.String())
+		}
+		ids = append(ids, release.ID)
+		if w = call("POST", "/"+release.ID+"/publish", nil); w.Code != 200 {
+			t.Fatalf("publish: %d %s", w.Code, w.Body.String())
+		}
+	}
+	for _, tc := range []struct{ query, id string }{{"", ids[0]}, {"&profile=agent", ids[1]}} {
+		w := httptest.NewRecorder()
+		a.publicTerminalUpdates(w, httptest.NewRequest("GET", "/api/v1/terminal-updates/latest?arch=amd64&version=1.0.0"+tc.query, nil))
+		var release updateRelease
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &release) != nil || release.ID != tc.id {
+			t.Fatalf("latest %s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
+	if w := call("POST", "/"+ids[1]+"/withdraw", nil); w.Code != 200 {
+		t.Fatalf("withdraw: %d %s", w.Code, w.Body.String())
+	}
+	if _, err = os.Stat(filepath.Join(root, "published-amd64.json")); err != nil {
+		t.Fatal("ordinary publication was affected", err)
+	}
+	if _, err = os.Stat(filepath.Join(root, "published-agent-amd64.json")); !os.IsNotExist(err) {
+		t.Fatal("agent publication was not removed", err)
+	}
+}
+
 func testProfileUpdatePackage(t *testing.T, paths []string, profile string) string {
 	t.Helper()
 	public, private, _ := ed25519.GenerateKey(rand.Reader)

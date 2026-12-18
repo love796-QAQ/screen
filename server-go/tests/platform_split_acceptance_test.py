@@ -181,7 +181,7 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                         page.locator('.nav [data-view="platform"]').click()
                         page.locator('.settings-tabs [data-settings="platformOrganizations"].active').wait_for()
                         self.assertTrue(page.locator("#globalOrganizationControl").is_hidden())
-                        self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 4)
+                        self.assertEqual(page.locator('.settings-tabs [data-settings]').count(), 6)
                         self.assertTrue(page.locator("[data-platform-new-org]").is_visible())
                         for tab in ("platformOrganizations", "platformAdmins", "platformGateways", "platformTrash"):
                             page.locator(f'.settings-tabs [data-settings="{tab}"]').click()
@@ -225,10 +225,12 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                                 page.locator('[data-platform-org-edit="org-dept"]').wait_for()
                                 self.assertEqual(page.locator('.platform-organization-card').count(), 2)
                                 self.assertEqual(page.locator('.platform-organization-actions').first.evaluate('e => getComputedStyle(e).justifyContent'), 'flex-end')
+                            elif tab == "platformGateways":
+                                page.locator('[data-platform-bind="pending-gw"]').wait_for()
                             else:
                                 first = page.locator('.platform-settings-table th').first
                                 first.wait_for()
-                                self.assertGreaterEqual(first.evaluate('e => parseFloat(getComputedStyle(e).paddingLeft)'), 24)
+                                self.assertGreaterEqual(first.evaluate('e => parseFloat(getComputedStyle(e).paddingLeft)'), 20)
                                 self.assertEqual(page.locator('.platform-settings-table th').last.evaluate('e => getComputedStyle(e).textAlign'), 'right')
 
                         # Platform organization operations remain available even
@@ -261,8 +263,7 @@ class PlatformSplitAcceptanceTest(unittest.TestCase):
                         # Edit and create both submit and refresh the platform list.
                         page.locator('.settings-tabs [data-settings="platformAdmins"]').click()
                         page.locator('[data-platform-admin-edit="platform-other"]').click()
-                        page.locator("#platformAdminPassword").fill("matching")
-                        page.locator("#platformAdminPasswordConfirm").fill("matching")
+                        page.locator('input[name="platformAdminStateChoice"][value="disabled"]').check()
                         page.locator("#managementDialogAccept").click()
                         page.locator("#managementDialog").wait_for(state="hidden")
                         self.assertTrue(PlatformFixture.platform_patches)

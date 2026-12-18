@@ -34,6 +34,8 @@ var nmContextCommand = runNetworkCommandContext
 var nmBusctl = runBusctl
 
 type networkPending struct {
+	ManagementGateway   string    `json:"managementGateway,omitempty"`
+	ManagementRequest   string    `json:"managementRequest,omitempty"`
 	Token               string    `json:"token"`
 	Checkpoint          string    `json:"checkpoint"`
 	Profile             string    `json:"profile"`
@@ -59,6 +61,17 @@ type networkPending struct {
 	ExpiresBootMillis   int64     `json:"expiresBootMillis,omitempty"`
 	activationInFlight  bool
 	cancelActivation    context.CancelFunc
+}
+
+type managementContextKey struct{}
+type managementRequest struct{ Gateway, RequestID string }
+
+func managementConfirmationAllowed(p networkPending, r *http.Request) bool {
+	if p.ManagementGateway == "" {
+		return true
+	}
+	m, ok := r.Context().Value(managementContextKey{}).(managementRequest)
+	return ok && m.Gateway == p.ManagementGateway && m.RequestID != "" && m.RequestID != p.ManagementRequest
 }
 
 type networkOperationResult struct {
@@ -1162,6 +1175,11 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	management, _ := r.Context().Value(managementContextKey{}).(managementRequest)
+	// A management request must return over the new connection before commit.
+	if management.Gateway != "" {
+		req.AutoConfirm = false
+	}
 	token, e := randomHex(16)
 	if e != nil {
 		http.Error(w, "内部错误", 500)
@@ -1225,6 +1243,7 @@ func (s *service) networkApply(w http.ResponseWriter, r *http.Request) {
 	}
 	workerCtx, cancelWorker := context.WithDeadline(context.Background(), minTime(expires.Add(-networkCheckpointSafety), time.Now().Add(time.Duration(wait+10)*time.Second)))
 	pending := networkPending{
+		ManagementGateway: management.Gateway, ManagementRequest: management.RequestID,
 		Token: token, Checkpoint: checkpoint, Profile: pendingProfile, Device: req.Device,
 		Applying: true, activationInFlight: true, ExpiresAt: expires,
 		PreserveProfile: profileApply && !replaceCredentials, AutoConfirm: req.AutoConfirm, OriginalAutoconnect: originalAutoconnect,
@@ -1372,6 +1391,10 @@ func (s *service) networkConfirm(w http.ResponseWriter, r *http.Request) {
 	p, ok := networkState.pending[req.Token]
 	if !ok {
 		http.Error(w, "网络变更已过期或令牌无效", 410)
+		return
+	}
+	if req.Confirmed && !managementConfirmationAllowed(p, r) {
+		http.Error(w, "请通过管理端重新连接后确认网络", 403)
 		return
 	}
 	if p.Kind == "forget" || p.Restoring {

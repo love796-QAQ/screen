@@ -21,6 +21,27 @@ spec.loader.exec_module(settings)
 
 
 class SettingsWindowLifecycleTests(unittest.TestCase):
+    def test_network_status_excludes_tailscale_interface(self):
+        commands = {
+            ("ip", "-o", "-4", "addr", "show", "scope", "global"): (
+                "2: eth0 inet 192.168.1.20/24 scope global eth0\n"
+                "3: tailscale0 inet 100.64.0.2/32 scope global tailscale0\n"
+            ),
+            ("ip", "-4", "route", "show", "default"): (
+                "default via 192.168.1.1 dev eth0\n"
+                "default dev tailscale0\n"
+            ),
+            ("nmcli", "-g", "IP4.DNS", "device", "show", "eth0"): "192.168.1.1\n",
+        }
+        with patch.object(settings, "_command_text", side_effect=lambda args, **kwargs: commands[tuple(args)]), \
+             patch.object(settings, "active_wifi_profile", return_value=None), \
+             patch.object(builtins, "open", return_value=io.StringIO("nameserver 192.168.1.1\n")):
+            interfaces, dns = settings.collect_network_status()
+        self.assertEqual(list(interfaces), ["eth0"])
+        self.assertEqual(interfaces["eth0"]["addresses"], ["192.168.1.20/24"])
+        self.assertEqual(interfaces["eth0"]["gateways"], ["192.168.1.1"])
+        self.assertEqual(dns, ["192.168.1.1"])
+
     def test_single_real_window_across_nested_routes_and_confirmation(self):
         with patch.object(settings.GLib, 'idle_add'):
             owner = settings.Settings(); owner.show_all()

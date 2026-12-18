@@ -23,7 +23,6 @@ import (
 const (
 	maxSFTPZipFiles         = 64
 	maxSFTPZipBytes         = 256 << 20
-	maxSFTPDownloadDuration = time.Hour
 	sftpDownloadIdleTimeout = 2 * time.Minute
 )
 
@@ -40,12 +39,36 @@ func (w *sftpProgressWriter) Write(p []byte) (int, error) {
 	return w.w.Write(p)
 }
 func beginSFTPTransfer(w http.ResponseWriter, parent context.Context) (context.Context, io.Writer, func()) {
-	ctx, cancel := context.WithTimeout(parent, maxSFTPDownloadDuration)
+	ctx, cancel := context.WithCancel(parent)
 	controller := http.NewResponseController(w)
 	timer := time.AfterFunc(sftpDownloadIdleTimeout, cancel)
 	stop := context.AfterFunc(ctx, func() { _ = controller.SetWriteDeadline(time.Now()) })
 	progress := &sftpProgressWriter{w: w, timer: timer}
 	return ctx, progress, func() { timer.Stop(); stop(); cancel() }
+}
+
+// Renew only after bytes have actually reached the destination. Throttling
+// avoids a database and login update for every copy buffer.
+type sftpSessionProgressWriter struct {
+	w     io.Writer
+	touch func() error
+	last  time.Time
+}
+
+func (w *sftpSessionProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if n > 0 && err == nil && time.Since(w.last) >= 30*time.Second {
+		if err = w.touch(); err == nil {
+			w.last = time.Now()
+		}
+	}
+	return n, err
+}
+
+func (a *app) sftpProgressWriter(ctx context.Context, id string, p loginSession, destination io.Writer, download bool) io.Writer {
+	return &sftpSessionProgressWriter{w: destination, touch: func() error {
+		return a.touchSFTPTransfer(ctx, id, p, download)
+	}}
 }
 
 func validSFTPPath(p string) bool {
@@ -347,7 +370,7 @@ func (a *app) sftpUpload(w http.ResponseWriter, r *http.Request, id string) {
 		http.Error(w, "file upload failed", http.StatusBadRequest)
 		return
 	}
-	n, copyErr := upload.copyTo(out)
+	n, copyErr := upload.copyTo(a.sftpProgressWriter(ctx, id, principal(r), out, false))
 	closeErr := out.Close()
 	if copyErr != nil {
 		http.Error(w, "file upload failed", sftpUploadErrorStatus(copyErr))
@@ -413,7 +436,12 @@ func (a *app) sftpDownload(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	defer releaseLease()
 	setSFTPDownloadHeaders(w, targetPath, info.Size())
-	if n, err := copySFTPDownload(output, f, info.Size()); err != nil {
+	progress := a.sftpProgressWriter(transferCtx, id, principal(r), output, true)
+	remaining, ok := sftpResume(w, r, f, info.Size(), info.ModTime())
+	if !ok {
+		return
+	}
+	if n, err := copySFTPDownload(progress, f, remaining); err != nil {
 		if n == 0 {
 			w.Header().Del("Content-Disposition")
 			w.Header().Del("Content-Length")
@@ -492,7 +520,7 @@ func (a *app) sftpDownloadZip(w http.ResponseWriter, r *http.Request, id string)
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "sftp-files.zip"}))
 	w.Header().Set("Content-Type", "application/zip")
-	zw := zip.NewWriter(output)
+	zw := zip.NewWriter(a.sftpProgressWriter(transferCtx, id, principal(r), output, true))
 	var releaseLease func()
 	defer func() {
 		if releaseLease != nil {
@@ -615,4 +643,41 @@ func (a *app) sftpPathOperation(w http.ResponseWriter, r *http.Request, id, acti
 	}
 	outcome = "completed"
 	jsonOut(w, map[string]any{"ok": true, "path": req.Path})
+}
+
+// Single-file downloads may resume within an authenticated SFTP session.
+// Leave suffix and multi-range requests to a fresh full download.
+func sftpResume(w http.ResponseWriter, r *http.Request, f io.Seeker, size int64, modified time.Time) (int64, bool) {
+	h := w.Header()
+	h.Set("Accept-Ranges", "bytes")
+	date := modified.UTC().Format(http.TimeFormat)
+	h.Set("Last-Modified", date)
+	raw := r.Header.Get("Range")
+	if v := r.Header.Get("If-Range"); v != "" && v != date {
+		return size, true
+	}
+	if !strings.HasPrefix(raw, "bytes=") || !strings.HasSuffix(raw, "-") {
+		return size, true
+	}
+	offset, err := strconv.ParseInt(strings.TrimSuffix(raw[6:], "-"), 10, 64)
+	if err != nil || offset < 0 {
+		return size, true
+	}
+	if offset >= size {
+		h.Del("Content-Disposition")
+		h.Del("Content-Length")
+		h.Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return 0, false
+	}
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		h.Del("Content-Disposition")
+		h.Del("Content-Length")
+		http.Error(w, "file unavailable", 502)
+		return 0, false
+	}
+	h.Set("Content-Length", strconv.FormatInt(size-offset, 10))
+	h.Set("Content-Range", "bytes "+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(size-1, 10)+"/"+strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusPartialContent)
+	return size - offset, true
 }

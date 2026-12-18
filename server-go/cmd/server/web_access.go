@@ -464,7 +464,7 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 		return
 	}
 	if r.URL.Path == "/__remote_ops/activity" {
-		a.webActivity(w, r)
+		a.webActivity(w, r.WithContext(ctx), s)
 		return
 	}
 	if r.URL.Path == "/__remote_ops/upgrade-https" {

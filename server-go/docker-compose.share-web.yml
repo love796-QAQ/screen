@@ -1,0 +1,8 @@
+# Optional override for docker-compose.tls.yml. Keep public and listener ports identical.
+services:
+  server:
+    ports:
+      - "18494:18494"
+      - "18495:18495"
+    environment:
+      SHARE_WEB_ADDR: "${SHARE_HOST:?Set SHARE_HOST to the existing TLS hostname}:18494,${SHARE_HOST}:18495"

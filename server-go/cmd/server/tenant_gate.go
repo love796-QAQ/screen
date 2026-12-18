@@ -16,22 +16,17 @@ func (a *app) tenantDepartmentActionAllowed(ctx context.Context, userID, organiz
 	}
 	var allowed bool
 	err := a.db.QueryRowContext(ctx, `
-WITH RECURSIVE member AS (
-  SELECT m.id,m.department_id FROM organization_memberships m
+WITH member AS (
+  SELECT m.id,m.school_id,m.department_id,m.access_department_ids FROM organization_memberships m
   JOIN users u ON u.id=m.user_id
   WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL
-), descendants AS (
-  SELECT id FROM canteens WHERE id IN (SELECT department_id FROM member)
-  UNION ALL SELECT c.id FROM canteens c JOIN descendants d ON c.parent_id=d.id
 ), grants AS (
-  SELECT p.scope FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id
+  SELECT p.scope,m.school_id,m.department_id,m.access_department_ids FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id
   JOIN organization_roles r ON r.id=mr.role_id AND r.school_id::text=$2 AND r.state='active' AND r.deleted_at IS NULL
   JOIN organization_role_permissions p ON p.role_id=r.id AND p.action=$4
 )
 SELECT EXISTS(SELECT 1 FROM grants WHERE
-  scope='organization' OR
-  (scope='self_department' AND EXISTS(SELECT 1 FROM member WHERE department_id::text=$3)) OR
-  (scope='subtree' AND EXISTS(SELECT 1 FROM descendants WHERE id::text=$3))
+  tenant_permission_scope_allows(school_id,department_id,access_department_ids,scope,$3)
 )`, userID, organizationID, targetDepartmentID, action).Scan(&allowed)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -42,14 +37,22 @@ SELECT EXISTS(SELECT 1 FROM grants WHERE
 // tenantOperationAllowed is the single application gate for tenant resources.
 // A platform administrator is deliberately the only cross-organization
 // shortcut.  An org_admin is a management role, not a global administrator.
+type tenantQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 func (a *app) tenantOperationAllowed(ctx context.Context, userID, organizationID, departmentID, action string) (bool, error) {
 	if a.db == nil || userID == "" || organizationID == "" || action == "" {
 		return false, nil
 	}
+	return tenantOperationAllowedQuery(ctx, a.db, userID, organizationID, departmentID, action)
+}
+
+func tenantOperationAllowedQuery(ctx context.Context, q tenantQueryer, userID, organizationID, departmentID, action string) (bool, error) {
 	var allowed bool
-	err := a.db.QueryRowContext(ctx, `
-WITH RECURSIVE member AS (
- SELECT m.id,m.department_id FROM organization_memberships m
+	err := q.QueryRowContext(ctx, `
+WITH member AS (
+ SELECT m.id,m.school_id,m.department_id,m.access_department_ids FROM organization_memberships m
  JOIN users u ON u.id=m.user_id
  JOIN schools s ON s.id=m.school_id
  WHERE m.user_id::text=$1 AND m.school_id::text=$2
@@ -60,21 +63,19 @@ WITH RECURSIVE member AS (
 ), org_admin AS (
  SELECT EXISTS(SELECT 1 FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id
  JOIN organization_roles r ON r.id=mr.role_id
- WHERE r.system_key='org_admin' AND r.state='active' AND r.deleted_at IS NULL) ok
-), descendants AS (
- SELECT department_id id FROM member WHERE department_id IS NOT NULL
- UNION ALL SELECT c.id FROM canteens c JOIN descendants d ON c.parent_id=d.id
+ WHERE m.access_department_ids IS NULL AND r.school_id=m.school_id AND r.system_key='org_admin' AND r.state='active' AND r.deleted_at IS NULL) ok
 ), grants AS (
- SELECT p.scope FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id
+ SELECT p.scope,m.school_id,m.department_id,m.access_department_ids FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id
  JOIN organization_roles r ON r.id=mr.role_id AND r.school_id::text=$2 AND r.state='active' AND r.deleted_at IS NULL
  JOIN organization_role_permissions p ON p.role_id=r.id AND p.action=$4
 )
 SELECT (
-  (SELECT ok FROM platform) OR (SELECT ok FROM org_admin) OR
-  CASE WHEN $3='' THEN EXISTS(SELECT 1 FROM grants WHERE scope='organization')
-  ELSE EXISTS(SELECT 1 FROM grants WHERE scope='organization'
-    OR (scope='self_department' AND EXISTS(SELECT 1 FROM member WHERE department_id::text=$3))
-    OR (scope='subtree' AND EXISTS(SELECT 1 FROM descendants WHERE id::text=$3))) END
+  (SELECT ok FROM platform) OR ((SELECT ok FROM org_admin) AND $4 NOT IN ('gateway.headscale_tcp', 'device.headscale_tcp')) OR
+  EXISTS(SELECT 1 FROM grants
+    WHERE tenant_permission_scope_allows(school_id,department_id,access_department_ids,scope,$3)
+       OR ($3='' AND $4='organization.read' AND EXISTS(
+           SELECT 1 FROM canteens c WHERE c.school_id=grants.school_id AND c.id=ANY(grants.access_department_ids)
+             AND c.state='active' AND c.deleted_at IS NULL)))
 ) AND EXISTS(SELECT 1 FROM schools WHERE id::text=$2 AND deleted_at IS NULL AND suspended_at IS NULL)`, userID, organizationID, departmentID, action).Scan(&allowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -100,8 +101,12 @@ func (a *app) tenantGatewayAllowed(ctx context.Context, userID, gatewayID, actio
 }
 
 func (a *app) tenantDeviceAllowed(ctx context.Context, userID, deviceID, action string) (bool, error) {
+	return tenantDeviceAllowedQuery(ctx, a.db, userID, deviceID, action)
+}
+
+func tenantDeviceAllowedQuery(ctx context.Context, q tenantQueryer, userID, deviceID, action string) (bool, error) {
 	var orgID, departmentID string
-	err := a.db.QueryRowContext(ctx, `SELECT c.school_id::text,g.canteen_id::text FROM devices d
+	err := q.QueryRowContext(ctx, `SELECT c.school_id::text,g.canteen_id::text FROM devices d
 		JOIN gateways g ON g.id=d.gateway_id JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id
 		WHERE d.id::text=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
 		AND s.deleted_at IS NULL AND s.suspended_at IS NULL
@@ -112,7 +117,7 @@ func (a *app) tenantDeviceAllowed(ctx context.Context, userID, deviceID, action 
 	if err != nil {
 		return false, err
 	}
-	return a.tenantOperationAllowed(ctx, userID, orgID, departmentID, action)
+	return tenantOperationAllowedQuery(ctx, q, userID, orgID, departmentID, action)
 }
 
 // tenantSessionOwnerAllowed deliberately has no administrator shortcut: a
@@ -222,16 +227,13 @@ func (a *app) tenantHistoricalAuditAllowed(ctx context.Context, userID, organiza
 		return false, nil
 	}
 	var allowed bool
-	err := a.db.QueryRowContext(ctx, `WITH RECURSIVE member AS (
- SELECT m.id,m.department_id FROM organization_memberships m JOIN users u ON u.id=m.user_id
+	err := a.db.QueryRowContext(ctx, `WITH member AS (
+ SELECT m.id,m.school_id,m.department_id,m.access_department_ids FROM organization_memberships m JOIN users u ON u.id=m.user_id
  WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL
-), descendants AS (
- SELECT department_id id FROM member WHERE department_id IS NOT NULL
- UNION ALL SELECT c.id FROM canteens c JOIN descendants d ON c.parent_id=d.id
 ), platform AS (SELECT EXISTS(SELECT 1 FROM users WHERE id::text=$1 AND platform_admin AND NOT disabled AND deleted_at IS NULL) ok),
-org_admin AS (SELECT EXISTS(SELECT 1 FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id WHERE r.system_key='org_admin' AND r.state='active' AND r.deleted_at IS NULL) ok),
-grants AS (SELECT p.scope FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id AND r.school_id::text=$2 AND r.state='active' AND r.deleted_at IS NULL JOIN organization_role_permissions p ON p.role_id=r.id AND p.action='audit.read')
-SELECT (SELECT ok FROM platform) OR (SELECT ok FROM org_admin) OR EXISTS(SELECT 1 FROM grants WHERE scope='organization' OR (scope='self_department' AND EXISTS(SELECT 1 FROM member WHERE department_id::text=$3)) OR (scope='subtree' AND EXISTS(SELECT 1 FROM descendants WHERE id::text=$3)))`, userID, organizationID, departmentID).Scan(&allowed)
+org_admin AS (SELECT EXISTS(SELECT 1 FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id WHERE m.access_department_ids IS NULL AND r.school_id=m.school_id AND r.system_key='org_admin' AND r.state='active' AND r.deleted_at IS NULL) ok),
+grants AS (SELECT p.scope,m.school_id,m.department_id,m.access_department_ids FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id AND r.school_id::text=$2 AND r.state='active' AND r.deleted_at IS NULL JOIN organization_role_permissions p ON p.role_id=r.id AND p.action='audit.read')
+SELECT (SELECT ok FROM platform) OR (SELECT ok FROM org_admin) OR EXISTS(SELECT 1 FROM grants WHERE tenant_permission_scope_allows(school_id,department_id,access_department_ids,scope,$3))`, userID, organizationID, departmentID).Scan(&allowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -252,4 +254,17 @@ func (a *app) requireTenantOrganizationAdmin(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	return true
+}
+
+// Keep missing and unauthorized gateways indistinguishable to the caller.
+func (a *app) requireGatewayAction(w http.ResponseWriter, r *http.Request, id, action, denied string) bool {
+	allowed, err := a.tenantGatewayAllowed(r.Context(), principal(r).UserID, id, action)
+	if err != nil {
+		http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if !allowed {
+		http.Error(w, denied, http.StatusNotFound)
+	}
+	return allowed
 }

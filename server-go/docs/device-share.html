@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>设备访问分享 · 交互预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(125deg,#f8fafc,#eef0fd);color:#18233e;font:15px/1.6 "Microsoft YaHei",system-ui,sans-serif;min-height:100vh}
+main{width:min(1040px,94%);margin:auto;padding:32px 0 60px}header,.row,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:-1px}h2{font-size:20px}small,p{color:#63728f;font-size:14px}.logo{display:inline-grid;place-items:center;background:linear-gradient(135deg,#9ef2df,#96a0ff);width:40px;height:40px;border-radius:13px;font-size:13px;font-weight:bold}nav{margin:26px 0 20px;gap:18px;border-bottom:1px solid #dce2f5}button,input,select{font:inherit;color:inherit;background:white;border:1px solid #dbe1ef;border-radius:10px;padding:9px 14px;min-width:0;max-width:100%}button{cursor:pointer;font-weight:600;box-shadow:0 2px 3px #25376708}button:hover{border-color:#716ff0;color:#504ed1}button:disabled{opacity:.45;cursor:default}nav button{background:none;border:0;box-shadow:none;color:#63728f;border-radius:0;padding:10px 4px 14px;border-bottom:3px solid transparent}nav .active{color:#514fe1;border-color:#625ff1}
+.primary,.primary:hover{background:linear-gradient(135deg,#6763f2,#524ecf);color:white;border-color:transparent;box-shadow:0 6px 14px #5453ca2b}
+section{background:#fff;border-radius:20px;padding:clamp(18px,4vw,34px);box-shadow:0 12px 35px #283c7610;border:1px solid #dce3f4} .grid{display:grid;grid-template-columns:1fr 310px;gap:18px;align-items:start}
+label{display:block;font-size:14px;color:#445474;font-weight:600;margin:20px 0 7px}input,select{width:100%;color:#19233e}
+.service{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:9px}.hint{background:#f3f5ff;border-radius:12px;color:#47529b;padding:14px 16px;margin-top:18px;font-size:14px;overflow-wrap:anywhere}.error{color:#a53b35;background:#fff3ec}.tag{font-size:13px;background:#e3f7ef;color:#08765c;font-weight:600;border-radius:18px;padding:4px 11px}.quiet{color:#5651d4;background:#f0f0ff;border:0}.danger{color:#ac4242}
+footer{justify-content:flex-end;margin-top:24px}.line{padding:15px 0;border-bottom:1px solid #edf0f8;overflow-wrap:anywhere}.line strong{display:block;margin-top:4px}code{font:14px/1.6 Consolas,monospace;overflow-wrap:anywhere}#preview{max-width:580px;margin:auto}#preview h2{margin-bottom:8px}.top{margin-bottom:22px}.between{justify-content:space-between}.record{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:16px 0;border-bottom:1px solid #e8ecf7}.record>div:first-child{flex:1;min-width:160px}#demo{color:#616991;font-size:13px}.muted{font-size:13px;color:#6b7691;margin-top:8px}#feedback:empty{display:none}[hidden]{display:none!important}
+@media(max-width:800px){.grid{grid-template-columns:1fr}main{padding-top:18px}h1{font-size:21px}nav{gap:11px;font-size:14px}nav button{padding-inline:0}button,input,select{padding:9px 10px}.service{grid-template-columns:1fr 80px auto}}
+</style>
+<main>
+<header><div class="row"><span class="logo">OPS</span><h1>设备访问分享</h1></div><span id="demo">交互原型 · 示例数据 · 不连接真实设备</span></header>
+<nav><button onclick="show(0)">创建分享</button><button onclick="show(1)">分享记录</button><button onclick="show(2)">访客视角 ↗</button></nav>
+<div id="create" class="grid">
+<section><h2>创建访问分享</h2><p>选择目标和允许使用的服务。接收人无需平台账号。</p>
+<label for="target">分享设备</label><select id="target"><option>测试大屏 110 · 固定设备 · 192.168.1.95</option><option>测试大屏 110 · 网关本机</option><option>测试大屏 110 · 临时 IP · 192.168.1.60</option></select>
+<div class="row between"><label>允许访问的入口</label><small>协议 / 端口</small></div>
+<div id="services"></div>
+<button class="quiet" onclick="addService()">＋ 添加入口</button>
+<label for="ttl">有效期</label><select id="ttl"><option value="0.1666666667">10 分钟</option><option value=".5">30 分钟</option><option value="1" selected>1 小时</option><option value="4">4 小时</option><option value="24">24 小时</option><option value="168">7 天</option><option value="custom">自定义截止时间</option><option value="forever">长期</option></select>
+<input aria-label="截止时间" id="until" type="datetime-local" hidden style="margin-top:8px">
+<div id="rule" class="muted"></div>
+<label for="memo">内部备注 · 可选</label><input id="memo" placeholder="例如，厂家远程维护" maxlength="64">
+<footer><button class="primary" id="make" onclick="createShare()">生成分享链接</button></footer>
+</section>
+<section><h3>分享摘要</h3><div id="summary"></div><div class="hint" id="warning"></div><p class="muted">自动生成访问码。建议将链接和访问码分开发送。</p></section>
+</div>
+<section id="records" hidden><div class="row between top"><h2>分享记录</h2><button class="primary" onclick="show(0)">＋ 创建分享</button></div><div id="receipt"></div><div id="list"></div></section>
+<section id="preview" hidden></section>
+<div id="feedback" role="status" class="hint"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), make=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text||'';if(cls)e.className=cls;return e};
+function btn(text,fn,cls){const b=make('button',text,cls);b.onclick=fn;return b}
+function line(parent,label,value){const row=make('div','','line');row.append(make('small',label),make('strong',value));parent.append(row)}
+const items=[{id:'example',name:'示例 · 厂家调试',target:$('target').value,entries:['HTTPS 443','SSH 22'],end:Date.now()+3600000,code:'48271639',active:true}];
+let selected=items[0],fresh=null;
+function show(n){
+ ['create','records','preview'].forEach((id,i)=>{$(id).hidden=i!==n;document.querySelectorAll('nav button')[i].classList.toggle('active',i===n)});
+ $('feedback').textContent='';if(n===1)records();if(n===2)guest();window.scrollTo(0,0)
+}
+function addService(proto){
+ const used=entries();proto=proto||['SSH','HTTPS','HTTP'].find(k=>!used.some(v=>v.startsWith(k+' ')))||'HTTPS';
+ const row=make('div','','service'),sel=make('select'),port=make('input');
+ sel.setAttribute('aria-label','协议');port.setAttribute('aria-label','端口');
+ for(const name of ['HTTP','HTTPS','SSH'])sel.add(new Option(name,name));
+ sel.value=proto;port.type='number';port.min=1;port.max=65535;
+ sel.onchange=()=>{port.value={HTTP:80,HTTPS:443,SSH:22}[sel.value];update()};
+ row.append(sel,port,btn('移除',()=>{row.remove();update()}));$('services').append(row);sel.onchange()
+}
+function entries(){return [...document.querySelectorAll('.service')].map(r=>r.children[0].value+' '+Number(r.children[1].value))}
+function expiry(){return $('ttl').value==='forever'?null:$('ttl').value==='custom'?new Date($('until').value).getTime():Date.now()+Number($('ttl').value)*3600000}
+function when(t){return t===null?'长期':new Date(t).toLocaleString('zh-CN',{hour12:false})}
+function update(){
+ const e=entries(), ssh=e.some(x=>x.startsWith('SSH ')),raw=$('target').selectedIndex===2,plain=e.some(x=>x.startsWith('HTTP '));
+ const short=ssh||raw,ttl=$('ttl');
+ $('until').hidden=ttl.value!=='custom';
+ const end=expiry();
+ let err='';
+ if(!e.length||[...document.querySelectorAll('.service input')].some(x=>!x.value||!x.validity.valid))err='请填写有效端口，范围为 1 至 65535。';
+ else if(new Set(e).size!==e.length)err='请移除重复入口。';
+ else if(end!==null&&(!Number.isFinite(end)||end<=Date.now()))err='请选择未来的截止时间。';
+ else if(short&&(end===null||end>Date.now()+86400000))err='SSH 或临时 IP 最长分享 24 小时。长期使用请单独分享固定设备的 HTTPS 入口。';
+ else if(end===null&&plain)err='长期分享需要可核验身份的 HTTPS 入口。';
+ $('rule').textContent=short?'此组合最长 24 小时。':'长期链接可收藏，访客会话仍会到期。';
+ $('summary').replaceChildren();line($('summary'),'目标',$('target').value);line($('summary'),'允许的服务',e.join('、')||'尚未选择');line($('summary'),'截止时间',when(end));
+ $('warning').className='hint'+(err?' error':'');
+ $('warning').textContent=err||[ssh?'SSH 访客使用自己的设备账号。请确认主机密钥已核验。':'',plain?'HTTP 在网关到设备之间以明文传输。':'',$('target').selectedIndex===1?'大屏配置页可能允许修改网络和远程桌面设置。':'','访客仍须通过设备自身的登录验证。'].filter(Boolean).join(' ');
+ $('make').disabled=!!err;return !err
+}
+$('create').addEventListener('input',update);
+function createShare(){
+ if(!update())return;
+ selected={id:'demo-'+(items.length+1),name:$('memo').value.trim()||'设备访问',target:$('target').value,entries:entries(),end:expiry(),active:true,code:String(10000000+crypto.getRandomValues(new Uint32Array(1))[0]%90000000)};
+ fresh=selected;items.unshift(selected);show(1)
+}
+function live(x){return x.active&&(x.end===null||x.end>Date.now())}
+function link(x){return 'https://share.example.invalid/s/'+x.id}
+async function copy(v){try{await navigator.clipboard.writeText(v);$('feedback').textContent='已复制示例内容。'}catch{$('feedback').textContent=v}}
+function records(){
+ const receipt=$('receipt');receipt.replaceChildren();
+ if(fresh&&live(fresh)){
+ const x=fresh,box=make('div','','hint');box.append(make('strong','分享已生成 · 仅供演示'),make('div',link(x)),make('div','访问码 '+x.code));
+ const tools=make('div','','row');tools.append(btn('复制链接',()=>copy(link(x))),btn('复制访问码',()=>copy(x.code)),btn('查看访客页',()=>{selected=x;show(2)},'primary'));box.append(tools);receipt.append(box);fresh=null}
+ $('list').replaceChildren();
+ for(const x of items){
+ const row=make('div','','record'),info=make('div');info.append(make('strong',x.name),make('p',x.target),make('small',x.entries.join(' · ')+' / '+when(x.end)));
+ row.append(info,make('span',live(x)?'有效':x.active?'已过期':'已停用',live(x)?'tag':'muted'),btn('访客预览',()=>{selected=x;show(2)}));
+ if(live(x))row.append(btn('复制链接',()=>copy(link(x))));
+ if(!x.end||x.end>Date.now())row.append(btn(x.active?'停用':'启用',()=>{x.active=!x.active;records()},x.active?'danger':'quiet'));
+ $('list').append(row)}
+}
+function guest(){
+ const p=$('preview'),x=selected;p.replaceChildren();p.append(make('h2','设备访问'));
+ if(!live(x)){p.append(make('p','链接已停用或过期，请联系分享人。'));return}
+ p.append(make('p','有效期 · '+when(x.end)));
+ const code=make('input');code.placeholder='输入访问码';code.autocomplete='off';code.inputMode='numeric';code.style.margin='20px 0 10px';
+ const message=make('p','','muted');
+ const enter=()=>{if(!live(x))return guest();if(code.value!==x.code){message.textContent='访问码无效，请重试。';return}
+ p.replaceChildren(make('h2','选择访问入口'),make('p','设备自身的登录验证仍然有效。'));
+ for(const entry of x.entries){
+ const row=make('div','','record');row.append(make('div',entry),btn('连接',()=>{
+ if(!live(x))return guest();
+ p.replaceChildren(make('h2',entry),make('div',entry.startsWith('SSH')?'此处将进入浏览器 SSH 终端，使用你自己的设备凭据登录。':'此处将通过管理端打开设备网页。','hint'),make('p','演示到此结束，不收集凭据或发起真实连接。'),btn('返回',guest))
+ },'primary'));p.append(row)}
+ if(x.entries.length===1)p.querySelector('button').click()};
+ code.onkeydown=e=>{if(e.key==='Enter')enter()};
+ p.append(code,btn('验证并进入',enter,'primary'),message,make('div','演示专用访问码 '+x.code+'，正式页面不会显示。','hint'))
+}
+addService('HTTPS');show(0)
+</script></html>

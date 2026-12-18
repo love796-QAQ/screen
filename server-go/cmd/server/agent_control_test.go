@@ -18,10 +18,10 @@ func testMux(a *app) http.Handler {
 	return m
 }
 
-func readTunnel(t *testing.T, c *websocket.Conn) tunnelMessage {
+func readAgentMessage(t *testing.T, c *websocket.Conn) agentMessage {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	var m tunnelMessage
+	var m agentMessage
 	if err := c.ReadJSON(&m); err != nil {
 		t.Fatalf("read websocket frame: %v", err)
 	}

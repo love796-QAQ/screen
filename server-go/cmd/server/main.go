@@ -52,6 +52,8 @@ type Gateway struct {
 	AllowedNetworks  []string   `json:"allowedNetworks"`
 }
 type registerMessage struct {
+	UpdateArch       string  `json:"updateArch"`
+	UpdateResult     string  `json:"updateResult"`
 	Type             string  `json:"type"`
 	GatewayID        string  `json:"gatewayId"`
 	PublicKey        string  `json:"publicKey"`
@@ -183,13 +185,16 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 type loginSession struct {
-	token       string
-	Version     int
-	UserID      string
-	Username    string
-	Role        string
-	ClientClass string
-	ExpiresAt   time.Time
+	token             string
+	Version           int
+	UserID            string
+	Username          string
+	Role              string
+	ClientClass       string
+	ExpiresAt         time.Time
+	IssuedAt          time.Time
+	LastActivityAt    time.Time
+	AbsoluteExpiresAt time.Time
 }
 
 // Operator sessions are indexed by a one-way digest of the browser cookie,
@@ -198,15 +203,17 @@ type loginSession struct {
 // session. The database auth_version check remains the revocation authority.
 const operatorSessionPrefix = "remote-ops:operator-session:"
 const operatorClientPrefix = "remote-ops:operator-client:"
-const operatorSessionIdle = 30 * time.Minute
 
 type storedLoginSession struct {
-	Version     int       `json:"version"`
-	UserID      string    `json:"userId"`
-	Username    string    `json:"username"`
-	Role        string    `json:"role"`
-	ClientClass string    `json:"clientClass,omitempty"`
-	ExpiresAt   time.Time `json:"expiresAt"`
+	Version           int       `json:"version"`
+	UserID            string    `json:"userId"`
+	Username          string    `json:"username"`
+	Role              string    `json:"role"`
+	ClientClass       string    `json:"clientClass,omitempty"`
+	ExpiresAt         time.Time `json:"expiresAt"`
+	IssuedAt          time.Time `json:"issuedAt,omitempty"`
+	LastActivityAt    time.Time `json:"lastActivityAt,omitempty"`
+	AbsoluteExpiresAt time.Time `json:"absoluteExpiresAt,omitempty"`
 }
 
 func operatorSessionKey(tokenID string) string { return operatorSessionPrefix + tokenID }
@@ -255,7 +262,7 @@ func (a *app) rememberLogin(ctx context.Context, p loginSession) error {
 	}
 	var previous string
 	if a.redis != nil {
-		record := storedLoginSession{Version: p.Version, UserID: p.UserID, Username: p.Username, Role: p.Role, ClientClass: p.ClientClass, ExpiresAt: p.ExpiresAt}
+		record := storedLoginSession{Version: p.Version, UserID: p.UserID, Username: p.Username, Role: p.Role, ClientClass: p.ClientClass, ExpiresAt: p.ExpiresAt, IssuedAt: p.IssuedAt, LastActivityAt: p.LastActivityAt, AbsoluteExpiresAt: p.AbsoluteExpiresAt}
 		raw, err := json.Marshal(record)
 		if err != nil {
 			return err
@@ -269,19 +276,25 @@ func (a *app) rememberLogin(ctx context.Context, p loginSession) error {
 		}
 	}
 	a.mu.Lock()
+	retired := map[string]struct{}{}
 	if a.operatorTokens == nil {
 		a.operatorTokens = make(map[string]loginSession)
 	}
 	if previous != "" && previous != p.token {
 		delete(a.operatorTokens, previous)
+		retired[previous] = struct{}{}
 	}
 	for token, current := range a.operatorTokens {
 		if token != p.token && current.UserID == p.UserID && current.ClientClass == p.ClientClass {
 			delete(a.operatorTokens, token)
+			retired[token] = struct{}{}
 		}
 	}
 	a.operatorTokens[p.token] = p
 	a.mu.Unlock()
+	for token := range retired {
+		a.closeLoginConnections(ctx, token)
+	}
 	return nil
 }
 
@@ -317,14 +330,27 @@ func (a *app) touchLogin(ctx context.Context, p loginSession) (loginSession, boo
 	if p.token == "" || p.UserID == "" || p.ClientClass == "" {
 		return loginSession{}, false, nil
 	}
-	p.ExpiresAt = time.Now().Add(operatorSessionIdle)
-	record := storedLoginSession{Version: p.Version, UserID: p.UserID, Username: p.Username, Role: p.Role, ClientClass: p.ClientClass, ExpiresAt: p.ExpiresAt}
+	// Long-lived connections retain their original principal. Use the latest
+	// login state so an earlier idle deadline cannot undo a valid renewal.
+	current, ok, err := a.loadLogin(ctx, p.token)
+	if err != nil || !ok || current.UserID != p.UserID || current.ClientClass != p.ClientClass {
+		return loginSession{}, false, err
+	}
+	p = current
+	now := time.Now()
+	p = a.applyLoginPolicy(p, now)
+	if !now.Before(p.ExpiresAt) {
+		return loginSession{}, false, nil
+	}
+	p.LastActivityAt = now
+	p.ExpiresAt = earlierTime(now.Add(time.Duration(a.securitySettings().IdleMinutes)*time.Minute), p.AbsoluteExpiresAt)
+	record := storedLoginSession{Version: p.Version, UserID: p.UserID, Username: p.Username, Role: p.Role, ClientClass: p.ClientClass, ExpiresAt: p.ExpiresAt, IssuedAt: p.IssuedAt, LastActivityAt: p.LastActivityAt, AbsoluteExpiresAt: p.AbsoluteExpiresAt}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return loginSession{}, false, err
 	}
 	if a.redis != nil {
-		ok, err := touchOperatorLogin.Run(ctx, a.redis, []string{operatorSessionKey(p.token), operatorClientKey(p.UserID, p.ClientClass)}, p.token, raw, operatorSessionIdle.Milliseconds()).Int()
+		ok, err := touchOperatorLogin.Run(ctx, a.redis, []string{operatorSessionKey(p.token), operatorClientKey(p.UserID, p.ClientClass)}, p.token, raw, time.Until(p.ExpiresAt).Milliseconds()).Int()
 		if err != nil {
 			return loginSession{}, false, err
 		}
@@ -333,11 +359,10 @@ func (a *app) touchLogin(ctx context.Context, p loginSession) (loginSession, boo
 		}
 	}
 	a.mu.Lock()
-	current, ok := a.operatorTokens[p.token]
+	current, ok = a.operatorTokens[p.token]
 	if ok && current.UserID == p.UserID && current.ClientClass == p.ClientClass {
-		current.ExpiresAt = p.ExpiresAt
-		a.operatorTokens[p.token] = current
-	} else if a.redis == nil {
+		a.operatorTokens[p.token] = p
+	} else {
 		a.mu.Unlock()
 		return loginSession{}, false, nil
 	}
@@ -352,11 +377,15 @@ func (a *app) loadLogin(ctx context.Context, tokenID string) (loginSession, bool
 	a.mu.RLock()
 	p, ok := a.operatorTokens[tokenID]
 	a.mu.RUnlock()
+	if ok {
+		p = a.applyLoginPolicy(p, time.Now())
+	}
 	if ok && time.Now().Before(p.ExpiresAt) {
 		if p.ClientClass != "" && a.redis != nil {
 			current, err := a.redis.Get(ctx, operatorClientKey(p.UserID, p.ClientClass)).Result()
 			if errors.Is(err, redis.Nil) || (err == nil && current != tokenID) {
 				a.forgetLoginClass(ctx, tokenID, p.UserID, p.ClientClass)
+				a.closeLoginConnections(ctx, tokenID)
 				return loginSession{}, false, nil
 			}
 			if err != nil {
@@ -367,7 +396,14 @@ func (a *app) loadLogin(ctx context.Context, tokenID string) (loginSession, bool
 		return p, true, nil
 	}
 	if ok {
-		a.forgetLogin(ctx, tokenID)
+		// Another server may have renewed the Redis record since this cache
+		// expired. Drop only the local copy and consult Redis below.
+		a.mu.Lock()
+		delete(a.operatorTokens, tokenID)
+		a.mu.Unlock()
+		if a.redis == nil {
+			a.closeLoginConnections(ctx, tokenID)
+		}
 	}
 	if a.redis == nil {
 		return loginSession{}, false, nil
@@ -380,15 +416,23 @@ func (a *app) loadLogin(ctx context.Context, tokenID string) (loginSession, bool
 		return loginSession{}, false, err
 	}
 	var record storedLoginSession
-	if err = json.Unmarshal(raw, &record); err != nil || record.UserID == "" || !time.Now().Before(record.ExpiresAt) {
+	if err = json.Unmarshal(raw, &record); err != nil || record.UserID == "" {
 		a.forgetLogin(ctx, tokenID)
+		a.closeLoginConnections(ctx, tokenID)
 		return loginSession{}, false, nil
 	}
-	p = loginSession{token: tokenID, Version: record.Version, UserID: record.UserID, Username: record.Username, Role: record.Role, ClientClass: record.ClientClass, ExpiresAt: record.ExpiresAt}
+	p = loginSession{token: tokenID, Version: record.Version, UserID: record.UserID, Username: record.Username, Role: record.Role, ClientClass: record.ClientClass, ExpiresAt: record.ExpiresAt, IssuedAt: record.IssuedAt, LastActivityAt: record.LastActivityAt, AbsoluteExpiresAt: record.AbsoluteExpiresAt}
+	p = a.applyLoginPolicy(p, time.Now())
+	if !time.Now().Before(p.ExpiresAt) {
+		a.forgetLoginClass(ctx, tokenID, p.UserID, p.ClientClass)
+		a.closeLoginConnections(ctx, tokenID)
+		return loginSession{}, false, nil
+	}
 	if p.ClientClass != "" {
 		current, indexErr := a.redis.Get(ctx, operatorClientKey(p.UserID, p.ClientClass)).Result()
 		if errors.Is(indexErr, redis.Nil) || (indexErr == nil && current != tokenID) {
 			a.forgetLoginClass(ctx, tokenID, p.UserID, p.ClientClass)
+			a.closeLoginConnections(ctx, tokenID)
 			return loginSession{}, false, nil
 		}
 		if indexErr != nil {
@@ -432,17 +476,24 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(b)
-	expiry := time.Now().Add(operatorSessionIdle)
-	if err := a.rememberLogin(r.Context(), loginSession{token: credentialHash(token), UserID: userID, Username: strings.TrimSpace(in.Username), Role: role, ClientClass: clientClass(r.UserAgent()), ExpiresAt: expiry, Version: version}); err != nil {
+	now := time.Now()
+	settings := a.securitySettings()
+	expiry := now.Add(time.Duration(settings.IdleMinutes) * time.Minute)
+	p := loginSession{token: credentialHash(token), UserID: userID, Username: strings.TrimSpace(in.Username), Role: role, ClientClass: clientClass(r.UserAgent()), ExpiresAt: expiry, IssuedAt: now, LastActivityAt: now, AbsoluteExpiresAt: now.Add(time.Duration(settings.MaxHours) * time.Hour), Version: version}
+	if err := a.rememberLogin(r.Context(), p); err != nil {
 		http.Error(w, "login session unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	a.setOperatorCookie(w, r, token, expiry)
-	jsonOut(w, map[string]any{"expiresAt": expiry, "userId": userID, "username": strings.TrimSpace(in.Username), "role": role})
+	// The server enforces both deadlines. A session cookie can remain usable
+	// while a separate device tab renews the login.
+	a.setOperatorCookie(w, r, token)
+	response := a.loginResponse(p)
+	response["userId"], response["username"], response["role"] = userID, strings.TrimSpace(in.Username), role
+	jsonOut(w, response)
 }
 
-func (a *app) setOperatorCookie(w http.ResponseWriter, r *http.Request, token string, expiry time.Time) {
-	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Value: token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, Expires: expiry})
+func (a *app) setOperatorCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Value: token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 }
 
 func (a *app) bootstrapAdmin(ctx context.Context) {
@@ -558,6 +609,10 @@ func (a *app) sessions(w http.ResponseWriter, r *http.Request) {
 	}
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
+	if !a.loginAvailableForSession(p.token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	e := a.db.QueryRowContext(r.Context(), `SELECT g.gateway_id,d.current_ip::text,COALESCE(NULLIF($2,0),CASE WHEN $3='ssh' THEN COALESCE((SELECT port FROM ssh_connection_settings WHERE device_id=d.id),d.ssh_port) ELSE d.web_port END) FROM devices d JOIN gateways g ON g.id=d.gateway_id JOIN canteens c ON c.id=g.canteen_id WHERE d.id=$1::uuid AND g.status='online' AND (($3='web' AND d.web_enabled AND d.web_port IS NOT NULL) OR ($3='ssh' AND d.ssh_enabled AND d.ssh_port IS NOT NULL))`, v.DeviceID, v.Port, v.Type).Scan(&gid, &host, &port)
 	if e != nil {
 		if errors.Is(e, sql.ErrNoRows) {
@@ -581,7 +636,7 @@ func (a *app) sessions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "certificate fingerprint requires https", http.StatusBadRequest)
 		return
 	}
-	// PostgreSQL renders an inet value as "address/prefix"; tunnel dialing
+	// PostgreSQL renders an inet value as "address/prefix"; session dialing
 	// needs the host address only.
 	if i := strings.IndexByte(host, '/'); i >= 0 {
 		host = host[:i]
@@ -597,13 +652,13 @@ func (a *app) sessions(w http.ResponseWriter, r *http.Request) {
 	var id string
 	var expiry time.Time
 	e = a.db.QueryRowContext(r.Context(), `WITH created AS (
-		INSERT INTO remote_sessions(user_id,gateway_id,device_id,session_type,target_host,target_port,status,expires_at,protocol,tls_fingerprint,ssh_identity_id,access_action)
-		SELECT NULLIF($5,'')::uuid,g.id,$6::uuid,$1,$2::inet,$3,'created',now()+interval '30 minutes',$7,$8,NULLIF($9,'')::uuid,$10 FROM gateways g WHERE g.gateway_id=$4 AND g.canteen_id IS NOT NULL RETURNING *
+		INSERT INTO remote_sessions(user_id,gateway_id,device_id,session_type,target_host,target_port,status,expires_at,protocol,tls_fingerprint,ssh_identity_id,access_action,login_token_hash)
+		SELECT NULLIF($5,'')::uuid,g.id,$6::uuid,$1,$2::inet,$3,'created',now()+$12::int*interval '1 minute',$7,$8,NULLIF($9,'')::uuid,$10,$11 FROM gateways g WHERE g.gateway_id=$4 AND g.canteen_id IS NOT NULL RETURNING *
 	), logged AS (
 		INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
 		SELECT s.user_id,c.school_id,g.canteen_id,g.id,s.id,s.session_type,s.target_host,s.target_port,'session_created','session_create','success',now(),now()
 		FROM created s JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id RETURNING id
-	) SELECT id::text,expires_at FROM created`, v.Type, host, port, gid, p.UserID, v.DeviceID, v.Protocol, v.TLSFingerprint, sshIdentityID, v.Purpose).Scan(&id, &expiry)
+	) SELECT id::text,expires_at FROM created`, v.Type, host, port, gid, p.UserID, v.DeviceID, v.Protocol, v.TLSFingerprint, sshIdentityID, v.Purpose, p.token, a.remoteSessionIdleMinutes()).Scan(&id, &expiry)
 	if e != nil {
 		http.Error(w, e.Error(), 400)
 		return
@@ -612,9 +667,7 @@ func (a *app) sessions(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, result)
 }
 
-// gatewaySelfSSH creates the fixed agent-local SSH target. It is never an
-// arbitrary loopback tunnel: the Agent accepts only 127.0.0.1:22 when the
-// Server explicitly marks this server-created request as gateway_self.
+// Gateway SSH uses only the authorized port 22 route for this gateway.
 func (a *app) gatewaySelfSSH(w http.ResponseWriter, r *http.Request, gatewayID string) {
 	if !a.auth(w, r) {
 		return
@@ -639,22 +692,20 @@ func (a *app) gatewaySelfSSH(w http.ResponseWriter, r *http.Request, gatewayID s
 		http.Error(w, "invalid session purpose", http.StatusBadRequest)
 		return
 	}
-	allowed, tenantErr := a.tenantGatewayAllowed(r.Context(), p.UserID, gatewayID, "gateway.ssh")
-	if tenantErr != nil {
-		http.Error(w, "tenant authorization unavailable", 503)
+	if !a.requireGatewayAction(w, r, gatewayID, "gateway.ssh", "gateway unavailable or access denied") {
 		return
 	}
-	if !allowed {
-		http.Error(w, "gateway unavailable or access denied", http.StatusNotFound)
-		return
-	}
-	allowed, tenantErr = a.tenantGatewayAllowed(r.Context(), p.UserID, gatewayID, request.Purpose)
+	allowed, tenantErr := a.tenantGatewayAllowed(r.Context(), p.UserID, gatewayID, request.Purpose)
 	if tenantErr != nil || !allowed {
 		http.Error(w, "gateway unavailable or SSH terminal access denied", http.StatusNotFound)
 		return
 	}
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
+	if !a.loginAvailableForSession(p.token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	var sshIdentityID string
 	if err := a.db.QueryRowContext(r.Context(), `SELECT COALESCE(s.identity_id::text,'') FROM ssh_connection_settings s JOIN gateways g ON g.id=s.gateway_id WHERE g.gateway_id=$1`, gatewayID).Scan(&sshIdentityID); err != nil {
 		http.Error(w, "gateway SSH settings are not configured; open gateway SSH settings first", http.StatusConflict)
@@ -665,15 +716,15 @@ func (a *app) gatewaySelfSSH(w http.ResponseWriter, r *http.Request, gatewayID s
 	// protocol records the web transport scheme, so SSH rows use the schema's
 	// neutral HTTP value while session_type remains the transport discriminator.
 	err := a.db.QueryRowContext(r.Context(), `WITH created AS (
-		INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,protocol,ssh_identity_id,access_action)
-		SELECT NULLIF($2,'')::uuid,g.id,'ssh','127.0.0.1'::inet,22,'created',now()+interval '30 minutes','http',NULLIF($3,'')::uuid,$4
+		INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,protocol,ssh_identity_id,access_action,login_token_hash)
+		SELECT NULLIF($2,'')::uuid,g.id,'ssh','127.0.0.1'::inet,22,'created',now()+$6::int*interval '1 minute','http',NULLIF($3,'')::uuid,$4,$5
 		FROM gateways g WHERE g.gateway_id=$1 AND g.status='online' AND g.canteen_id IS NOT NULL
 		RETURNING *
 	), logged AS (
 		INSERT INTO audit_logs(user_id,school_id,canteen_id,gateway_id,session_id,session_type,target_host,target_port,result,action,outcome,started_at,ended_at)
 		SELECT s.user_id,c.school_id,g.canteen_id,g.id,s.id,s.session_type,s.target_host,s.target_port,'session_created','gateway_self_ssh_create','success',now(),now()
 		FROM created s JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id RETURNING id
-	) SELECT id::text,expires_at FROM created`, gatewayID, p.UserID, sshIdentityID, request.Purpose).Scan(&id, &expiry)
+	) SELECT id::text,expires_at FROM created`, gatewayID, p.UserID, sshIdentityID, request.Purpose, p.token, a.remoteSessionIdleMinutes()).Scan(&id, &expiry)
 	if err != nil {
 		http.Error(w, "gateway unavailable or gateway SSH permission denied", http.StatusNotFound)
 		return
@@ -736,13 +787,7 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 		http.Error(w, "invalid session purpose", http.StatusBadRequest)
 		return
 	}
-	allowed, tenantErr := a.tenantGatewayAllowed(r.Context(), p.UserID, gatewayID, req.Purpose)
-	if tenantErr != nil {
-		http.Error(w, "tenant authorization unavailable", 503)
-		return
-	}
-	if !allowed {
-		http.Error(w, "gateway unavailable or access denied", http.StatusNotFound)
+	if !a.requireGatewayAction(w, r, gatewayID, req.Purpose, "gateway unavailable or access denied") {
 		return
 	}
 	sshIdentityID := ""
@@ -777,11 +822,15 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 	req.Password, req.PrivateKey = "", ""
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
+	if !a.loginAvailableForSession(p.token) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	var id string
 	var expiry time.Time
 	err := a.db.QueryRowContext(r.Context(), `WITH created AS (
-		INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,protocol,tls_fingerprint,ssh_identity_id,access_action)
-		SELECT NULLIF($2,'')::uuid,g.id,$4,$3::inet,$5,'created',now()+interval '30 minutes',$6,$7,NULLIF($8,'')::uuid,$12
+		INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,protocol,tls_fingerprint,ssh_identity_id,access_action,login_token_hash)
+		SELECT NULLIF($2,'')::uuid,g.id,$4,$3::inet,$5,'created',now()+$14::int*interval '1 minute',$6,$7,NULLIF($8,'')::uuid,$12,$13
 		FROM gateways g WHERE g.gateway_id=$1 AND g.status='online' AND g.canteen_id IS NOT NULL
 		AND EXISTS(SELECT 1 FROM gateway_allowed_networks n WHERE n.gateway_id=g.id AND $3::inet <<= n.cidr)
 		AND (NULLIF($8,'')::uuid IS NULL OR EXISTS(SELECT 1 FROM ssh_identities i JOIN canteens c ON c.id=g.canteen_id WHERE i.id=NULLIF($8,'')::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL))
@@ -793,7 +842,7 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 	), credentials AS (
 		INSERT INTO temporary_ssh_credentials(session_id,username,auth_type,secret_ciphertext)
 		SELECT id,$9,$10,$11 FROM created WHERE $10<>'' RETURNING session_id
-	) SELECT id::text,expires_at FROM created`, gatewayID, p.UserID, ip.String(), req.Type, req.Port, req.Protocol, req.TLSFingerprint, sshIdentityID, strings.TrimSpace(req.Username), directType, directSealed, req.Purpose).Scan(&id, &expiry)
+	) SELECT id::text,expires_at FROM created`, gatewayID, p.UserID, ip.String(), req.Type, req.Port, req.Protocol, req.TLSFingerprint, sshIdentityID, strings.TrimSpace(req.Username), directType, directSealed, req.Purpose, p.token, a.remoteSessionIdleMinutes()).Scan(&id, &expiry)
 	if err != nil {
 		http.Error(w, "gateway unavailable, target outside allowed networks, or access denied", http.StatusNotFound)
 		return
@@ -833,13 +882,7 @@ func (a *app) diagnoseGateway(w http.ResponseWriter, r *http.Request, gatewayID 
 		return
 	}
 	p := principal(r)
-	allowed, tenantErr := a.tenantGatewayAllowed(r.Context(), p.UserID, gatewayID, "gateway.diagnose")
-	if tenantErr != nil {
-		http.Error(w, "tenant authorization unavailable", 503)
-		return
-	}
-	if !allowed {
-		http.Error(w, "gateway unavailable, target outside allowed networks, or access denied", http.StatusNotFound)
+	if !a.requireGatewayAction(w, r, gatewayID, "gateway.diagnose", "gateway unavailable, target outside allowed networks, or access denied") {
 		return
 	}
 	var permitted bool
@@ -848,7 +891,7 @@ func (a *app) diagnoseGateway(w http.ResponseWriter, r *http.Request, gatewayID 
 		http.Error(w, "gateway unavailable, target outside allowed networks, or access denied", http.StatusNotFound)
 		return
 	}
-	taskID, err := newAgentStreamID()
+	taskID, err := newRequestID()
 	if err != nil {
 		http.Error(w, "diagnostic id generation failed", 500)
 		return
@@ -862,7 +905,7 @@ func (a *app) diagnoseGateway(w http.ResponseWriter, r *http.Request, gatewayID 
 	conn := a.conns[gatewayID]
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.diagnostics, taskID); a.mu.Unlock() }()
-	message := tunnelMessage{Type: "DIAG", TaskID: taskID, Host: ip.String(), DiagnosticType: diagnosticType}
+	message := agentMessage{Type: "DIAG", TaskID: taskID, Host: ip.String(), DiagnosticType: diagnosticType}
 	if diagnosticType == "tcp" {
 		message.Port = req.Port
 	}
@@ -887,6 +930,18 @@ func (a *app) diagnoseGateway(w http.ResponseWriter, r *http.Request, gatewayID 
 	jsonOut(w, map[string]any{"gatewayId": gatewayID, "host": result.Host, "type": diagnosticType, "port": result.Port, "open": result.Open, "durationMs": result.DurationMS, "error": result.Error})
 }
 func (a *app) closeSession(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/attach") || strings.HasSuffix(r.URL.Path, "/activity") {
+		path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/")
+		id, operation, _ := strings.Cut(path, "/")
+		if operation == "attach" {
+			a.attachSFTP(w, r, id)
+		} else if operation == "activity" {
+			a.sftpActivity(w, r, id)
+		} else {
+			http.NotFound(w, r)
+		}
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/web-launch") {
 		a.webLaunch(w, r)
 		return
@@ -1649,13 +1704,7 @@ func (a *app) scans(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "gatewayId is required", 400)
 			return
 		}
-		allowed, authErr := a.tenantGatewayAllowed(r.Context(), p.UserID, gid, "gateway.scan")
-		if authErr != nil {
-			http.Error(w, "tenant authorization unavailable", 503)
-			return
-		}
-		if !allowed {
-			http.Error(w, "gateway unavailable", 404)
+		if !a.requireGatewayAction(w, r, gid, "gateway.scan", "gateway unavailable") {
 			return
 		}
 		tx, e := a.db.BeginTx(r.Context(), nil)
@@ -1701,7 +1750,7 @@ func (a *app) scans(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, map[string]any{"id": id, "gatewayId": gid, "status": "failed", "error": "gateway offline"})
 			return
 		}
-		if err := writeJSONAgent(c, tunnelMessage{Type: "SCAN", TaskID: id, Scope: v.Scope, Ports: ports}); err != nil {
+		if err := writeJSONAgent(c, agentMessage{Type: "SCAN", TaskID: id, Scope: v.Scope, Ports: ports}); err != nil {
 			_, _ = a.db.ExecContext(r.Context(), `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE id=$1::uuid`, id)
 			jsonOut(w, map[string]any{"id": id, "gatewayId": gid, "status": "failed", "error": "gateway connection failed"})
 			return
@@ -2262,55 +2311,51 @@ func (a *app) saveScanResultHistory(ctx context.Context, tx *sql.Tx, m scanResul
 }
 
 type agentConn struct {
-	ws      *websocket.Conn
-	writeMu sync.Mutex
-}
-type clientConn struct {
-	receive func(tunnelMessage) error
-}
-
-// streamBridge ties one management-client stream to one Agent TCP stream.
-// A stream id is only unique within a client WebSocket, therefore the map key
-// also contains the gateway id.
-type streamBridge struct {
-	client         *clientConn
-	agent          *agentConn
-	gatewayID      string
-	clientStreamID string
-	agentStreamID  string
+	registeredAt                            time.Time
+	updateArch, updateVersion, updateResult string
+	ws                                      *websocket.Conn
+	writeMu                                 sync.Mutex
+	headscaleLAN                            headscaleLANPreparation
+	lastViaRoutes                           string
+	refreshPending                          bool // guarded by app.mu
 }
 type app struct {
-	db                *sql.DB
-	redis             *redis.Client
-	sshCipher         *sshCredentialCipher
-	mu                sync.RWMutex
-	memory            map[string]*Gateway
-	conns             map[string]*agentConn
-	streams           map[string]*streamBridge
-	operatorTokens    map[string]loginSession
-	proxyConfig       webProxyConfig
-	sessionMu         sync.Mutex
-	sessionUses       map[string]map[*sessionUse]struct{}
-	terminalInputUses map[*terminalInputUse]struct{}
-	webLeases         map[string]*webLease
-	diagnostics       map[string]diagnosticWaiter
+	startedAt      time.Time
+	db             *sql.DB
+	redis          *redis.Client
+	sshCipher      *sshCredentialCipher
+	mu             sync.RWMutex
+	securityMu     sync.RWMutex
+	securityConfig securitySettings
+	memory         map[string]*Gateway
+	conns          map[string]*agentConn
+
+	operatorTokens          map[string]loginSession
+	proxyConfig             webProxyConfig
+	sessionMu               sync.Mutex
+	sessionUses             map[string]map[*sessionUse]struct{}
+	terminalInputUses       map[*terminalInputUse]struct{}
+	webLeases               map[string]*webLease
+	diagnostics             map[string]diagnosticWaiter
+	headscalePolicyWake     chan struct{}
+	headscalePolicyMu       sync.Mutex
+	browserRoutes           browserRoutes
+	headscaleAccessSnapshot *headscaleAccessSnapshot
+	headscaleGatewayLeases  map[string]headscaleGatewayLease
+	shareGraceUntil         time.Time
 }
 
-// tunnelMessage is shared by the management-side and Agent-side WebSocket
-// control protocol. Agent links use WebSocket binary DATA.
-type tunnelMessage struct {
-	Type           string `json:"type"`
-	GatewayID      string `json:"gatewayId,omitempty"`
-	StreamID       string `json:"streamId,omitempty"`
-	Host           string `json:"host,omitempty"`
-	Target         string `json:"target,omitempty"`
-	TargetType     string `json:"targetType,omitempty"`
+type agentMessage struct {
+	Type      string `json:"type"`
+	GatewayID string `json:"gatewayId,omitempty"`
+
+	Host string `json:"host,omitempty"`
+
 	TaskID         string `json:"taskId,omitempty"`
 	Scope          string `json:"scope,omitempty"`
 	Port           int    `json:"port,omitempty"`
 	DiagnosticType string `json:"diagnosticType,omitempty"`
-	// Bytes is process-local only. TCP payloads are never JSON/Base64 encoded.
-	Bytes           []byte   `json:"-"`
+
 	Bound           bool     `json:"bound,omitempty"`
 	AllowedNetworks []string `json:"allowedNetworks,omitempty"`
 	Error           string   `json:"error,omitempty"`
@@ -2319,9 +2364,7 @@ type tunnelMessage struct {
 	Ports           []int    `json:"ports,omitempty"`
 }
 
-func streamKey(gatewayID, streamID string) string { return gatewayID + "\x00" + streamID }
-
-func newAgentStreamID() (string, error) {
+func newRequestID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -2341,35 +2384,6 @@ func writeJSONAgent(c *agentConn, v any) error {
 		_ = c.ws.Close()
 	}
 	return err
-}
-
-func writeAgentData(c *agentConn, gatewayID, streamID string, data []byte) error {
-	if c == nil || c.ws == nil {
-		return errors.New("agent connection is unavailable")
-	}
-	frame, err := encodeTunnelBinary(streamID, data)
-	if err != nil {
-		return err
-	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_ = c.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	err = c.ws.WriteMessage(websocket.BinaryMessage, frame)
-	if err != nil {
-		_ = c.ws.Close()
-	}
-	return err
-}
-
-func writeJSONClient(c *clientConn, v any) error {
-	if c == nil || c.receive == nil {
-		return errors.New("session receiver is unavailable")
-	}
-	m, ok := v.(tunnelMessage)
-	if !ok {
-		return errors.New("invalid session message")
-	}
-	return c.receive(m)
 }
 
 func env(k, f string) string {
@@ -2618,6 +2632,10 @@ func (a *app) bind(ctx context.Context, id string, r bindRequest) (*Gateway, err
 	g, e := a.loadGateway(ctx, id)
 	if e == nil {
 		a.pushAck(id, g)
+		if headscaleLANEnabled() {
+			a.wakeHeadscaleClientPolicy()
+			a.scheduleHeadscaleRefresh(id)
+		}
 	}
 	return g, e
 }
@@ -2891,69 +2909,11 @@ func (a *app) pushAck(id string, g *Gateway) {
 	c := a.conns[id]
 	a.mu.RUnlock()
 	if c != nil {
-		_ = writeJSONAgent(c, map[string]any{"type": "ACK", "bound": g.CanteenID != nil, "gatewayId": id, "allowedNetworks": g.AllowedNetworks})
-	}
-}
-
-// relayAgentMessage forwards a response produced by an Agent to the
-// management client that owns the corresponding stream. It is called only by
-// the Agent read loop, so a stale Agent connection can never steal a stream
-// from a newer connection.
-func (a *app) relayAgentMessage(gatewayID string, m tunnelMessage) {
-	if m.StreamID == "" {
-		return
-	}
-	key := streamKey(gatewayID, m.StreamID)
-	a.mu.RLock()
-	b := a.streams[key]
-	a.mu.RUnlock()
-	if b == nil || b.agent == nil {
-		return
-	}
-	m.GatewayID = gatewayID
-	m.StreamID = b.clientStreamID
-	if err := writeJSONClient(b.client, m); err != nil {
-		// The client is gone; remove only this bridge. The Agent loop will
-		// receive the subsequent CLOSE/disconnect and clean its own socket.
-		if a.removeBridge(key, b) {
-			_ = writeJSONAgent(b.agent, tunnelMessage{Type: "CLOSE", GatewayID: gatewayID, StreamID: b.agentStreamID})
+		ack := map[string]any{"type": "ACK", "bound": g.CanteenID != nil, "gatewayId": id, "allowedNetworks": g.AllowedNetworks}
+		if g.CanteenID != nil && headscaleEnrollmentEnabled() {
+			ack["headscaleUrl"] = strings.TrimSpace(os.Getenv("HEADSCALE_URL"))
 		}
-		return
-	}
-	if m.Type == "OPEN_ERROR" || m.Type == "CLOSE" {
-		a.removeBridge(key, b)
-	}
-}
-
-func (a *app) removeBridge(key string, want *streamBridge) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if cur := a.streams[key]; cur == want {
-		delete(a.streams, key)
-		return true
-	}
-	return false
-}
-
-// cleanupAgentStreams closes all management sockets whose streams depended on
-// an Agent connection. The close frame is best effort; map removal is always
-// performed so a reconnect cannot inherit stale streams.
-func (a *app) cleanupAgentStreams(ac *agentConn, gatewayID string) {
-	a.mu.Lock()
-	type staleBridge struct {
-		key string
-		b   *streamBridge
-	}
-	bridges := make([]staleBridge, 0)
-	for key, b := range a.streams {
-		if b != nil && b.agent == ac {
-			delete(a.streams, key)
-			bridges = append(bridges, staleBridge{key: key, b: b})
-		}
-	}
-	a.mu.Unlock()
-	for _, stale := range bridges {
-		_ = writeJSONClient(stale.b.client, tunnelMessage{Type: "CLOSE", GatewayID: gatewayID, StreamID: stale.b.clientStreamID})
+		_ = writeJSONAgent(c, ack)
 	}
 }
 
@@ -2976,6 +2936,7 @@ func (a *app) loadValidatedLogin(ctx context.Context, tokenID string) (loginSess
 	err = a.db.QueryRowContext(ctx, `SELECT role,auth_version FROM users WHERE id::text=$1 AND NOT disabled AND deleted_at IS NULL`, p.UserID).Scan(&p.Role, &currentVersion)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && currentVersion != p.Version) {
 		a.forgetLogin(ctx, tokenID)
+		a.closeLoginConnections(ctx, tokenID)
 		return loginSession{}, false, nil
 	}
 	if err != nil {
@@ -3103,186 +3064,9 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, out)
 }
-func (a *app) ws(w http.ResponseWriter, r *http.Request) {
-	// Native Agents do not send a browser Origin header. Reject browser-originated connection attempts before authentication.
-	u := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }}
-	c, e := u.Upgrade(w, r, nil)
-	if e != nil {
-		return
-	}
-	defer c.Close()
-	c.SetReadLimit(2 << 20)
-	var id string
-	var pending *registerMessage
-	var pendingNonce string
-	var pendingUntil time.Time
-	ac := &agentConn{ws: c}
-	defer func() {
-		if id != "" {
-			wasCurrent := false
-			a.mu.Lock()
-			if cur := a.conns[id]; cur == ac {
-				delete(a.conns, id)
-				wasCurrent = true
-			}
-			a.mu.Unlock()
-			if wasCurrent {
-				a.markOffline(context.Background(), id)
-			}
-			a.cleanupAgentStreams(ac, id)
-		}
-	}()
-	for {
-		kind, payload, readErr := c.ReadMessage()
-		if readErr != nil {
-			return
-		}
-		if kind == websocket.BinaryMessage {
-			if id == "" {
-				return
-			}
-			streamID, data, frameErr := decodeTunnelBinary(payload)
-			if frameErr != nil {
-				return
-			}
-			a.relayAgentMessage(id, tunnelMessage{Type: "DATA", StreamID: streamID, Bytes: data})
-			continue
-		}
-		if kind != websocket.TextMessage {
-			return
-		}
-		var raw map[string]any
-		if e = json.Unmarshal(payload, &raw); e != nil {
-			return
-		}
-		typ, _ := raw["type"].(string)
-		switch typ {
-		case "REGISTER":
-			if id != "" {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "gateway is already authenticated"})
-				return
-			}
-			b, _ := json.Marshal(raw)
-			var m registerMessage
-			if e = json.Unmarshal(b, &m); e != nil {
-				return
-			}
-			if m.GatewayID == "" || m.PublicKey == "" {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "gatewayId and publicKey are required"})
-				return
-			}
-			if _, x := decodeGatewayPublicKey(m.PublicKey); x != nil {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: x.Error()})
-				return
-			}
-			nonceBytes := make([]byte, 32)
-			if _, x := rand.Read(nonceBytes); x != nil {
-				return
-			}
-			pending = &m
-			pendingNonce = base64.RawURLEncoding.EncodeToString(nonceBytes)
-			pendingUntil = time.Now().Add(30 * time.Second)
-			if writeJSONAgent(ac, gatewayAuthMessage{Type: "CHALLENGE", GatewayID: m.GatewayID, Nonce: pendingNonce}) != nil {
-				return
-			}
-		case "PROOF":
-			if id != "" || pending == nil || time.Now().After(pendingUntil) {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "registration challenge is missing or expired"})
-				return
-			}
-			b, _ := json.Marshal(raw)
-			var proof gatewayAuthMessage
-			if json.Unmarshal(b, &proof) != nil || proof.GatewayID != pending.GatewayID || proof.Nonce != pendingNonce {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "registration proof does not match challenge"})
-				return
-			}
-			publicKey, x := decodeGatewayPublicKey(pending.PublicKey)
-			if x != nil {
-				return
-			}
-			signature, x := base64.StdEncoding.DecodeString(proof.Signature)
-			if x != nil || len(signature) != ed25519.SignatureSize || !ed25519.Verify(publicKey, gatewayProofPayload(proof.GatewayID, proof.Nonce), signature) {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "invalid gateway identity proof"})
-				return
-			}
-			g, x := a.upsertRegister(r.Context(), *pending)
-			if x != nil {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: x.Error()})
-				return
-			}
-			id = pending.GatewayID
-			pending = nil
-			pendingNonce = ""
-			a.mu.Lock()
-			previous := a.conns[id]
-			a.conns[id] = ac
-			a.mu.Unlock()
-			if previous != nil && previous != ac {
-				_ = previous.ws.Close()
-			}
-			a.pushAck(id, g)
-		case "HEARTBEAT":
-			if id == "" {
-				_ = writeJSONAgent(ac, gatewayAuthMessage{Type: "ERROR", Error: "gateway is not authenticated"})
-				return
-			}
-			b, _ := json.Marshal(raw)
-			var heartbeat heartbeatMessage
-			if json.Unmarshal(b, &heartbeat) != nil {
-				return
-			}
-			g, x := a.heartbeat(r.Context(), id, heartbeat)
-			if x != nil {
-				return
-			}
-			a.pushAck(id, g)
-		case "OPEN_OK", "OPEN_ERROR", "CLOSE":
-			// Agent responses are relayed to the management WebSocket that
-			// opened the stream. The gateway id from the frame is ignored when
-			// the registered connection already has an id, preventing spoofing.
-			if id != "" {
-				b, _ := json.Marshal(raw)
-				var m tunnelMessage
-				if json.Unmarshal(b, &m) == nil {
-					a.relayAgentMessage(id, m)
-				}
-			}
-		case "SCAN_RESULT":
-			if id != "" {
-				b, _ := json.Marshal(raw)
-				var m scanResultMessage
-				if json.Unmarshal(b, &m) == nil {
-					a.saveScanResult(r.Context(), id, m)
-				}
-			}
-		case "SCAN_ERROR":
-			if id != "" {
-				if task, ok := raw["taskId"].(string); ok && a.db != nil {
-					a.failGatewayScan(r.Context(), id, task)
-				}
-			}
-		case "DIAG_RESULT":
-			if id != "" {
-				b, _ := json.Marshal(raw)
-				var m tunnelMessage
-				if json.Unmarshal(b, &m) == nil && m.TaskID != "" {
-					a.mu.RLock()
-					waiter, ok := a.diagnostics[m.TaskID]
-					a.mu.RUnlock()
-					if ok && waiter.gatewayID == id {
-						select {
-						case waiter.result <- diagnosticResult{Host: m.Host, Port: m.Port, Type: m.DiagnosticType, Open: m.Open, DurationMS: m.DurationMS, Error: m.Error}:
-						default:
-						}
-					}
-				}
-			}
-		}
-	}
-}
 func main() {
 	ctx := context.Background()
-	a := &app{memory: map[string]*Gateway{}, conns: map[string]*agentConn{}, streams: map[string]*streamBridge{}, operatorTokens: map[string]loginSession{}, diagnostics: map[string]diagnosticWaiter{}}
+	a := &app{startedAt: time.Now(), memory: map[string]*Gateway{}, conns: map[string]*agentConn{}, operatorTokens: map[string]loginSession{}, diagnostics: map[string]diagnosticWaiter{}}
 	var cipherErr error
 	a.sshCipher, cipherErr = newSSHCredentialCipher()
 	if cipherErr != nil {
@@ -3325,6 +3109,9 @@ func main() {
 		}
 	}
 	a.bootstrapAdmin(ctx)
+	if err := a.loadSecuritySettings(ctx); err != nil {
+		log.Fatalf("load platform security settings: %v", err)
+	}
 	if u := os.Getenv("REDIS_URL"); u != "" {
 		if o, e := redis.ParseURL(u); e == nil {
 			a.redis = redis.NewClient(o)
@@ -3334,6 +3121,7 @@ func main() {
 		}
 	}
 	mux := http.NewServeMux()
+	a.installShares(mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
@@ -3363,18 +3151,36 @@ func main() {
 	mux.HandleFunc("/terminal.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/terminal.html") })
 	mux.HandleFunc("/terminal-config/", a.terminalConfig)
 	mux.HandleFunc("/api/v1/terminal-config/", a.terminalConfig)
+	mux.HandleFunc("/api/v1/admin/agent-update", a.adminAgentUpdate)
 	mux.HandleFunc("/api/v1/admin/terminal-updates", a.adminTerminalUpdates)
+	mux.HandleFunc("/api/v1/admin/security-settings", a.adminSecuritySettings)
 	mux.HandleFunc("/api/v1/admin/terminal-updates/", a.adminTerminalUpdates)
+	mux.HandleFunc("/api/v1/admin/headscale/status", a.adminHeadscaleStatus)
+	mux.HandleFunc("/api/v1/admin/headscale/nodes", a.adminHeadscaleNodes)
+	mux.HandleFunc("/api/v1/admin/headscale/clients", a.adminHeadscaleClients)
+	mux.HandleFunc("/api/v1/me/headscale/clients", a.myHeadscaleClients)
+	mux.HandleFunc("/api/v1/admin/headscale/derp", a.adminHeadscaleDERP)
+	mux.HandleFunc("/api/v1/admin/headscale/client-grants", a.adminHeadscaleClientGrants)
+	mux.HandleFunc("/api/v1/admin/headscale/lan-grants", a.adminHeadscaleLANGrants)
 	mux.HandleFunc("/api/v1/terminal-updates/", a.publicTerminalUpdates)
 	mux.HandleFunc("/sftp.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/sftp.html") })
+	for _, asset := range []string{"session-retry.js", "terminal-session.js", "sftp-session.js"} {
+		mux.HandleFunc("/"+asset, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/"+asset) })
+	}
 	mux.HandleFunc("/auth.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/auth.js") })
 	mux.HandleFunc("/time.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/time.js") })
 	mux.HandleFunc("/host-trust.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/host-trust.js") })
+	mux.HandleFunc("/network-details.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/network-details.css") })
+	mux.HandleFunc("/headscale.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/headscale.js") })
+	mux.HandleFunc("/headscale-clients.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/headscale-clients.js") })
+	mux.HandleFunc("/headscale-lan.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/headscale-lan.js") })
+	mux.HandleFunc("/headscale-derp.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/headscale-derp.js") })
 	mux.HandleFunc("/vendor/xterm/xterm.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/vendor/xterm/xterm.js") })
 	mux.HandleFunc("/vendor/xterm/xterm.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/vendor/xterm/xterm.css") })
 	mux.HandleFunc("/agent/connect", a.ws)
 	mux.HandleFunc("/api/v1/auth/login", a.login)
 	mux.HandleFunc("/api/v1/auth/logout", a.logout)
+	mux.HandleFunc("/api/v1/auth/change-password", a.changeOwnPassword)
 	mux.HandleFunc("/api/v1/auth/me", a.me)
 	mux.HandleFunc("/api/v1/auth/activity", a.activity)
 	mux.HandleFunc("/api/v1/users", a.users)
@@ -3755,6 +3561,8 @@ func main() {
 	})
 	mux.HandleFunc("/api/v1/gateways/pending", a.list)
 	if a.db != nil {
+		a.headscalePolicyWake = make(chan struct{}, 1)
+		go a.runHeadscaleClientPolicySync(context.Background())
 		go func() {
 			t := time.NewTicker(time.Second)
 			defer t.Stop()

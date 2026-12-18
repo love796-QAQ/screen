@@ -36,10 +36,12 @@ func TestNetworkPermission(t *testing.T) {
 func TestActiveNetworkStatusMatchesLocalInterfaceRules(t *testing.T) {
 	addresses := `3: wlp1s0   inet 192.168.1.85/24 scope global dynamic wlp1s0
 3: wlp1s0    inet 192.168.1.86/24 scope global secondary wlp1s0
-4: wlan1     inet 192.168.50.1/24 scope global wlan1`
+4: wlan1     inet 192.168.50.1/24 scope global wlan1
+5: tailscale0 inet 100.64.0.2/32 scope global tailscale0`
 	routes := `default via 192.168.1.1 dev wlp1s0 proto dhcp
 default via 10.0.0.1 dev tun0
-default via 192.168.50.1 dev wlan1`
+default via 192.168.50.1 dev wlan1
+default dev tailscale0`
 	resolver := "nameserver 9.9.9.9\nnameserver 9.9.9.9\n"
 	devices := []map[string]string{
 		{"device": "wlp1s0", "wifiMode": "infrastructure", "state": "connected", "dns": "192.168.1.1,192.168.1.1"},

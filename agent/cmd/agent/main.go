@@ -1,25 +1,29 @@
 package main
 
-// canteen-agent is the small, single-binary Gateway process. Control messages
-// are JSON; all TCP DATA uses binary WebSocket frames.
+// The Agent WebSocket carries control messages only. Remote sessions use Tailscale.
 import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"example.edu/canteen-agent/internal/updates"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +37,16 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
-var agentVersion = "1.1.7"
+//go:embed AGENT_VERSION
+var embeddedAgentVersion string
+
+var agentVersion string
+
+func init() {
+	if agentVersion == "" {
+		agentVersion = strings.TrimSpace(embeddedAgentVersion)
+	}
+}
 
 type Config struct {
 	Server struct {
@@ -45,6 +58,8 @@ type Config struct {
 	} `json:"gateway"`
 }
 type Register struct {
+	UpdateArch       string  `json:"updateArch,omitempty"`
+	UpdateResult     string  `json:"updateResult,omitempty"`
 	Type             string  `json:"type"`
 	GatewayID        string  `json:"gatewayId"`
 	PublicKey        string  `json:"publicKey"`
@@ -59,31 +74,38 @@ type Register struct {
 	MemoryUsedBytes  int64   `json:"memoryUsedBytes,omitempty"`
 }
 type envelope struct {
-	Type             string       `json:"type"`
-	GatewayID        string       `json:"gatewayId,omitempty"`
-	StreamID         string       `json:"streamId,omitempty"`
-	Host             string       `json:"host,omitempty"`
-	Target           string       `json:"target,omitempty"`
-	TargetType       string       `json:"targetType,omitempty"`
-	Port             int          `json:"port,omitempty"`
-	DiagnosticType   string       `json:"diagnosticType,omitempty"`
-	Data             string       `json:"data,omitempty"`
-	Bound            bool         `json:"bound,omitempty"`
-	AllowedNetworks  []string     `json:"allowedNetworks,omitempty"`
-	Error            string       `json:"error,omitempty"`
-	TaskID           string       `json:"taskId,omitempty"`
-	Scope            string       `json:"scope,omitempty"`
-	Ports            []int        `json:"ports,omitempty"`
-	Nonce            string       `json:"nonce,omitempty"`
-	Signature        string       `json:"signature,omitempty"`
-	Results          []ScanResult `json:"results,omitempty"`
-	Open             bool         `json:"open,omitempty"`
-	DurationMS       int64        `json:"durationMs,omitempty"`
-	UptimeSeconds    int64        `json:"uptimeSeconds,omitempty"`
-	CPUPercent       float64      `json:"cpuPercent,omitempty"`
-	MemoryTotalBytes int64        `json:"memoryTotalBytes,omitempty"`
-	MemoryUsedBytes  int64        `json:"memoryUsedBytes,omitempty"`
-	ReportedLANCIDR  string       `json:"reportedLanCidr,omitempty"`
+	PackageID             string                     `json:"packageId,omitempty"`
+	UpdateResult          string                     `json:"updateResult,omitempty"`
+	Type                  string                     `json:"type"`
+	GatewayID             string                     `json:"gatewayId,omitempty"`
+	Host                  string                     `json:"host,omitempty"`
+	Port                  int                        `json:"port,omitempty"`
+	DiagnosticType        string                     `json:"diagnosticType,omitempty"`
+	Bound                 bool                       `json:"bound,omitempty"`
+	AllowedNetworks       []string                   `json:"allowedNetworks,omitempty"`
+	Error                 string                     `json:"error,omitempty"`
+	TaskID                string                     `json:"taskId,omitempty"`
+	Scope                 string                     `json:"scope,omitempty"`
+	Ports                 []int                      `json:"ports,omitempty"`
+	Nonce                 string                     `json:"nonce,omitempty"`
+	Signature             string                     `json:"signature,omitempty"`
+	Results               []ScanResult               `json:"results,omitempty"`
+	Open                  bool                       `json:"open,omitempty"`
+	DurationMS            int64                      `json:"durationMs,omitempty"`
+	UptimeSeconds         int64                      `json:"uptimeSeconds,omitempty"`
+	CPUPercent            float64                    `json:"cpuPercent,omitempty"`
+	MemoryTotalBytes      int64                      `json:"memoryTotalBytes,omitempty"`
+	MemoryUsedBytes       int64                      `json:"memoryUsedBytes,omitempty"`
+	ReportedLANCIDR       string                     `json:"reportedLanCidr,omitempty"`
+	HeadscaleURL          string                     `json:"headscaleUrl,omitempty"`
+	HeadscaleAuthKey      string                     `json:"headscaleAuthKey,omitempty"`
+	HeadscaleNodeKey      string                     `json:"headscaleNodeKey,omitempty"`
+	HeadscaleLANPrepareID string                     `json:"headscaleLanPrepareId,omitempty"`
+	HeadscaleLANLocalIPv4 string                     `json:"headscaleLanLocalIPv4,omitempty"`
+	LocalTCPForwards      []headscaleLocalTCPForward `json:"localTcpForwards,omitempty"`
+	MeshSources           []netip.Addr               `json:"meshSources,omitempty"`
+	ViaUDP                []netip.AddrPort           `json:"viaUdp,omitempty"`
+	ViaRoutes             []netip.Prefix             `json:"viaRoutes"`
 }
 type ScanResult struct {
 	IP               string `json:"ip"`
@@ -101,56 +123,6 @@ type ScanResult struct {
 }
 
 var icmpSequence atomic.Uint32
-
-const (
-	streamWriteQueueSize  = 256
-	streamWriteQueueBytes = 8 << 20
-	streamWriteDeadline   = 5 * time.Second
-)
-
-type stream struct {
-	conn        net.Conn
-	outbound    chan []byte
-	done        chan struct{}
-	closeOnce   sync.Once
-	queueMu     sync.Mutex
-	queuedBytes int
-}
-
-func newStream(conn net.Conn) *stream {
-	return &stream{conn: conn, outbound: make(chan []byte, streamWriteQueueSize), done: make(chan struct{})}
-}
-
-func (s *stream) close() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-		_ = s.conn.Close()
-	})
-}
-
-func (s *stream) enqueue(data []byte) bool {
-	s.queueMu.Lock()
-	defer s.queueMu.Unlock()
-	if len(data) > streamWriteQueueBytes || s.queuedBytes+len(data) > streamWriteQueueBytes {
-		return false
-	}
-	copyOfData := append([]byte(nil), data...)
-	select {
-	case <-s.done:
-		return false
-	case s.outbound <- copyOfData:
-		s.queuedBytes += len(copyOfData)
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *stream) dequeue(data []byte) {
-	s.queueMu.Lock()
-	s.queuedBytes -= len(data)
-	s.queueMu.Unlock()
-}
 
 type gatewayMetrics struct {
 	UptimeSeconds    int64
@@ -503,12 +475,35 @@ func reconnectDelay(failures int) time.Duration {
 }
 
 func main() {
+	recoverAgent := flag.Bool("recover-agent", false, "finish an interrupted gateway update")
+	packageID := flag.String("install-agent", "", "install a published signed gateway update")
 	versionFlag := flag.Bool("version", false, "print Agent version and exit")
 	cfgPath := flag.String("config", "/etc/canteen-agent/config.json", "config path")
 	stateDirFlag := flag.String("state-dir", "/var/lib/canteen-agent", "state directory")
 	serverURLFileFlag := flag.String("server-url-file", "/home/screen/.config/canteen-agent/server-url", "optional server URL file")
 	normalizeFlag := flag.String("normalize-server-url", "", "validate and print a server HTTP(S) URL, then exit")
+	restoreHeadscale := flag.Bool("restore-headscale-shields", false, "close any managed Headscale access lease and exit")
 	flag.Parse()
+	if *recoverAgent {
+		if err := updates.RecoverAgent(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *packageID != "" {
+		if err := updates.UpdateAgent(agentVersion, *packageID); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *restoreHeadscale {
+		if !restoreHeadscaleShields(*stateDirFlag) {
+			os.Exit(1)
+		}
+		return
+	}
 	if *versionFlag {
 		fmt.Println(agentVersion)
 		return
@@ -542,6 +537,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
+	if !restoreHeadscaleShields(stateDir) {
+		go retryHeadscaleRestore(stateDir)
+	}
 	if e = clearStateMarkers(stateDir); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
@@ -560,6 +558,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
+	var network gatewayNetwork
+	defer network.reset()
 	failures := 0
 	for {
 		// Re-read config and the settings-screen URL file every cycle so an
@@ -573,6 +573,10 @@ func main() {
 			}
 		}
 		u, err := websocketEndpoint(readServerURL(c, *serverURLFileFlag))
+		if u != network.endpoint {
+			network.reset()
+			network.endpoint = u
+		}
 		if err != nil {
 			_ = clearStateMarkers(stateDir)
 			time.Sleep(reconnectDelay(failures))
@@ -587,20 +591,21 @@ func main() {
 			continue
 		}
 		failures = 0
-		run(conn, id, pub, priv, stateDir)
+		run(conn, id, pub, priv, stateDir, &network)
 		conn.Close()
 		_ = clearStateMarkers(stateDir)
 		time.Sleep(time.Second)
 	}
 }
 
-func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir string) {
+func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir string, network *gatewayNetwork) {
 	// A previous process may have been killed before cleaning its markers.
 	// Never expose that stale state while this connection is being established.
 	_ = clearStateMarkers(stateDir)
 	ws.SetReadLimit(4 << 20)
 	_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
 	var writeMu sync.Mutex
+	var headscaleOrigin string
 	send := func(v any) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
@@ -609,36 +614,20 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 		_ = ws.SetWriteDeadline(time.Time{})
 		return err
 	}
+	var stopWatch context.CancelFunc
+	defer func() {
+		if stopWatch != nil {
+			stopWatch()
+		}
+		network.attach(nil)
+	}()
 	collector := &metricsCollector{}
 	initialMetrics := collector.snapshot()
 	lanIP, reportedLANCIDR := lanNetwork()
-	_ = send(Register{Type: "REGISTER", GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: agentVersion, KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
-	streams := map[string]*stream{}
-	var smu sync.Mutex
-	closeStream := func(sid string, s *stream) bool {
-		smu.Lock()
-		current := streams[sid]
-		if current == s {
-			delete(streams, sid)
-		}
-		smu.Unlock()
-		s.close()
-		return current == s
-	}
+	_ = send(Register{Type: "REGISTER", UpdateArch: runtime.GOARCH, UpdateResult: agentUpdateResult(), GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: agentVersion, KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
 	bound := false
+	var lastHeadscaleRequest time.Time
 	networks := []string{}
-	sendData := func(streamID string, data []byte) error {
-		frame, err := encodeTunnelBinary(streamID, data)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		err = ws.WriteMessage(websocket.BinaryMessage, frame)
-		_ = ws.SetWriteDeadline(time.Time{})
-		return err
-	}
 	readErr := make(chan error, 1)
 	go func() {
 		for {
@@ -646,22 +635,6 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 			if e != nil {
 				readErr <- e
 				return
-			}
-			if kind == websocket.BinaryMessage {
-				streamID, data, frameErr := decodeTunnelBinary(payload)
-				if frameErr != nil {
-					readErr <- frameErr
-					return
-				}
-				smu.Lock()
-				s := streams[streamID]
-				smu.Unlock()
-				if s != nil {
-					if !s.enqueue(data) && closeStream(streamID, s) {
-						_ = send(envelope{Type: "CLOSE", StreamID: streamID})
-					}
-				}
-				continue
 			}
 			if kind != websocket.TextMessage {
 				readErr <- errors.New("unexpected gateway control frame")
@@ -681,6 +654,25 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					Signature: base64.StdEncoding.EncodeToString(signature)})
 			case "ACK":
 				bound = m.Bound
+				origin := ""
+				if bound {
+					origin = configuredHeadscaleOrigin(ws, m.HeadscaleURL)
+				}
+				if !bound || origin != headscaleOrigin || network.origin != origin {
+					if stopWatch != nil {
+						stopWatch()
+						stopWatch = nil
+					}
+					network.bind(stateDir, origin, send)
+					headscaleOrigin = origin
+					lastHeadscaleRequest = time.Time{}
+					if origin != "" {
+						ctx, cancel := context.WithCancel(context.Background())
+						stopWatch = cancel
+						lastHeadscaleRequest = time.Now()
+						go watchNodeReady(ctx, network.node, origin, send)
+					}
+				}
 				networks = append([]string(nil), m.AllowedNetworks...)
 				if bound {
 					_ = writeFileAtomic(filepath.Join(stateDir, "bound"), []byte("bound\n"), 0644)
@@ -694,6 +686,49 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				// binding state.
 				_ = writeFileAtomic(filepath.Join(stateDir, "connected"), []byte("connected\n"), 0644)
 				_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+				if bound && headscaleOrigin != "" && time.Since(lastHeadscaleRequest) >= 30*time.Second {
+					lastHeadscaleRequest = time.Now()
+					go requestHeadscaleEnrollment(headscaleOrigin, send, network.node)
+				}
+			case "HEADSCALE_REFRESH":
+				if bound && headscaleOrigin != "" && time.Since(lastHeadscaleRequest) >= 2*time.Second {
+					lastHeadscaleRequest = time.Now()
+					go requestHeadscaleEnrollment(headscaleOrigin, send, network.node)
+				}
+			case "HEADSCALE_ACCESS", "HEADSCALE_ACCESS_REVOKED", "HEADSCALE_LAN_PREPARE":
+				if bound && network.grants != nil && time.Since(lastHeadscaleRequest) < 30*time.Second &&
+					m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" {
+					if m.Type == "HEADSCALE_LAN_PREPARE" && m.HeadscaleLANPrepareID == "" {
+						continue
+					}
+					select {
+					case network.grants <- headscaleAccessLease{
+						NodeKey: m.HeadscaleNodeKey, Revoked: m.Type == "HEADSCALE_ACCESS_REVOKED",
+						ViaRoutes: m.ViaRoutes, ViaUDP: m.ViaUDP, MeshSources: m.MeshSources, LocalTCPForwards: m.LocalTCPForwards, PrepareID: m.HeadscaleLANPrepareID,
+					}:
+					default:
+						fmt.Println("headscale enrollment: access lease queue is full")
+						select {
+						case network.failures <- struct{}{}:
+						default:
+						}
+					}
+				}
+			case "HEADSCALE_ENROLLMENT":
+				if bound && !lastHeadscaleRequest.IsZero() && m.HeadscaleURL == headscaleOrigin && m.HeadscaleAuthKey != "" {
+					go applyHeadscaleEnrollment(m.HeadscaleAuthKey, network.node)
+				}
+			case "AGENT_UPDATE":
+				if _, ok := ws.UnderlyingConn().(*tls.Conn); !bound || !ok || runtime.GOOS != "linux" || len(m.PackageID) != 64 {
+					continue
+				}
+				if _, err := hex.DecodeString(m.PackageID); err != nil {
+					continue
+				}
+				err := exec.Command("systemd-run", "--quiet", "--no-block", "--collect", "--unit=canteen-agent-update", "--property=ExecStopPost=/usr/local/bin/canteen-agent.previous --recover-agent", "/usr/local/bin/canteen-agent", "--install-agent", m.PackageID).Run()
+				if err != nil {
+					_ = send(envelope{Type: "AGENT_UPDATE_STATUS", UpdateResult: "failed"})
+				}
 			case "PING":
 				_ = send(envelope{Type: "PONG", GatewayID: id})
 			case "SCAN":
@@ -748,110 +783,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					}
 					_ = send(result)
 				}(m.TaskID, ip.String(), m.Port, diagnosticType)
-			case "OPEN":
-				host := m.Host
-				if host == "" {
-					host = m.Target
-				}
-				if !bound {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "gateway is not bound"})
-					continue
-				}
-				// gateway_self is a server-created, narrowly scoped operation.
-				// It must never make loopback available to ordinary tunnel opens.
-				terminalConfig := m.TargetType == "terminal_config"
-				if terminalConfig && (m.Host != "" || m.Target != "" || m.Port != 0) {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "terminal config target must not specify host or port"})
-					continue
-				}
-				gatewaySelf := m.TargetType == "gateway_self"
-				if gatewaySelf && (host != "127.0.0.1" || m.Port != 22) {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "invalid gateway self target"})
-					continue
-				}
-				var cc net.Conn
-				var e error
-				if terminalConfig {
-					cc, e = net.DialTimeout("unix", "/run/screen-terminal-control/agent.sock", 10*time.Second)
-				} else {
-					ip := net.ParseIP(host)
-					if ip == nil {
-						ips, _ := net.LookupIP(host)
-						if len(ips) > 0 {
-							ip = ips[0]
-							host = ip.String()
-						}
-					}
-					if ip == nil || (!gatewaySelf && (ip.IsLoopback() || !allowedIP(host, networks))) {
-						_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "target outside allowed networks"})
-						continue
-					}
-					if m.Port < 1 || m.Port > 65535 {
-						_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: "invalid port"})
-						continue
-					}
-					cc, e = net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(m.Port)), 10*time.Second)
-				}
-				if e != nil {
-					_ = send(envelope{Type: "OPEN_ERROR", StreamID: m.StreamID, Error: e.Error()})
-					continue
-				}
-				smu.Lock()
-				s := newStream(cc)
-				previous := streams[m.StreamID]
-				streams[m.StreamID] = s
-				smu.Unlock()
-				if previous != nil {
-					previous.close()
-				}
-				_ = send(envelope{Type: "OPEN_OK", StreamID: m.StreamID})
-				go func(sid string, s *stream) {
-					for {
-						select {
-						case <-s.done:
-							return
-						case data := <-s.outbound:
-							s.dequeue(data)
-							_ = s.conn.SetWriteDeadline(time.Now().Add(streamWriteDeadline))
-							n, err := s.conn.Write(data)
-							if err != nil || n != len(data) {
-								if closeStream(sid, s) {
-									_ = send(envelope{Type: "CLOSE", StreamID: sid})
-								}
-								return
-							}
-							_ = s.conn.SetWriteDeadline(time.Time{})
-						}
-					}
-				}(m.StreamID, s)
-				go func(sid string, s *stream) {
-					buf := make([]byte, 32*1024)
-					for {
-						n, e := s.conn.Read(buf)
-						if n > 0 {
-							_ = sendData(sid, buf[:n])
-						}
-						if e != nil {
-							if closeStream(sid, s) {
-								_ = send(envelope{Type: "CLOSE", StreamID: sid})
-							}
-							return
-						}
-					}
-				}(m.StreamID, s)
-			case "DATA":
-				readErr <- errors.New("JSON tunnel data frames are not supported")
-				return
-			case "CLOSE":
-				smu.Lock()
-				s := streams[m.StreamID]
-				if s != nil {
-					delete(streams, m.StreamID)
-				}
-				smu.Unlock()
-				if s != nil {
-					s.close()
-				}
+
 			}
 		}
 	}()
@@ -862,15 +794,8 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 		case <-ticker.C:
 			metrics := collector.snapshot()
 			_, reportedLANCIDR := lanNetwork()
-			_ = send(envelope{Type: "HEARTBEAT", GatewayID: id, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
+			_ = send(envelope{Type: "HEARTBEAT", UpdateResult: agentUpdateResult(), GatewayID: id, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
 		case <-readErr:
-			smu.Lock()
-			remaining := streams
-			streams = map[string]*stream{}
-			smu.Unlock()
-			for _, s := range remaining {
-				s.close()
-			}
 			_ = clearStateMarkers(stateDir)
 			return
 		}
@@ -1155,4 +1080,9 @@ func incIP(ip net.IP) {
 			break
 		}
 	}
+}
+
+func agentUpdateResult() string {
+	data, _ := os.ReadFile(updates.AgentResult)
+	return string(data)
 }

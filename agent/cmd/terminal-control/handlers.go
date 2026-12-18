@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,7 @@ func (s *service) auth(internal bool, next http.HandlerFunc) http.HandlerFunc {
 				http.Error(w, "internal authorization context invalid", 403)
 				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), managementContextKey{}, managementRequest{Gateway: r.Header.Get("X-Terminal-Gateway"), RequestID: r.Header.Get("X-Terminal-Request-ID")}))
 		} else {
 			if r.Method != http.MethodGet {
 				origin := r.Header.Get("Origin")
@@ -157,7 +159,53 @@ func (s *service) info(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	current, _ := os.ReadFile(filepath.Join(stateDir, "kiosk-url"))
-	jsonReply(w, map[string]any{"hostname": host, "version": terminalVersion, "terminalVersion": terminalVersion, "agentVersion": agentVersion, "commit": commit, "installMode": installMode, "versionMetadataAvailable": versionErr == nil, "kioskUrl": strings.TrimSpace(string(current)), "addresses": terminalIPv4Addresses()})
+	// The installed binary can be updated independently of terminal metadata.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "/usr/local/bin/canteen-agent", "--version").Output(); err == nil && strings.TrimSpace(string(output)) != "" {
+		agentVersion = strings.TrimSpace(string(output))
+	} else {
+		agentVersion = "未提供"
+	}
+	jsonReply(w, map[string]any{"hostname": host, "version": terminalVersion, "terminalVersion": terminalVersion, "agentVersion": agentVersion, "commit": commit, "installMode": installMode, "versionMetadataAvailable": versionErr == nil, "kioskUrl": strings.TrimSpace(string(current)), "addresses": terminalIPv4Addresses(), "browserProcessRunning": kioskBrowserRunning()})
+}
+
+// Report only the kiosk browser process. This cannot establish page playback.
+func kioskBrowserRunning() bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		// Chromium may rewrite argv as a single space-delimited process title.
+ args := strings.Fields(strings.ReplaceAll(string(data), "\x00", " "))
+		if len(args) == 0 || filepath.Base(args[0]) != "chromium" {
+			continue
+		}
+		kiosk, profile, child := false, false, false
+		for _, arg := range args[1:] {
+			if arg == "--kiosk" {
+				kiosk = true
+			}
+			if arg == "--user-data-dir=/var/lib/screen-kiosk/chromium-profile" {
+				profile = true
+			}
+			if strings.HasPrefix(arg, "--type=") {
+				child = true
+			}
+		}
+		if kiosk && profile && !child {
+			return true
+		}
+	}
+	return false
 }
 
 func terminalIPv4Addresses() []string {

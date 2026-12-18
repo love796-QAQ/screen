@@ -312,6 +312,11 @@ func (a *app) proxyDevice(w http.ResponseWriter, r *http.Request, session *remot
 			// The browser receives only a safe target-side message below. Keep the
 			// original error in the server log so operators can distinguish an
 			// Upgrade/tunnel failure from an ordinary device-side rejection.
+			if errors.Is(err, errViaPending) {
+				w.Header().Set("Retry-After", "3")
+				http.Error(w, "组网路由正在同步，请稍后重试", http.StatusServiceUnavailable)
+				return
+			}
 			log.Printf("web proxy session %s failed: %v", session.ID, err)
 			writeWebProxyFailure(w, r, webProxyFailureMessage(err))
 		},

@@ -191,6 +191,13 @@ func inspectUpdate(filename string) (updateRelease, error) {
 		return result, err
 	}
 	m := result.Manifest
+	if m.Profile == "agent" {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&m); err != nil {
+			return result, errors.New("invalid agent manifest fields")
+		}
+	}
 	trustedKeys, err := updatePublicKeys()
 	if err != nil {
 		return result, err
@@ -212,7 +219,13 @@ func inspectUpdate(filename string) (updateRelease, error) {
 		return result, errors.New("minimum installed version exceeds release version")
 	}
 	newFormat := len(m.Target) > 0 || len(m.Bases) > 0 || len(m.Remove) > 0 || len(m.ConfigMigrations) > 0 || m.KeyRotation != nil
-	if newFormat {
+	if m.Profile == "agent" {
+		// Agent releases replace exactly one executable and cannot carry managed
+		// inventory, configuration, removal or trust changes.
+		if err = validateAgentUpdateContract(m); err != nil {
+			return result, err
+		}
+	} else if newFormat {
 		if m.Profile != "managed" {
 			return result, errors.New("new update format requires managed compatibility marker")
 		}
@@ -242,7 +255,9 @@ func inspectUpdate(filename string) (updateRelease, error) {
 	entries := map[string]bool{}
 	for _, entry := range m.Files {
 		pathOK := allowed[entry.Path]
-		if newFormat {
+		if m.Profile == "agent" {
+			pathOK = entry.Path == "usr/local/bin/canteen-agent"
+		} else if newFormat {
 			pathOK = updateManagedPath(entry.Path)
 		}
 		if entries[entry.Path] || entry.Path != path.Clean(entry.Path) || !pathOK || strings.Contains(entry.Path, "\\") || !updateIDPattern.MatchString(entry.SHA256) || (entry.Mode != 420 && entry.Mode != 493) || payload[entry.Path] != entry.SHA256 || modes[entry.Path] != entry.Mode {
@@ -290,6 +305,27 @@ func inspectUpdate(filename string) (updateRelease, error) {
 	result.Signature = base64.StdEncoding.EncodeToString(signature)
 	result.PackageURL = "/api/v1/terminal-updates/packages/" + result.ID + ".tar.gz"
 	return result, nil
+}
+
+func validateAgentUpdateContract(m updateManifest) error {
+	if m.Profile != "agent" || m.RequiresReboot || len(m.Files) != 1 ||
+		m.Files[0].Path != "usr/local/bin/canteen-agent" || m.Files[0].Mode != 0755 ||
+		!updateIDPattern.MatchString(m.Files[0].SHA256) || len(m.Target) != 0 ||
+		len(m.Bases) != 0 || len(m.Remove) != 0 || len(m.ConfigMigrations) != 0 || m.KeyRotation != nil {
+		return errors.New("invalid agent update contract")
+	}
+	if m.MinVersion != "" && !updateIsNewer(m.Version, m.MinVersion) {
+		return errors.New("agent release must be newer than minimum version")
+	}
+	return nil
+}
+
+// The agent and complete runtime have independent publication channels.
+func updatePublicationName(arch, profile string) string {
+	if profile == "agent" {
+		return "published-agent-" + arch + ".json"
+	}
+	return "published-" + arch + ".json"
 }
 func writeUpdateJSON(filename string, value any) error {
 	b, e := json.Marshal(value)
@@ -347,9 +383,13 @@ func (a *app) adminTerminalUpdates(w http.ResponseWriter, r *http.Request) {
 				}
 				v.SignatureVerified = true
 				var published updateRelease
-				if data, err := os.ReadFile(filepath.Join(root, "published-"+v.Manifest.Arch+".json")); err == nil && json.Unmarshal(data, &published) == nil && published.ID == v.ID {
-					v.Published = true
-					v.PublishedAt = published.PublishedAt
+				if v.Manifest.Arch == "amd64" || v.Manifest.Arch == "arm64" {
+					if data, err := os.ReadFile(filepath.Join(root, updatePublicationName(v.Manifest.Arch, v.Manifest.Profile))); err == nil && json.Unmarshal(data, &published) == nil && published.ID == v.ID {
+						v.Published = true
+						v.PublishedAt = published.PublishedAt
+					} else {
+						v.Published = false
+					}
 				} else {
 					v.Published = false
 				}
@@ -377,7 +417,11 @@ func (a *app) adminTerminalUpdates(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		pointer := filepath.Join(root, "published-"+release.Manifest.Arch+".json")
+		if release.Manifest.Arch != "amd64" && release.Manifest.Arch != "arm64" {
+			http.Error(w, "invalid publication architecture", 503)
+			return
+		}
+		pointer := filepath.Join(root, updatePublicationName(release.Manifest.Arch, release.Manifest.Profile))
 		var published updateRelease
 		data, err = os.ReadFile(pointer)
 		if err == nil && json.Unmarshal(data, &published) != nil {
@@ -446,7 +490,7 @@ func (a *app) adminTerminalUpdates(w http.ResponseWriter, r *http.Request) {
 		}
 		release.Published = true
 		release.PublishedAt = time.Now().UTC().Format(time.RFC3339)
-		if e = writeUpdateJSON(filepath.Join(root, "published-"+release.Manifest.Arch+".json"), release); e != nil {
+		if e = writeUpdateJSON(filepath.Join(root, updatePublicationName(release.Manifest.Arch, release.Manifest.Profile)), release); e != nil {
 			http.Error(w, "publish failed", 500)
 			return
 		}
@@ -523,9 +567,18 @@ func (a *app) publicTerminalUpdates(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported architecture", 400)
 		return
 	}
+	profile := r.URL.Query().Get("profile")
+	if profile != "" && profile != "agent" {
+		http.Error(w, "unsupported update profile", 400)
+		return
+	}
 	var release updateRelease
-	b, e := os.ReadFile(filepath.Join(updateStore(), "published-"+r.URL.Query().Get("arch")+".json"))
+	b, e := os.ReadFile(filepath.Join(updateStore(), updatePublicationName(arch, profile)))
 	if e != nil || json.Unmarshal(b, &release) != nil {
+		jsonOut(w, map[string]bool{"available": false})
+		return
+	}
+	if (profile == "agent") != (release.Manifest.Profile == "agent") {
 		jsonOut(w, map[string]bool{"available": false})
 		return
 	}

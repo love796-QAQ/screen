@@ -39,13 +39,24 @@ func main() {
 	pub := flag.String("public-key", "update-public-key", "public trust root")
 	out := flag.String("out", "update.tar.gz", "output package")
 	generate := flag.Bool("generate-key", false, "generate keypair once")
+	agentOnly := flag.Bool("agent", false, "sign only the staged canteen-agent executable")
 	configMigrations := flag.String("config-migrations", "", "JSON file describing managed JSON config field renames")
 	nextPublicKey := flag.String("next-public-key", "", "base64 Ed25519 public key to add to device trust")
 	retirePreviousKey := flag.Bool("retire-previous-key", false, "retire the previous signing key after this package")
 	var bases stringList
 	flag.Var(&bases, "base-root", "clean installed runtime root; repeat for each supported baseline")
 	flag.Parse()
-	if e := runUnifiedOptions(*root, *version, *min, *notes, *key, *pub, *out, *generate, bases, bundleOptions{configMigrationsPath: *configMigrations, nextPublicKeyPath: *nextPublicKey, retirePreviousKey: *retirePreviousKey}); e != nil {
+	var err error
+	if *agentOnly {
+		if *generate || len(bases) != 0 || *configMigrations != "" || *nextPublicKey != "" || *retirePreviousKey {
+			err = fmt.Errorf("-agent cannot be combined with key generation, baselines, migrations or key rotation")
+		} else {
+			err = runAgentBundle(*root, *version, *min, *notes, *key, *pub, *out)
+		}
+	} else {
+		err = runUnifiedOptions(*root, *version, *min, *notes, *key, *pub, *out, *generate, bases, bundleOptions{configMigrationsPath: *configMigrations, nextPublicKeyPath: *nextPublicKey, retirePreviousKey: *retirePreviousKey})
+	}
+	if e := err; e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
@@ -161,23 +172,8 @@ func runUnifiedOptions(root, version, min, notes, key, pub, out string, gen bool
 	if e != nil || strings.TrimPrefix(strings.TrimSpace(string(versionFile)), "v") != version {
 		return fmt.Errorf("staged VERSION must match release version; rebuild the image/application root first")
 	}
-	b, e := os.ReadFile(key)
+	private, e := loadSigningKey(key, pub, rotation)
 	if e != nil {
-		return e
-	}
-	private, e := base64.StdEncoding.DecodeString(stringTrim(b))
-	if e != nil || len(private) != ed25519.PrivateKeySize {
-		return fmt.Errorf("invalid private key")
-	}
-	pb, e := os.ReadFile(pub)
-	if e != nil {
-		return e
-	}
-	public, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(pb)))
-	if e != nil || len(public) != ed25519.PublicKeySize {
-		return fmt.Errorf("invalid public key")
-	}
-	if e = validateSigningKey(private, public, rotation); e != nil {
 		return e
 	}
 
@@ -254,6 +250,83 @@ func runUnifiedOptions(root, version, min, notes, key, pub, out string, gen bool
 	if e = updates.ValidateManifestFiles(m); e != nil {
 		return e
 	}
+	return writeBundle(out, m, payload, private)
+}
+
+// runAgentBundle signs the gateway agent alone. The release architecture is
+// taken from the staged Linux binary, so cross-compiled builds work on Windows.
+func runAgentBundle(root, version, min, notes, key, pub, out string) error {
+	if root == "" {
+		return fmt.Errorf("root required")
+	}
+	if _, err := updates.Compare(version, version); err != nil {
+		return err
+	}
+	if err := validateMinVersion(version, min); err != nil {
+		return err
+	}
+	const agentPath = "usr/local/bin/canteen-agent"
+	name := filepath.Join(root, filepath.FromSlash(agentPath))
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 128<<20 {
+		return fmt.Errorf("agent must be a nonempty regular file no larger than 128 MiB: %s", name)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || len(data) == 0 || len(data) > 128<<20 {
+		return fmt.Errorf("cannot read staged agent binary: %s", name)
+	}
+	build, err := buildinfo.Read(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("invalid agent binary: %w", err)
+	}
+	settings := map[string]string{}
+	for _, setting := range build.Settings {
+		settings[setting.Key] = setting.Value
+	}
+	arch := settings["GOARCH"]
+	if settings["GOOS"] != "linux" || (arch != "amd64" && arch != "arm64") {
+		return fmt.Errorf("agent binary must target linux/amd64 or linux/arm64")
+	}
+	if !hasVersionFlag(settings["-ldflags"], version) {
+		return fmt.Errorf("Agent build version does not match manifest; build with -ldflags '-X main.agentVersion=%s'", version)
+	}
+	sum := sha256.Sum256(data)
+	m := updates.Manifest{Profile: "agent", Version: version, MinVersion: min, Arch: arch, Notes: notes,
+		Files: []updates.File{{Path: agentPath, SHA256: hex.EncodeToString(sum[:]), Mode: 0755}}}
+	if err = updates.ValidateAgentManifest(m); err != nil {
+		return err
+	}
+	private, err := loadSigningKey(key, pub, nil)
+	if err != nil {
+		return err
+	}
+	return writeBundle(out, m, map[string][]byte{agentPath: data}, private)
+}
+
+func loadSigningKey(key, pub string, rotation *updates.KeyRotation) (ed25519.PrivateKey, error) {
+	b, e := os.ReadFile(key)
+	if e != nil {
+		return nil, e
+	}
+	private, e := base64.StdEncoding.DecodeString(stringTrim(b))
+	if e != nil || len(private) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("invalid private key")
+	}
+	pb, e := os.ReadFile(pub)
+	if e != nil {
+		return nil, e
+	}
+	public, e := base64.StdEncoding.DecodeString(strings.TrimSpace(string(pb)))
+	if e != nil || len(public) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid public key")
+	}
+	if e = validateSigningKey(private, public, rotation); e != nil {
+		return nil, e
+	}
+	return private, nil
+}
+
+func writeBundle(out string, m updates.Manifest, payload map[string][]byte, private ed25519.PrivateKey) error {
 	data := map[string][]byte{}
 	for _, f := range m.Files {
 		data["payload/"+f.Path] = payload[f.Path]
@@ -491,15 +564,18 @@ func validateBinaries(root, version string) error {
 		if settings["GOOS"] != "linux" || settings["GOARCH"] != "amd64" {
 			return fmt.Errorf("binary must target linux/amd64: %s", name)
 		}
-		if name == "canteen-agent" && !hasVersionFlag(settings["-ldflags"], version) {
-			return fmt.Errorf("Agent build version does not match manifest; use agent/build.sh")
+		if name == "canteen-agent" && !hasVersionFlag(settings["-ldflags"], "") {
+			return fmt.Errorf("missing Agent build version; use agent/build.sh")
 		}
 	}
 	return nil
 }
 func hasVersionFlag(flags, version string) bool {
 	for _, s := range strings.Fields(flags) {
-		if s == "main.agentVersion="+version {
+		if v, ok := strings.CutPrefix(s, "main.agentVersion="); ok && (version == "" || v == version) {
+			if _, e := updates.Compare(v, v); e != nil {
+				return false
+			}
 			return true
 		}
 	}
