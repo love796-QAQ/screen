@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -174,9 +173,7 @@ func maintainHeadscaleAccess(ctx context.Context, userspace *embeddedHeadscale, 
 			if enabled {
 
 				relays.renew(ctx, local, forwards)
-				if agentUpdateResult() == "running" {
-					_ = writeFileAtomic("/var/lib/canteen-agent/update-ready", []byte(agentVersion+" "+strconv.Itoa(os.Getpid())), 0600)
-				}
+				markAgentUpdateReady()
 				lease.Reset(90 * time.Second)
 			} else {
 				failAccess()

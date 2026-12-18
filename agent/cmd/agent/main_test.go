@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"example.edu/canteen-agent/internal/updates"
 	"github.com/gorilla/websocket"
 )
 
@@ -66,8 +67,20 @@ func TestNormalizeServerURL(t *testing.T) {
 }
 
 func TestAgentReleaseVersion(t *testing.T) {
-	if agentVersion != "1.1.7" {
-		t.Fatalf("agentVersion = %q, want 1.1.7", agentVersion)
+	want := strings.TrimSpace(embeddedAgentVersion)
+	if _, err := updates.Compare(agentVersion, want); err != nil || agentVersion != want {
+		t.Fatalf("agent version %q, embedded %q, error %v", agentVersion, want, err)
+	}
+}
+
+func TestStandaloneUpdateReady(t *testing.T) {
+	t.Setenv("SCREEN_HEADSCALE_ENROLL_URL", "")
+	if !standaloneUpdateReady(true, "") || standaloneUpdateReady(false, "") || standaloneUpdateReady(true, "https://control.example") || standaloneUpdateReady(true, "invalid") {
+		t.Fatal("incorrect ACK health decision")
+	}
+	t.Setenv("SCREEN_HEADSCALE_ENROLL_URL", "https://control.example")
+	if standaloneUpdateReady(true, "") {
+		t.Fatal("local enrollment setting bypassed")
 	}
 }
 

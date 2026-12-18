@@ -654,6 +654,11 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					Signature: base64.StdEncoding.EncodeToString(signature)})
 			case "ACK":
 				bound = m.Bound
+				// With no enrollment configured the bound management ACK is
+				// the final handshake. A malformed URL must not bypass enrollment.
+				if _, secure := ws.UnderlyingConn().(*tls.Conn); secure && m.GatewayID == id && standaloneUpdateReady(bound, m.HeadscaleURL) {
+					markAgentUpdateReady()
+				}
 				origin := ""
 				if bound {
 					origin = configuredHeadscaleOrigin(ws, m.HeadscaleURL)
@@ -1085,4 +1090,13 @@ func incIP(ip net.IP) {
 func agentUpdateResult() string {
 	data, _ := os.ReadFile(updates.AgentResult)
 	return string(data)
+}
+
+func standaloneUpdateReady(bound bool, advertised string) bool {
+	return bound && strings.TrimSpace(advertised) == "" && strings.TrimSpace(os.Getenv("SCREEN_HEADSCALE_ENROLL_URL")) == ""
+}
+func markAgentUpdateReady() {
+	if agentUpdateResult() == "running" {
+		_ = writeFileAtomic("/var/lib/canteen-agent/update-ready", []byte(agentVersion+" "+strconv.Itoa(os.Getpid())), 0600)
+	}
 }

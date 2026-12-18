@@ -87,6 +87,16 @@ func TestClientSubnetPostgres(t *testing.T) {
 	if err := migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the final migrated CHECK independently of live gateway identity.
+	if headscaleLocalTCPPermission(25000) != headscaleLocalTCPAction {
+		t.Fatal("4via6 must release the former relay port range")
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TEMP TABLE gateway_port_probe (LIKE headscale_client_gateway_grants INCLUDING CONSTRAINTS);
+ INSERT INTO gateway_port_probe(client_id,gateway_db_id,port)
+ SELECT gen_random_uuid(),gen_random_uuid(),p FROM unnest(ARRAY[20000,25000,39999]) p;
+ DROP TABLE gateway_port_probe`); err != nil {
+		t.Fatal(err)
+	}
 	suffix := fmt.Sprintf("hs-lan-%d", time.Now().UnixNano())
 	insert := func(q string, args ...any) string {
 		t.Helper()
