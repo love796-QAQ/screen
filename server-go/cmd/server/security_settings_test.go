@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 )
@@ -91,5 +93,39 @@ func TestLoginRenewalUsesCurrentStateForLongLivedConnection(t *testing.T) {
 	renewed, ok, err := a.touchLogin(context.Background(), stale)
 	if err != nil || !ok || !renewed.ExpiresAt.After(now.Add(time.Hour)) {
 		t.Fatalf("current login was not renewed: %+v %v %v", renewed, ok, err)
+	}
+}
+
+func TestSecurityPolicyReplicaRefresh(t *testing.T) {
+	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err = migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{db: db}
+	if err = a.loadSecuritySettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	previous := a.securitySettings().AutoReconnect
+	if _, err = db.ExecContext(ctx, "UPDATE platform_security_settings SET auto_reconnect=NOT auto_reconnect WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("UPDATE platform_security_settings SET auto_reconnect=$1 WHERE singleton", previous)
+	go a.refreshSecuritySettings(ctx, 10*time.Millisecond)
+	for a.securitySettings().AutoReconnect == previous {
+		select {
+		case <-ctx.Done():
+			t.Fatal("stale replica policy")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }

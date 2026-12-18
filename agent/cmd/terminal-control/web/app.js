@@ -283,7 +283,10 @@
 
   function renderInfo(info) {
     const hostname = info.hostname || '未提供';
-    const terminalVersion = info.terminalVersion || info.version || '终端版本未提供';
+    const versionLabel = v => !v || v.includes('未提供') ? '暂不可用' : v.replace(/^v?(?=\d)/, 'v');
+    const terminalVersion = versionLabel(info.terminalVersion || info.version);
+    const agentVersion = versionLabel(info.agentVersion);
+    $('sideAgentVersion').textContent = $('systemAgentVersion').textContent = agentVersion;
     if ($('systemVersion')) $('systemVersion').textContent = terminalVersion;
     if (!networkAddressRead) renderDeviceIP(deviceAddress(info.addresses));
     $('mobileHostname').textContent = hostname;

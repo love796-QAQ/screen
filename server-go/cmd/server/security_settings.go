@@ -38,6 +38,26 @@ func (a *app) securitySettings() securitySettings {
 	return s
 }
 
+// Other replicas may have updated the shared policy. Keep the last good
+// settings on transient failures and bound the time spent holding securityMu.
+func (a *app) refreshSecuritySettings(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			readCtx, cancel := context.WithTimeout(ctx, time.Second)
+			err := a.loadSecuritySettings(readCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("refresh platform security settings: %v", err)
+			}
+		}
+	}
+}
+
 func (a *app) loadSecuritySettings(ctx context.Context) error {
 	if a.db == nil {
 		return nil

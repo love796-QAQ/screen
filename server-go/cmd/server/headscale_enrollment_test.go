@@ -259,6 +259,14 @@ func TestHeadscaleEnrollmentWebSocket(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	third := connect()
+	defer third.Close()
+	write(third, false, "nodekey:test")
+	frame = headscaleEnrollment{}
+	third.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := third.ReadJSON(&frame); err != nil || frame.Type != "HEADSCALE_REGISTERED" || frame.HeadscaleNodeKey != "nodekey:test" || frame.HeadscaleURL != upstream.URL {
+		t.Fatalf("missing registration confirmation: %s %v", frame.Type, err)
+	}
 	if issued.Load() != 1 {
 		t.Fatal("enrollment issued more than one key")
 	}

@@ -159,7 +159,7 @@ func (a *app) enrollHeadscale(ctx context.Context, gatewayID string, mayIssue bo
 		return result, err
 	}
 	if nodeID != "" {
-		if reportedNodeKey == "" || !headscaleClientPolicyEnabled() {
+		if reportedNodeKey == "" {
 			return result, nil
 		}
 		if err := tx.Commit(); err != nil {
@@ -171,6 +171,9 @@ func (a *app) enrollHeadscale(ctx context.Context, gatewayID string, mayIssue bo
 		}
 		for _, node := range nodes {
 			if node.ID == nodeID && node.MachineKey == machineKey && node.matchesReportedKey(reportedNodeKey) {
+				if !headscaleClientPolicyEnabled() {
+					return headscaleEnrollment{Type: "HEADSCALE_REGISTERED", HeadscaleURL: origin, HeadscaleNodeKey: reportedNodeKey}, nil
+				}
 				// A cold control plane has no verified decision yet. Prepare listeners
 				// without extending the previous lease or sending a false revoke.
 				a.mu.RLock()

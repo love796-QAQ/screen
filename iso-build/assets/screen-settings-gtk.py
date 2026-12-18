@@ -1599,7 +1599,16 @@ class SystemInformationPage(SettingsPage):
                 version = source.readline().strip() or '版本信息不可用'
         except OSError:
             version = '版本信息不可用'
-        add_label('终端版本：' + version)
+        add_label('系统版本：' + ('v' + version.lstrip('v') if version != '版本信息不可用' else '暂不可用'))
+        gateway_version = add_label('网关版本：读取中…')
+
+        def read_gateway_version():
+            binary = '/usr/local/bin/canteen-agent'
+            value = _command_text([binary, '--version'])
+            label = 'v' + value.lstrip('v') if value else ('暂不可用' if os.path.exists(binary) else '未安装')
+            GLib.idle_add(gateway_version.set_text, '网关版本：' + label)
+
+        threading.Thread(target=read_gateway_version, daemon=True).start()
         panel.pack_start(Gtk.Separator(), False, False, 2)
         self.clock = add_label('设备时间：读取中…')
         self.timezone = add_label('时区：读取中…')

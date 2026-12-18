@@ -719,6 +719,16 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 						}
 					}
 				}
+			case "HEADSCALE_REGISTERED":
+				// Enrollment-only servers verify ownership but never issue access leases.
+				if _, secure := ws.UnderlyingConn().(*tls.Conn); secure && bound && time.Since(lastHeadscaleRequest) < 30*time.Second && headscaleOrigin != "" && m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" && agentUpdateResult() == "running" {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					st := network.node.status(ctx)
+					cancel()
+					if st.BackendState == "Running" && st.Self != nil && st.Self.PublicKey == m.HeadscaleNodeKey {
+						markAgentUpdateReady()
+					}
+				}
 			case "HEADSCALE_ENROLLMENT":
 				if bound && !lastHeadscaleRequest.IsZero() && m.HeadscaleURL == headscaleOrigin && m.HeadscaleAuthKey != "" {
 					go applyHeadscaleEnrollment(m.HeadscaleAuthKey, network.node)

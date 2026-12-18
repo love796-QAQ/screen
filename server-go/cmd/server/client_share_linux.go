@@ -33,7 +33,7 @@ func dialMeshBound(ctx context.Context, source netip.Addr, target netip.AddrPort
 				}
 				return bindErr
 			}}
-			return d.DialContext(ctx, "tcp4", target.String())
+			return d.DialContext(ctx, "tcp", target.String())
 		}
 	}
 	return nil, syscall.ENETUNREACH

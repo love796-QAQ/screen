@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"net"
 	"net/netip"
 	"os"
 	"testing"
@@ -141,4 +142,22 @@ func TestBrowserAutoGrants(t *testing.T) {
 	check(2)
 	run("UPDATE headscale_client_enrollments SET revoked_at=now() WHERE origin=$1 AND node_id='1'", origin)
 	check(0)
+}
+
+func TestBrowserRefusesNonTunnelSource(t *testing.T) {
+	t.Setenv("HEADSCALE_USERSPACE_EXPERIMENTAL", "false")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dst := listener.Addr().(*net.TCPAddr).AddrPort()
+	a := &app{browserRoutes: browserRoutes{
+		{gateway: "gw", kind: "terminal_config"}: {source: dst.Addr(), destination: dst},
+	}}
+	conn, err := a.dialSessionTarget(context.Background(), &remoteSession{GatewayID: "gw", TargetType: "terminal_config"})
+	if err == nil {
+		conn.Close()
+		t.Fatal("browser dial escaped the mesh interface")
+	}
 }

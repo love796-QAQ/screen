@@ -162,6 +162,10 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 						log.Printf("headscale enrollment: gateway %s registration request rejected", gatewayID)
 						return
 					}
+					if result.Type == "HEADSCALE_REGISTERED" {
+						writeJSONAgent(ac, result)
+						return
+					}
 					if result.Type == "HEADSCALE_PREPARING" {
 						a.prepareHeadscaleLAN(ctx, gatewayID, ac, result, msg.HeadscaleUserspace)
 						a.scheduleHeadscaleRefresh(gatewayID)

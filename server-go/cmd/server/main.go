@@ -3112,6 +3112,9 @@ func main() {
 	if err := a.loadSecuritySettings(ctx); err != nil {
 		log.Fatalf("load platform security settings: %v", err)
 	}
+	if a.db != nil {
+		go a.refreshSecuritySettings(ctx, 5*time.Second)
+	}
 	if u := os.Getenv("REDIS_URL"); u != "" {
 		if o, e := redis.ParseURL(u); e == nil {
 			a.redis = redis.NewClient(o)

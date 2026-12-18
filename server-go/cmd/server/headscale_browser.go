@@ -96,8 +96,7 @@ func (a *app) dialSessionTarget(ctx context.Context, s *remoteSession) (net.Conn
 	if r.grant.Site == 0 && headscaleUserspaceEnabled() && a.headscaleLocalReadyAddress(r.grant) != r.destination.Addr() {
 		return nil, errors.New("Headscale listener unavailable")
 	}
-	dialer := net.Dialer{Timeout: 15 * time.Second, LocalAddr: &net.TCPAddr{IP: r.source.AsSlice()}}
-	return dialer.DialContext(ctx, "tcp", r.destination.String())
+	return dialMeshBound(ctx, r.source, r.destination)
 }
 
 // The dedicated browser node is configured once. Never persist derived permissions
