@@ -53,6 +53,7 @@ jobs:
           schema = '\n'.join('      ' + line if line else '' for line in sql.splitlines())
           Path(sys.argv[1]).write_text(template.replace('@@SCHEMA@@', schema))
           PYTHON
+          cp server-go/docker-compose.tailnet.yml "$RUNNER_TEMP/deployment/"
           cp server-go/.env.online.example "$RUNNER_TEMP/deployment/online.env.example"
           printf '%s\n' 'FROM remote-ops-server:updated' 'COPY . /deployment/' \
             | docker build -f - -t screen-server:deployment "$RUNNER_TEMP/deployment"
@@ -70,7 +71,7 @@ jobs:
           compose=(docker compose --env-file .env -f docker-compose.yml)
           trap 'if test -f .env && test -f docker-compose.yml; then "${compose[@]}" down -v; fi; docker rm -f screen-ci-registry' EXIT
           password='Ci7-"quote"-dollar$-backslash\'
-          printf '%s\n' "$password" "$password" | bash deploy-online.sh
+          printf '%s\n' "$password" "$password" | bash deploy-online.sh --setup
           test "$(stat -c '%a' .env)" = 600
           server=$("${compose[@]}" ps -q server)
           docker inspect --format '{{json .Config.Env}}' "$server" \
@@ -81,7 +82,7 @@ jobs:
           printf '%s\n' 'FROM screen-server:deployment' 'LABEL org.opencontainers.image.version=upgrade-test' \
             | docker build -f - -t "$SCREEN_SERVER_IMAGE" "$RUNNER_TEMP/deployment"
           docker push "$SCREEN_SERVER_IMAGE"
-          bash deploy-online.sh < /dev/null
+          bash deploy-online.sh --setup < /dev/null
           test "$(sha256sum .env)" = "$first_env"
           server=$("${compose[@]}" ps -q server)
           test "$(docker inspect --format '{{.Image}}' "$server")" != "$first_image"

@@ -3065,6 +3065,15 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, out)
 }
 func main() {
+	check := len(os.Args) == 2 && os.Args[1] == "--check-headscale"
+	if check || os.Getenv("SCREEN_REQUIRE_MESH") == "true" {
+		if err := checkMeshDeployment(check); err != nil {
+			log.Fatal(err)
+		}
+		if check {
+			return
+		}
+	}
 	ctx := context.Background()
 	a := &app{startedAt: time.Now(), memory: map[string]*Gateway{}, conns: map[string]*agentConn{}, operatorTokens: map[string]loginSession{}, diagnostics: map[string]diagnosticWaiter{}}
 	var cipherErr error

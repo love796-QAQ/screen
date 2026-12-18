@@ -48,6 +48,9 @@ elif args[:2] == ["image", "inspect"]:
         sys.exit(1)
 elif args[0] == "compose" and "config" in args:
     assert Path(os.environ["REMOTE_OPS_SCHEMA_FILE"]).is_file()
+elif args[0] == "compose" and "run" in args:
+    assert args[-2:] == ["server", "--check-headscale"]
+    assert any(arg.endswith("docker-compose.tailnet.yml") for arg in args)
 elif args[0] == "compose" and ("up" in args or "ps" in args):
     pass
 else:
@@ -101,9 +104,11 @@ class OfflineBundleTests(unittest.TestCase):
         self.agent = self.project.parent / "agent"
         shutil.copytree(self.source.parent / "agent", self.agent,
                         ignore=shutil.ignore_patterns(".gocache", "__pycache__", "*.tar"))
-        for name in ("build-offline-bundle.sh", "deploy-offline.sh", "docker-compose.offline.yml", "docker-compose.tls.yml",
+        for name in ("build-offline-bundle.sh", "deploy-offline.sh", "docker-compose.offline.yml", "docker-compose.tailnet.yml", "docker-compose.tls.yml",
                      "backup.sh", "README.md", "BACKUP-RESTORE.md", ".env.example", "Dockerfile"):
             shutil.copyfile(self.source / name, self.project / name)
+        (self.project / "docs").mkdir()
+        shutil.copyfile(self.source / "docs/headscale.md", self.project / "docs/headscale.md")
         shutil.copytree(self.source / "web", self.project / "web")
         self.bundle = self.root / "isolated export" / "offline bundle"
         self.bin = self.root / "bin"
@@ -159,8 +164,8 @@ class OfflineBundleTests(unittest.TestCase):
         self.assertFalse((self.bundle.parent / "server/db/schema.sql").exists())
         self.assertEqual((self.bundle / "schema.sql").read_bytes(), self.schema.read_bytes())
         self.assertTrue(os.access(self.bundle / "deploy-offline.sh", os.X_OK))
-        expected = {"./remote-ops-images.tar", "./docker-compose.offline.yml",
-                    "./docker-compose.tls.yml", "./deploy-offline.sh", "./backup.sh",
+        expected = {"./docs/headscale.md", "./remote-ops-images.tar", "./docker-compose.offline.yml",
+                    "./docker-compose.tailnet.yml", "./docker-compose.tls.yml", "./deploy-offline.sh", "./backup.sh",
                     "./README.md", "./BACKUP-RESTORE.md", "./.env.example", "./schema.sql"}
         expected.update({"./agent/install-agent.sh", "./agent/canteen-agent.service",
                          "./agent/49-screen-agent.rules", "./agent/config.default.json",

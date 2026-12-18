@@ -1,6 +1,6 @@
 # Screen 大屏终端与远程运维平台
 
-当前七服务正式版请先阅读 [版本与验证记录](docs/release-management-1.0.7.md) 和 [完整部署快照与恢复](docs/screen110-full-snapshot.md)。下方旧版安装流程不包含全部组网组件。
+当前七服务正式版请先阅读 [版本与验证记录](docs/release-management-1.0.9.md) 和 [完整部署快照与恢复](docs/screen110-full-snapshot.md)。下方旧版安装流程不包含全部组网组件。
 
 终端安装后自动打开大屏网址。服务端提供集中运维，终端联网后可按需接入平台。
 
@@ -19,15 +19,17 @@
 mkdir -p ~/screen-server
 cd ~/screen-server
 curl -fLO https://raw.githubusercontent.com/love796-QAQ/screen/main/server-go/deploy-online.sh
-bash deploy-online.sh
+bash deploy-online.sh --setup
 ```
+
+此命令仅用于首次初始化。按[组网登记及升级说明](server-go/docs/headscale.md#远程升级顺序)配置独立 Headscale 和专用管理节点，再执行 `bash deploy-online.sh` 完成正式部署。已有部署先备份并检查组网，勿用初始化模式覆盖。
 
 按提示输入并确认 `admin` 密码。脚本拉取镜像及其配套 Compose 和环境模板，自动生成数据库密码和 SSH 加密密钥并保存到本目录的 `.env`，然后启动服务端、PostgreSQL 和 Redis。
 
 - **登录后台**：浏览器访问 `http://<服务器IP>:18080/admin`，账号为 `admin`。
 - **检查服务**：在服务器上执行 `curl -f http://127.0.0.1:18080/healthz`。
 - **升级**：回到原目录执行 `bash deploy-online.sh`。服务端会使用新镜像，继续使用原 `.env` 和数据卷。迁移或备份时，应把 `.env` 与数据库备份一起妥善保管。
-- **安装指定版本**：例如执行 `SCREEN_SERVER_IMAGE=ghcr.io/love796-qaq/screen-server:v1.0.5 bash deploy-online.sh`。
+- **安装指定版本**：将 `SCREEN_SERVER_IMAGE` 设为与部署脚本配套的已发布镜像，旧镜像请使用对应版本脚本。
 
 ## 安装大屏终端
 

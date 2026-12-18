@@ -48,14 +48,16 @@ else
   # Windows-mounted workspace under WSL).
   docker build --no-cache -f "$DOCKERFILE" -t remote-ops-server:updated "$ROOT"
 fi
-for image in postgres:16-alpine redis:7-alpine; do
+for image in postgres:16-alpine redis:7-alpine tailscale/tailscale:v1.106.6; do
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     docker pull "$image"
   fi
 done
-docker save -o "$OUT/remote-ops-images.tar.partial" remote-ops-server:updated postgres:16-alpine redis:7-alpine
+docker save -o "$OUT/remote-ops-images.tar.partial" remote-ops-server:updated postgres:16-alpine redis:7-alpine tailscale/tailscale:v1.106.6
 mv "$OUT/remote-ops-images.tar.partial" "$OUT/remote-ops-images.tar"
-cp "$ROOT/docker-compose.offline.yml" "$ROOT/docker-compose.tls.yml" "$ROOT/deploy-offline.sh" "$ROOT/backup.sh" "$ROOT/README.md" "$ROOT/BACKUP-RESTORE.md" "$ROOT/.env.example" "$OUT/"
+cp "$ROOT/docker-compose.tailnet.yml" "$ROOT/docker-compose.offline.yml" "$ROOT/docker-compose.tls.yml" "$ROOT/deploy-offline.sh" "$ROOT/backup.sh" "$ROOT/README.md" "$ROOT/BACKUP-RESTORE.md" "$ROOT/.env.example" "$OUT/"
+mkdir -p "$OUT/docs"
+cp "$ROOT/docs/headscale.md" "$OUT/docs/"
 cp -r "$ROOT/web" "$OUT/web"
 cp "$SCHEMA" "$OUT/schema.sql"
 mkdir -p "$OUT/agent/dist"

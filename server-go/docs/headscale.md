@@ -16,18 +16,18 @@
 | `GET /api/v1/admin/headscale/status` | `configured` 表示已配置，`connected` 表示本次成功完成鉴权及节点查询。 |
 | `GET /api/v1/admin/headscale/nodes` | 返回节点 ID、名称、组网 IP、在线状态和最近在线时间。 |
 
-服务端校验 HTTPS 证书，拒绝重定向，每次查询最多等待 5 秒。默认情况下，管理端仅发起节点读取请求。
+服务端校验 HTTPS 证书，拒绝重定向，每次查询最多等待 5 秒。正式部署还会管理节点登记和访问策略。
 
 ## 终端自动注册
 
-自动注册默认关闭。需要 Headscale 0.29.x 单独试点实例，采用数据库策略模式，并已通过其 API 加载显式拒绝互通的策略 `{"acls":[]}`。服务端在每次签发前读取 `GET /api/v1/policy`，确认数据库更新时间，并核对策略为经固定指纹的初始拒绝规则或管理端维护的策略版本。按 API 响应中解码后的 `policy` 字符串原始 UTF-8 字节计算指纹，保留其中的空白和换行。文件模式的 API 读取磁盘文件，无法用于确认运行中的策略。
+标准 Docker 部署默认开启自动注册。需要独立的 Headscale 0.29.x 实例，采用数据库策略模式，并已通过其 API 加载显式拒绝互通的策略 `{"acls":[]}`。服务端在每次签发前读取 `GET /api/v1/policy`，确认数据库更新时间，并核对策略为经固定指纹的初始拒绝规则或管理端维护的策略版本。按 API 响应中解码后的 `policy` 字符串原始 UTF-8 字节计算指纹，保留其中的空白和换行。文件模式的 API 读取磁盘文件，无法用于确认运行中的策略。
 
 | 变量 | 配置位置及用途 |
 | --- | --- |
-| `HEADSCALE_ENROLL_ENABLED` | 管理端服务，设为 `true` 启用注册，默认为 `false`。 |
+| `HEADSCALE_ENROLL_ENABLED` | 管理端服务，设为 `true` 启用注册，Compose 默认开启。 |
 | `HEADSCALE_ENROLL_USER_ID` | 管理端服务，试点 Headscale 用户的数字 ID。 |
 | `HEADSCALE_ENROLL_POLICY_SHA256` | 管理端服务，已核验试点策略的 64 位十六进制 SHA-256。 |
-| `HEADSCALE_MANAGE_CLIENT_POLICY` | 设为 `true` 后，由管理端维护客户端和管理端的 Headscale 策略；默认关闭。 |
+| `HEADSCALE_MANAGE_CLIENT_POLICY` | 设为 `true` 后，由管理端维护客户端和管理端的 Headscale 策略，Compose 默认开启。 |
 | `HEADSCALE_BROWSER_SOCKET` | 可选，管理端专用 tailscaled 的 Unix 套接字路径。组网概览按需读取本机状态，节点 ID 必须与 HEADSCALE_BROWSER_NODE_ID 一致。 |
 | `HEADSCALE_CLIENT_USER_ID` | 技术人员客户端使用的 Headscale 用户数字 ID，须与终端注册用户不同。 |
 | HEADSCALE_BROWSER_NODE_ID | 平台独占的管理节点数字 ID，必须为有效平台管理员登记的节点。 |
@@ -61,24 +61,29 @@
 
 ## 远程升级顺序
 
-新版两端均已移除旧 WebSocket 数据转发。仍依赖旧通道的现场先使用过渡版本完成组网配置，核实管理端和客户端均能访问后再换新版。未完成入网时请保留现场或独立 SSH 入口。临时 IP 会话只复用同网关、同服务类型、同地址和端口的已授权设备映射。
+标准部署包含专用 Tailscale 节点，需要 Linux 主机提供 `/dev/net/tun`，独立 Headscale、HTTPS 反向代理和注册入口需预先配置。管理端与终端只使用组网传输。
+
+1. **已有环境**先备份数据库、原镜像、Compose 文件、`.env` 和管理节点状态卷。保留原项目名。旧版尚未入网时，先在独立实例完成下方初始化，通过现场或独立 SSH 将一台终端接到新平台，验证 Web 与 SSH 后再逐台切换。保留旧实例及原终端配置以便回退，不要在生产库上直接试跑初始化。
+2. **新环境**运行 `bash deploy-online.sh --setup` 生成配置和平台账号。离线包先按 `.env.example` 创建 `.env`，运行 `sh deploy-offline.sh --setup`。初始化仅启动管理服务和数据库、缓存。将上文的 HTTPS 地址、密钥、两个不同的用户 ID 和初始策略指纹填入 `.env`。注册与策略管理设为 `true`，移除禁用用户态、LAN 或自动授权的旧开关。已有受管策略请保留原始指纹和数据库，勿覆盖线上策略。
+3. 按下方步骤登记管理节点。已有专用节点且网络拓扑自定义的实例沿用原 Compose 和状态卷，不要再创建一个节点。可在现有管理网络中运行候选二进制 `--check-headscale` 做只读预检。
+4. **正式部署及更新**运行 `bash deploy-online.sh` 或 `sh deploy-offline.sh`，不带初始化参数。脚本会检查配置、Headscale API 及专用节点在线状态和双栈地址。预检失败时不会执行服务替换。管理节点离线时先恢复它。系统启动只检查静态配置，不因控制面暂时离线而循环重启。
+5. 登录工作台确认测试网关的配置页和 SSH 均可访问，再验证一台已授权的内网设备。若不通过，停止迁移，恢复原实例和终端配置。如升级已执行数据库迁移，回退时配套恢复升级前备份。
 
 ## 浏览器通过组网访问
 
 管理端运行环境须能绑定自己的 Tailscale IPv4 和 IPv6 地址。容器需要与该节点共享网络命名空间，单纯配置环境变量无法建立路由。管理端节点须由平台独占。将其登记到专用账号，设置 HEADSCALE_BROWSER_NODE_ID 为节点数字 ID，开启受管策略及用户态网关。更改环境变量后重建管理端容器或重启服务。
 
-### 可选 Docker 管理节点
+### Docker 管理节点首次登记
 
-使用已有专用管理节点时跳过此步骤。Linux Docker 主机需提供 /dev/net/tun。准备好独立 Headscale 及上述环境变量，在管理端目录执行以下命令。离线环境需事先导入对应镜像。
+在管理端目录执行以下命令。离线部署将文件名改为 `docker-compose.offline.yml` 并使用相同的项目名和 `REMOTE_OPS_SCHEMA_FILE`。
 
 ~~~sh
-docker compose -f docker-compose.yml -f docker-compose.tailnet.yml up -d
+SCREEN_REQUIRE_MESH=false docker compose -f docker-compose.yml -f docker-compose.tailnet.yml up -d
 docker compose -f docker-compose.yml -f docker-compose.tailnet.yml logs management-node
 ~~~
 
-首次用专用平台管理员账号在“我的客户端”提交日志中的登录链接，在“客户端管理”批准后将节点数字 ID 填入 HEADSCALE_BROWSER_NODE_ID。重跑同一条 up 命令。后续维护要使用同一组 Compose 文件，保留 management-state。不要将专用节点配给个人。
+打开日志中的认证链接，以专用平台管理员身份登录，提交申请并在「客户端管理」批准。将节点数字 ID 填入 `HEADSCALE_BROWSER_NODE_ID`，执行上面的正式部署命令。保留 `management-state` 卷。初始化参数仅限首次登记，不能用来跳过正常升级检查。
 
-- 已绑定的组网网关自动提供 TCP 80（大屏设置和桌面）和 22（SSH 和 SFTP）。
 - 启用 4via6 后，专用管理节点自动获得已绑定网关允许网段的 TCP 访问权限。网页临时访问可直接指定范围内未登记的 IP 和端口，仍需通过业务权限检查。
 - 专用节点需由平台独占。普通客户端只按已授权设备和端口放行。撤销专用节点登记会停止其授权。
 

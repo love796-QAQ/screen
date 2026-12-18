@@ -34,7 +34,7 @@ initialised from `../server/db/schema.sql`; Redis is included for health and
 access grants. Before the first startup, set a random `SSH_SECRET_KEY` (a base64url-encoded 32-byte key) plus `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` in `.env`.
 
 On an isolated production host with the images already imported, run
-`./deploy-offline.sh`. It verifies all three local images, starts the stack
+`./deploy-offline.sh --setup` for initial setup only. Follow [management node registration](docs/headscale.md) before running `./deploy-offline.sh` for deployment. The bundle includes the Tailscale image. Normal deployment checks Headscale before replacing services, starts the stack
 without pulling or building, and fails unless `/healthz` reports PostgreSQL
 and Redis healthy.
 

@@ -1,4 +1,4 @@
-# Optional management node. Keep the state volume between upgrades.
+# Dedicated management node for standard deployments. Keep the state volume between upgrades.
 services:
   management-node:
     image: ${TAILSCALE_IMAGE:-tailscale/tailscale:v1.106.6}

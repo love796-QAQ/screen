@@ -31,7 +31,7 @@ if __name__ == "__main__":
                SSH_SECRET_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="))
     compose = ["docker", "compose", "-p", project, "-f", str(bundle / "docker-compose.offline.yml")]
     try:
-        deployment = run("sh", str(bundle / "deploy-offline.sh"), env=env)
+        deployment = run("sh", str(bundle / "deploy-offline.sh"), "--setup", env=env)
         print(deployment.stdout)
         with urlopen(env["REMOTE_OPS_HEALTH_URL"], timeout=5) as response:
             assert json.load(response) == {"ok": True, "postgres": True, "redis": True}

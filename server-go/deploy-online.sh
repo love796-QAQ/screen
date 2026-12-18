@@ -23,12 +23,13 @@ env_tmp=''
 cleanup() {
   if [[ -n "$container" ]]; then docker rm "$container" >/dev/null; fi
   if [[ -n "$env_tmp" ]]; then rm -f -- "$env_tmp"; fi
-  rm -f -- "$deployment_tmp/docker-compose.yml" "$deployment_tmp/online.env.example"
+  rm -f -- "$deployment_tmp/docker-compose.tailnet.yml" "$deployment_tmp/docker-compose.yml" "$deployment_tmp/online.env.example"
   rmdir -- "$deployment_tmp"
 }
 trap cleanup EXIT
 container=$(docker create "$SCREEN_SERVER_IMAGE")
 docker cp "$container:/deployment/docker-compose.yml" "$deployment_tmp/docker-compose.yml"
+docker cp "$container:/deployment/docker-compose.tailnet.yml" "$deployment_tmp/docker-compose.tailnet.yml"
 docker cp "$container:/deployment/online.env.example" "$deployment_tmp/online.env.example"
 docker rm "$container" >/dev/null
 container=''
@@ -79,7 +80,19 @@ fi
 
 # Compose normally gives exported shell variables priority over the saved file.
 unset POSTGRES_PASSWORD SSH_SECRET_KEY INITIAL_ADMIN_USERNAME INITIAL_ADMIN_PASSWORD
+case ${1:-} in
+  --setup) export SCREEN_REQUIRE_MESH=false
+    echo "Setup only: register the management node before enabling remote access." >&2 ;;
+  '') export SCREEN_REQUIRE_MESH=true
+    compose+=(-f docker-compose.tailnet.yml)
+    candidate=(docker compose --project-directory "$PWD" --env-file .env -f "$deployment_tmp/docker-compose.yml" -f "$deployment_tmp/docker-compose.tailnet.yml")
+    "${candidate[@]}" config --quiet
+    "${candidate[@]}" pull management-node
+    "${candidate[@]}" run --rm --no-deps -T server --check-headscale ;;
+  *) echo 'Usage: deploy-online.sh [--setup]' >&2; exit 2 ;;
+esac
 docker compose --env-file .env -f "$deployment_tmp/docker-compose.yml" config --quiet
+mv -T -- "$deployment_tmp/docker-compose.tailnet.yml" docker-compose.tailnet.yml
 mv -T -- "$deployment_tmp/docker-compose.yml" docker-compose.yml
 mv -T -- "$deployment_tmp/online.env.example" online.env.example
 "${compose[@]}" up -d --wait

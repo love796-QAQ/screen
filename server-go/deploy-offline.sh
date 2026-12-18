@@ -92,8 +92,18 @@ for image in postgres:16-alpine redis:7-alpine; do
   }
 done
 
-docker compose -p "$PROJECT" -f "$COMPOSE" up -d --no-build --pull never
-docker compose -p "$PROJECT" -f "$COMPOSE" ps
+case ${1:-} in
+  --setup) export SCREEN_REQUIRE_MESH=false
+    echo "Setup only: register the management node before enabling remote access." >&2
+    set -- -f "$COMPOSE" ;;
+  '') export SCREEN_REQUIRE_MESH=true
+    set -- -f "$COMPOSE" -f "$ROOT/docker-compose.tailnet.yml"
+    docker compose -p "$PROJECT" "$@" config --quiet
+    docker compose -p "$PROJECT" "$@" run --pull never --rm --no-deps -T server --check-headscale ;;
+  *) echo 'Usage: deploy-offline.sh [--setup]' >&2; exit 2 ;;
+esac
+docker compose -p "$PROJECT" "$@" up -d --no-build --pull never
+docker compose -p "$PROJECT" "$@" ps
 python3 - "$HEALTH_URL" "$HEALTH_TIMEOUT" <<'PY'
 import json
 import sys

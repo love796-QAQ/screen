@@ -390,6 +390,15 @@ func (a *app) tenantResetMemberPassword(w http.ResponseWriter, r *http.Request, 
 	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID})
 }
 
+// Called after commit so no database locks are held while waiting for sessionMu.
+func (a *app) cancelMemberSessions(ids []string) {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	for _, id := range ids {
+		a.cancelSessionLocked(id)
+	}
+}
+
 func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organizationID, userID string, body tenantMemberPatchRequest) {
 	departmentID, departmentSet, ok := tenantOptionalPatchID(body.DepartmentID)
 	if !ok || (body.State != nil && *body.State != "active" && *body.State != "suspended") {
@@ -473,9 +482,7 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 		http.Error(w, "member update failed", http.StatusServiceUnavailable)
 		return
 	}
-	for _, sessionID := range closed {
-		a.cancelSessionLocked(sessionID)
-	}
+	a.cancelMemberSessions(closed)
 	jsonOut(w, map[string]any{"userId": userID, "organizationId": organizationID, "departmentId": nullableTenantID(departmentID), "state": state, "accessDepartmentIds": accessDepartmentIDs, "roleIds": roleIDs})
 }
 
@@ -513,9 +520,7 @@ func (a *app) tenantDeleteMember(w http.ResponseWriter, r *http.Request, organiz
 		http.Error(w, "member delete failed", http.StatusServiceUnavailable)
 		return
 	}
-	for _, sessionID := range closed {
-		a.cancelSessionLocked(sessionID)
-	}
+	a.cancelMemberSessions(closed)
 	w.WriteHeader(http.StatusNoContent)
 }
 

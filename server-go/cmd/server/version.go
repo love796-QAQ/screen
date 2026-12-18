@@ -1,6 +1,6 @@
 package main
 
-const serverVersion = "1.0.8"
+const serverVersion = "1.0.9"
 
 func healthzPayload(postgresOK, redisOK bool) map[string]any {
 	return map[string]any{
