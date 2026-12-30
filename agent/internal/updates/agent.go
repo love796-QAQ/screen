@@ -129,15 +129,27 @@ func fetchAgent(stage, current, id string) (string, error) {
 	return m.Version, nil
 }
 
+func agentReady(dir, version, pid string) bool {
+	if pid == "" || pid == "0" {
+		return false
+	}
+	for _, name := range []string{"connected", "bound"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			return false
+		}
+	}
+	marker, err := os.ReadFile(filepath.Join(dir, "update-ready"))
+	return err == nil && string(marker) == version+" "+pid
+}
+
 func agentHealth(version string) bool {
 	var last string
 	stable := 0
 	for i := 0; i < 50; i++ {
 		time.Sleep(time.Second)
 		pid, e := exec.Command("systemctl", "show", "-p", "MainPID", "--value", "canteen-agent.service").Output()
-		marker, _ := os.ReadFile("/var/lib/canteen-agent/update-ready")
 		p := strings.TrimSpace(string(pid))
-		if e != nil || p == "" || p == "0" || string(marker) != version+" "+p {
+		if e != nil || !agentReady(filepath.Dir(AgentResult), version, p) {
 			stable = 0
 			continue
 		}

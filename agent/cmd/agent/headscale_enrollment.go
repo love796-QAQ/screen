@@ -115,7 +115,8 @@ func maintainHeadscaleAccess(ctx context.Context, userspace *embeddedHeadscale, 
 		default:
 		}
 	}
-	stop := func() { userspace.stopVia(); relays.close(); lease.Stop() }
+	var ready *updateReadiness
+	stop := func() { ready.clear(); userspace.stopVia(); relays.close(); lease.Stop() }
 	defer stop()
 	failAccess := func() {
 		stop()
@@ -173,7 +174,8 @@ func maintainHeadscaleAccess(ctx context.Context, userspace *embeddedHeadscale, 
 			if enabled {
 
 				relays.renew(ctx, local, forwards)
-				markAgentUpdateReady()
+				ready = grant.ready
+				ready.mark()
 				lease.Reset(90 * time.Second)
 			} else {
 				failAccess()

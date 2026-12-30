@@ -430,7 +430,7 @@ func allowedScanScope(scope string, networks []string) bool {
 
 func clearStateMarkers(stateDir string) error {
 	var first error
-	for _, name := range []string{"connected", "bound"} {
+	for _, name := range []string{"connected", "bound", "update-ready"} {
 		if err := os.Remove(filepath.Join(stateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}
@@ -602,6 +602,8 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	// A previous process may have been killed before cleaning its markers.
 	// Never expose that stale state while this connection is being established.
 	_ = clearStateMarkers(stateDir)
+	ready := &updateReadiness{path: filepath.Join(stateDir, "update-ready")}
+	defer ready.disconnect()
 	ws.SetReadLimit(4 << 20)
 	_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
 	var writeMu sync.Mutex
@@ -654,10 +656,13 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					Signature: base64.StdEncoding.EncodeToString(signature)})
 			case "ACK":
 				bound = m.Bound
+				if !bound {
+					ready.clear()
+				}
 				// With no enrollment configured the bound management ACK is
 				// the final handshake. A malformed URL must not bypass enrollment.
 				if _, secure := ws.UnderlyingConn().(*tls.Conn); secure && m.GatewayID == id && standaloneUpdateReady(bound, m.HeadscaleURL) {
-					markAgentUpdateReady()
+					ready.mark()
 				}
 				origin := ""
 				if bound {
@@ -701,13 +706,14 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					go requestHeadscaleEnrollment(headscaleOrigin, send, network.node)
 				}
 			case "HEADSCALE_ACCESS", "HEADSCALE_ACCESS_REVOKED", "HEADSCALE_LAN_PREPARE":
-				if bound && network.grants != nil && time.Since(lastHeadscaleRequest) < 30*time.Second &&
+				if bound && network.grants != nil && (m.Type == "HEADSCALE_ACCESS_REVOKED" || time.Since(lastHeadscaleRequest) < 30*time.Second) &&
 					m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" {
 					if m.Type == "HEADSCALE_LAN_PREPARE" && m.HeadscaleLANPrepareID == "" {
 						continue
 					}
 					select {
 					case network.grants <- headscaleAccessLease{
+						ready:   ready,
 						NodeKey: m.HeadscaleNodeKey, Revoked: m.Type == "HEADSCALE_ACCESS_REVOKED",
 						ViaRoutes: m.ViaRoutes, ViaUDP: m.ViaUDP, MeshSources: m.MeshSources, LocalTCPForwards: m.LocalTCPForwards, PrepareID: m.HeadscaleLANPrepareID,
 					}:
@@ -726,7 +732,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					st := network.node.status(ctx)
 					cancel()
 					if st.BackendState == "Running" && st.Self != nil && st.Self.PublicKey == m.HeadscaleNodeKey {
-						markAgentUpdateReady()
+						ready.mark()
 					}
 				}
 			case "HEADSCALE_ENROLLMENT":
@@ -1105,8 +1111,38 @@ func agentUpdateResult() string {
 func standaloneUpdateReady(bound bool, advertised string) bool {
 	return bound && strings.TrimSpace(advertised) == "" && strings.TrimSpace(os.Getenv("SCREEN_HEADSCALE_ENROLL_URL")) == ""
 }
-func markAgentUpdateReady() {
-	if agentUpdateResult() == "running" {
-		_ = writeFileAtomic("/var/lib/canteen-agent/update-ready", []byte(agentVersion+" "+strconv.Itoa(os.Getpid())), 0600)
+
+// A delayed lease from a closed connection must not certify a newer session.
+type updateReadiness struct {
+	mu     sync.Mutex
+	path   string
+	closed bool
+}
+
+func (r *updateReadiness) disconnect() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	_ = os.Remove(r.path)
+}
+func (r *updateReadiness) clear() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		_ = os.Remove(r.path)
+	}
+}
+func (r *updateReadiness) mark() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result, _ := os.ReadFile(filepath.Join(filepath.Dir(r.path), "update-result"))
+	if !r.closed && string(result) == "running" {
+		_ = writeFileAtomic(r.path, []byte(agentVersion+" "+strconv.Itoa(os.Getpid())), 0600)
 	}
 }

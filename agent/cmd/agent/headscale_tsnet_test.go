@@ -132,9 +132,13 @@ func TestTerminalManagementSource(t *testing.T) {
 	if relay.managementIP != trusted {
 		t.Fatal("missing management node")
 	}
-	old := relay.grants
+	old := relay.grants[trusted]
+	unchanged := relay.grants[direct]
 	f[0].Sources = []netip.Addr{direct}
 	relays.renew(context.Background(), local, f)
+	if unchanged.Err() != nil {
+		t.Fatal("unrelated client disconnected")
+	}
 	if relay.managementIP.IsValid() || old.Err() == nil {
 		t.Fatal("stale management access")
 	}

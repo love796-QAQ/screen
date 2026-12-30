@@ -15,6 +15,7 @@ import (
 const terminalSocket = "/run/screen-terminal-control/agent.sock"
 
 type headscaleAccessLease struct {
+	ready            *updateReadiness
 	NodeKey          string
 	Revoked          bool
 	PrepareID        string
@@ -33,9 +34,7 @@ type headscaleLANRelay struct {
 	current      func() bool
 	mu           sync.Mutex
 	managementIP netip.Addr
-	sources      []netip.Addr
-	grants       context.Context
-	revoke       context.CancelFunc
+	grants       map[netip.Addr]sourceGrant
 	clients      sync.WaitGroup
 	done         chan struct{}
 	closing      atomic.Bool
@@ -43,22 +42,32 @@ type headscaleLANRelay struct {
 
 type headscaleLANRelays map[uint16]*headscaleLANRelay
 
+type sourceGrant struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
 func (relay *headscaleLANRelay) authorize(ctx context.Context, sources []netip.Addr, management netip.Addr) {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
-	if relay.managementIP == management && slices.Equal(relay.sources, sources) {
-		return
+	if relay.grants == nil {
+		relay.grants = make(map[netip.Addr]sourceGrant)
 	}
-	if relay.revoke != nil {
-		relay.revoke()
-		relay.clients.Wait()
-		relay.grants = nil
-		relay.revoke = nil
+	for source, grant := range relay.grants {
+		if !slices.Contains(sources, source) || (source == relay.managementIP) != (source == management) {
+			grant.cancel()
+			delete(relay.grants, source)
+		}
 	}
 	relay.managementIP = management
-	relay.sources = sources
-	if len(sources) != 0 {
-		relay.grants, relay.revoke = context.WithCancel(ctx)
+	for _, source := range sources {
+		if _, ok := relay.grants[source]; !ok {
+			child, cancel := context.WithCancel(ctx)
+			relay.grants[source] = sourceGrant{child, cancel}
+		}
+	}
+	if len(sources) == 0 {
+		relay.clients.Wait()
 	}
 }
 
@@ -174,8 +183,11 @@ func (relay *headscaleLANRelay) serve(listenerFailed func()) {
 		}
 		remote, ok := conn.RemoteAddr().(*net.TCPAddr)
 		relay.mu.Lock()
-		if !ok || relay.grants == nil || !slices.Contains(relay.sources, remote.AddrPort().Addr().Unmap()) ||
-			relay.grants.Err() != nil {
+		var grant sourceGrant
+		if ok {
+			grant = relay.grants[remote.AddrPort().Addr().Unmap()]
+		}
+		if grant.Context == nil || grant.Err() != nil {
 			relay.mu.Unlock()
 			_ = conn.Close()
 			continue
@@ -198,7 +210,7 @@ func (relay *headscaleLANRelay) serve(listenerFailed func()) {
 		relay.clients.Add(1)
 		// Only the dedicated management node can supply internal authorization headers.
 		internal := relay.managementIP.IsValid() && relay.managementIP == remote.AddrPort().Addr().Unmap()
-		ctx := relay.grants
+		ctx := grant.Context
 		relay.mu.Unlock()
 		go func() {
 			defer relay.clients.Done()

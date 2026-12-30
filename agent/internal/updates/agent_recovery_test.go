@@ -55,3 +55,27 @@ func TestPreserveAgentOnly(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAgentReadyRequiresLiveBinding(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"connected", "bound", "update-ready"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("1.1.14 123"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !agentReady(dir, "1.1.14", "123") || agentReady(dir, "1.1.14", "124") {
+		t.Fatal("wrong process readiness")
+	}
+	for _, name := range []string{"connected", "bound", "update-ready"} {
+		path := filepath.Join(dir, name)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if agentReady(dir, "1.1.14", "123") {
+			t.Fatalf("ready without %s", name)
+		}
+		if err := os.WriteFile(path, []byte("1.1.14 123"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
