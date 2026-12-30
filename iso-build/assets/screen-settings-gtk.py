@@ -539,6 +539,39 @@ combobox cellview:selected {
   padding: 8px 6px 2px;
   border-top: 1px solid #e6e8ed;
 }
+.sidebar-version-sub {
+  color: #71717a;
+  font-size: 11px;
+  padding: 0 6px 2px;
+}
+.header-ip-pill {
+  color: #111113;
+  background-color: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.card-status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-top: 2px;
+}
+.card-status-pill.ok {
+  background-color: #e6f6ef;
+  color: #047857;
+}
+.card-status-pill.warn {
+  background-color: #fef3dc;
+  color: #b45309;
+}
+.card-status-pill.neutral {
+  background-color: #eceef2;
+  color: #52525b;
+}
 """
 
 def apply_css():
@@ -1449,6 +1482,8 @@ class Settings(Gtk.Window):
         super().__init__()
         self.info_window = self.url_window = self.network_window = self.web_window = None
         self._closing = False
+        self._shell_destroyed = False
+        self._shell_status_timer = None
         self.pages = []
         self.set_title("设置中心")
         screen = Gdk.Screen.get_default()
@@ -1478,7 +1513,14 @@ class Settings(Gtk.Window):
         brand_badge.pack_start(make_icon_widget('brand', '#ffffff', '■', size=17), True, True, 0)
         header.pack_start(brand_badge, False, False, 0)
         title = Gtk.Label(label="设置中心"); title.set_xalign(0); title.get_style_context().add_class('dialog-title')
-        header.pack_start(title, True, True, 0)
+        header.pack_start(title, False, False, 0)
+        self.header_ip_label = Gtk.Label()
+        self.header_ip_label.set_no_show_all(True)
+        self.header_ip_label.get_style_context().add_class('header-ip-pill')
+        self.header_ip_label.set_valign(Gtk.Align.CENTER)
+        header.pack_start(self.header_ip_label, False, False, 0)
+        header_spacer = Gtk.Box()
+        header.pack_start(header_spacer, True, True, 0)
         close = Gtk.Button(label="关闭"); close.connect('clicked', lambda *_: self.destroy())
         close.get_style_context().add_class('wifi-action')
         self.close_button = close
@@ -1494,7 +1536,14 @@ class Settings(Gtk.Window):
             button.connect('clicked', self.activate, action)
             sidebar.pack_start(button, False, False, 0)
             self.nav_buttons[action] = button
+        self.sidebar_gateway_version = Gtk.Label()
+        self.sidebar_gateway_version.set_xalign(0)
+        self.sidebar_gateway_version.set_no_show_all(True)
         local_version = read_local_system_version()
+        self.sidebar_gateway_version.get_style_context().add_class(
+            'sidebar-version-sub' if local_version else 'sidebar-version'
+        )
+        sidebar.pack_end(self.sidebar_gateway_version, False, False, 0)
         if local_version:
             version_label = Gtk.Label(label='系统 ' + local_version)
             version_label.set_xalign(0)
@@ -1512,6 +1561,51 @@ class Settings(Gtk.Window):
         self.connect('key-press-event', self.on_key_press)
         self.connect('destroy', self.destroy_children)
         self.activate(None, 'url')
+        self._shell_status_timer = GLib.timeout_add(120, self._schedule_shell_status)
+
+    def _schedule_shell_status(self):
+        self._shell_status_timer = None
+        if self._shell_destroyed:
+            return False
+
+        def worker():
+            primary_ip = ''
+            gw_version = ''
+            try:
+                interfaces, _ = collect_network_status()
+                for info in interfaces.values():
+                    addrs = info.get('addresses') or []
+                    if addrs:
+                        primary_ip = addrs[0].split('/', 1)[0]
+                        break
+            except Exception:
+                pass
+            try:
+                binary = '/usr/local/bin/canteen-agent'
+                if os.path.exists(binary):
+                    value = _command_text([binary, '--version'])
+                    if value:
+                        stripped = value.strip().lstrip('v')
+                        if stripped:
+                            gw_version = '网关 v' + stripped
+            except Exception:
+                pass
+            if not self._shell_destroyed:
+                GLib.idle_add(self._apply_shell_status, primary_ip, gw_version)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _apply_shell_status(self, primary_ip, gw_version):
+        if self._shell_destroyed:
+            return False
+        if primary_ip:
+            self.header_ip_label.set_text(primary_ip)
+            self.header_ip_label.show()
+        if gw_version:
+            self.sidebar_gateway_version.set_text(gw_version)
+            self.sidebar_gateway_version.show()
+        return False
 
     def show_page(self, page):
         if self._closing or page._page_destroyed:
@@ -1582,6 +1676,13 @@ class Settings(Gtk.Window):
 
     def destroy_children(self, *_args):
         self._closing = True
+        self._shell_destroyed = True
+        if self._shell_status_timer is not None:
+            try:
+                GLib.source_remove(self._shell_status_timer)
+            except Exception:
+                pass
+            self._shell_status_timer = None
         for page in list(reversed(self.pages)):
             page.destroy()
         self.pages.clear()
@@ -1643,6 +1744,8 @@ class MaintenancePage(SettingsPage):
     def __init__(self, parent):
         super().__init__()
         self.set_transient_for(parent)
+        self._status_timer = None
+        self._status_pills = {}
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         panel.get_style_context().add_class('dialog-panel'); self.add(panel)
         title = Gtk.Label(label='设备维护'); title.set_xalign(0)
@@ -1667,14 +1770,93 @@ class MaintenancePage(SettingsPage):
             if color: badge.get_style_context().add_class(color)
             icon = make_icon_widget(icon_name, ICON_COLOR_HEX.get(color, '#0066cc'), glyph_text, size=20, color_class=color)
             badge.pack_start(icon, True, True, 0); row.pack_start(badge, False, False, 0)
-            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             title = Gtk.Label(label=label); title.set_xalign(0); title.get_style_context().add_class('option-title')
             detail = Gtk.Label(label=description); detail.set_xalign(0); detail.set_line_wrap(True); detail.set_max_width_chars(14)
             detail.get_style_context().add_class('option-text')
+            pill = Gtk.Label()
+            pill.set_xalign(0)
+            pill.set_halign(Gtk.Align.START)
+            pill.set_no_show_all(True)
+            pill.get_style_context().add_class('card-status-pill')
             text.pack_start(title, False, False, 0); text.pack_start(detail, False, False, 0)
+            text.pack_start(pill, False, False, 0)
+            self._status_pills[icon_name] = pill
             row.pack_start(text, True, True, 0); button.add(row)
             button.connect('clicked', lambda _button, factory=callback: factory().show_all())
             grid.attach(button, index % 2, index // 2, 1, 1)
+        self.connect('destroy', self._cancel_status_timer)
+        self._status_timer = GLib.timeout_add(140, self._schedule_card_status)
+
+    def _cancel_status_timer(self, *_args):
+        if self._status_timer is not None:
+            try:
+                GLib.source_remove(self._status_timer)
+            except Exception:
+                pass
+            self._status_timer = None
+
+    def _set_pill(self, key, label, tone):
+        pill = self._status_pills.get(key)
+        if pill is None or self._page_destroyed:
+            return
+        ctx = pill.get_style_context()
+        for cls in ('ok', 'warn', 'neutral'):
+            ctx.remove_class(cls)
+        ctx.add_class(tone)
+        pill.set_text(label)
+        pill.show()
+
+    def _schedule_card_status(self):
+        self._status_timer = None
+        if self._page_destroyed:
+            return False
+
+        def worker():
+            results = []
+            try:
+                upd = terminal_network_request('updates', timeout=3)
+                if isinstance(upd, dict):
+                    if upd.get('available'):
+                        results.append(('update', '发现新版本', 'ok'))
+                    elif upd.get('status') == 'up-to-date':
+                        results.append(('update', '已是最新', 'neutral'))
+            except Exception:
+                pass
+            try:
+                ag = terminal_network_request('agent', timeout=3)
+                if isinstance(ag, dict):
+                    if not str(ag.get('url') or '').strip():
+                        results.append(('platform', '未配置', 'neutral'))
+                    elif ag.get('connectionStatus') == 'connected':
+                        results.append(('platform', '已连接', 'ok'))
+                    elif ag.get('connectionStatus') == 'disconnected':
+                        results.append(('platform', '未连接', 'warn'))
+                    else:
+                        results.append(('platform', '状态未知', 'neutral'))
+            except Exception:
+                pass
+            try:
+                clk = terminal_network_request('time', timeout=3)
+                if isinstance(clk, dict) and 'ntpSynchronized' in clk:
+                    if clk.get('ntpSynchronized'):
+                        results.append(('info', 'NTP 已同步', 'ok'))
+                    else:
+                        results.append(('info', '未同步', 'neutral'))
+            except Exception:
+                pass
+            if results and not self._page_destroyed:
+                GLib.idle_add(self._apply_card_status, results)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _apply_card_status(self, results):
+        if self._page_destroyed:
+            return False
+        for key, label, tone in results:
+            self._set_pill(key, label, tone)
+        return False
 
 
 class SystemInformationPage(SettingsPage):
@@ -4032,10 +4214,12 @@ class NetworkMenu(SettingsPage):
         grid = Gtk.Grid(column_spacing=12, row_spacing=12)
         grid.set_column_homogeneous(True)
         panel.pack_start(grid, False, False, 0)
+        self._status_timer = None
+        self._status_pills = {}
         options = [
             ("status", "↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
             ("wifi", "◎", "连接 Wi‑Fi", "连接无线网络和设置无线参数", self.open_wifi, "green"),
-            ("ethernet", "⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
+            ("ethernet", "⚙", "有线网络参数", "设置 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
             ("hotspot", "◉", "维护热点", "查看热点状态、开关和连接凭据", lambda: self.show_child('hotspot_window', lambda: HotspotWindow(self)), "amber"),
         ]
         for i, (icon_name, glyph_text, name, text, callback, color) in enumerate(options):
@@ -4054,7 +4238,7 @@ class NetworkMenu(SettingsPage):
             icon = make_icon_widget(icon_name, ICON_COLOR_HEX.get(color, '#0066cc'), glyph_text, size=20, color_class=color)
             badge.pack_start(icon, True, True, 0)
             content.pack_start(badge, False, False, 0)
-            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             text_box.set_valign(Gtk.Align.CENTER)
             heading = Gtk.Label(label=name)
             heading.set_xalign(0)
@@ -4064,8 +4248,15 @@ class NetworkMenu(SettingsPage):
             detail.set_line_wrap(True)
             detail.set_max_width_chars(16)
             detail.get_style_context().add_class("option-text")
+            pill = Gtk.Label()
+            pill.set_xalign(0)
+            pill.set_halign(Gtk.Align.START)
+            pill.set_no_show_all(True)
+            pill.get_style_context().add_class("card-status-pill")
             text_box.pack_start(heading, False, False, 0)
             text_box.pack_start(detail, False, False, 0)
+            text_box.pack_start(pill, False, False, 0)
+            self._status_pills[icon_name] = pill
             content.pack_start(text_box, True, True, 0)
             button.add(content)
             button.connect("clicked", lambda _b, fn=callback: fn())
@@ -4073,8 +4264,73 @@ class NetworkMenu(SettingsPage):
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.destroy_children)
+        self._status_timer = GLib.timeout_add(140, self._schedule_card_status)
+
+    def _cancel_status_timer(self):
+        if self._status_timer is not None:
+            try:
+                GLib.source_remove(self._status_timer)
+            except Exception:
+                pass
+            self._status_timer = None
+
+    def _set_pill(self, key, label, tone):
+        pill = self._status_pills.get(key)
+        if pill is None or self._page_destroyed:
+            return
+        ctx = pill.get_style_context()
+        for cls in ('ok', 'warn', 'neutral'):
+            ctx.remove_class(cls)
+        ctx.add_class(tone)
+        pill.set_text(label)
+        pill.show()
+
+    def _schedule_card_status(self):
+        self._status_timer = None
+        if self._page_destroyed:
+            return False
+
+        def worker():
+            results = []
+            try:
+                interfaces, _ = collect_network_status()
+                count = len(interfaces)
+                if count > 0:
+                    results.append(('status', '%d 个活动网卡' % count, 'ok'))
+                else:
+                    results.append(('status', '未连网', 'neutral'))
+                has_wifi = any(info.get('role') == '已连接 Wi‑Fi' for info in interfaces.values())
+                results.append(('wifi', '已连接' if has_wifi else '未连接', 'ok' if has_wifi else 'neutral'))
+            except Exception:
+                pass
+            try:
+                hs = terminal_network_request('network/hotspot', timeout=3)
+                if isinstance(hs, dict) and not hs.get('changing') and isinstance(hs.get('supported'), bool):
+                    if not hs['supported']:
+                        results.append(('hotspot', '不支持', 'neutral'))
+                    elif hs.get('active'):
+                        results.append(('hotspot', '已开启', 'warn'))
+                    elif hs.get('broadcasting'):
+                        results.append(('hotspot', '恢复中', 'warn'))
+                    else:
+                        results.append(('hotspot', '已关闭', 'neutral'))
+            except Exception:
+                pass
+            if results and not self._page_destroyed:
+                GLib.idle_add(self._apply_card_status, results)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _apply_card_status(self, results):
+        if self._page_destroyed:
+            return False
+        for key, label, tone in results:
+            self._set_pill(key, label, tone)
+        return False
 
     def destroy_children(self, *_args):
+        self._cancel_status_timer()
         for child in (self.wifi_window, self.config_window, self.server_window, self.info_window, self.hotspot_window, self.web_window):
             if child is not None:
                 child.destroy()

@@ -404,8 +404,9 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: block; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
+.card-heading + p { margin-top: 0; }
 .card-heading > div { min-width: 0; }
 .card-heading button { flex-shrink: 0; white-space: nowrap; }
 
@@ -562,10 +563,12 @@ button.primary:active:not(:disabled), button.secondary:active:not(:disabled) { t
   display: grid;
   grid-template-columns: auto 1fr;
   align-items: center;
-  gap: 10px 16px;
-  padding-bottom: 16px;
+  gap: 8px 16px;
+  padding: 12px 14px;
   margin-bottom: 16px;
-  border-bottom: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  background: var(--bg-canvas);
   color: var(--muted);
   font-size: 12.5px;
 }
@@ -648,7 +651,7 @@ button.primary:active:not(:disabled), button.secondary:active:not(:disabled) { t
 /* Network Status & Cards */
 #networkStatusCard { position: relative; margin-bottom: 16px; }
 #networkStatusCard > h2 { padding-right: 84px; }
-#networkStatusCard > #refreshNetwork { position: absolute; top: 18px; right: 20px; }
+#networkStatusCard > #refreshNetwork { position: absolute; top: 16px; right: 20px; min-height: 32px; padding: 5px 12px; }
 .connection-overview { color: var(--ink); font-weight: 550; font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
 .network-devices { display: grid; gap: 8px; margin-top: 12px; color: var(--text-secondary); font-size: 12.5px; }
 .network-device {
@@ -844,7 +847,7 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
 /* Remote Screen */
-.remote-grid { grid-template-columns: minmax(0, 2fr) minmax(280px, 0.95fr); }
+.remote-grid { grid-template-columns: minmax(0, 2fr) minmax(296px, 0.95fr); }
 .remote-view-actions { margin: 0; justify-content: flex-end; }
 .remote-frame {
   touch-action: none;
@@ -866,7 +869,8 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
 .remote-frame canvas { display: block; max-width: 100%; max-height: 100%; }
 #page-remote .remote-frame:has(canvas) { cursor: default; }
 .remote-frame #remotePlaceholder { padding: 32px; text-align: center; font-size: 13px; }
-.remote-view-status { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.remote-view-status { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 10px; }
+.remote-view-status:not(:has(:not(:empty):not([hidden]))) { margin-top: 0; }
 .remote-view-status > :empty { display: none; }
 .remote-frame.is-live {
   --desktop-height: 70vh;
@@ -884,7 +888,7 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
 #desktopMount > div { width: 100%; height: 100%; background: transparent !important; overflow: hidden !important; }
 #desktopMount canvas { width: 100% !important; height: 100% !important; max-width: none; max-height: none; margin: 0 !important; }
 .remote-keys.remote-key-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
-.remote-keys.remote-key-grid > button { box-sizing: border-box; width: 100%; min-width: 0; margin: 0; padding: 10px 4px; font-size: 12px; white-space: nowrap; }
+.remote-keys.remote-key-grid > button { box-sizing: border-box; width: 100%; min-width: 0; margin: 0; padding: 9px 2px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #page-remote textarea { min-height: 130px; }
 .input-actions { margin-top: 12px; }
 .remote-paste-input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
@@ -928,7 +932,7 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
 #remoteViewCard:fullscreen > #remoteHelp,
 #remoteViewCard:fullscreen #remoteStatus:not(.error),
 #remoteViewCard:fullscreen #expandRemote { display: none; }
-#remoteViewCard:fullscreen > .remote-view-status { position: absolute; bottom: 12px; left: 12px; z-index: 10; max-width: calc(100% - 24px); pointer-events: none; }
+#remoteViewCard:fullscreen > .remote-view-status { position: absolute; bottom: 12px; left: 12px; z-index: 10; margin-top: 0; max-width: calc(100% - 24px); pointer-events: none; }
 #remoteViewCard:fullscreen .remote-view-status > span { padding: 6px 10px; border-radius: 8px; background: var(--bg-surface); color: var(--ink); border: 1px solid var(--border-subtle); }
 #remoteViewCard:fullscreen .remote-view-actions { gap: 6px; flex-wrap: nowrap; }
 #remoteViewCard:fullscreen .remote-view-actions button { flex: 0 0 auto; white-space: nowrap; padding: 7px 12px; min-height: 34px; }
@@ -954,6 +958,7 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
   .main-column { padding-inline: 20px; }
   .topbar { margin-inline: -20px; padding-inline: 20px; }
   .content-grid { grid-template-columns: minmax(0, 1.5fr) minmax(250px, 0.9fr); gap: 14px; }
+  .remote-grid { grid-template-columns: minmax(0, 1.4fr) minmax(296px, 0.95fr); }
 }
 
 @media (max-width: 700px) {

@@ -1,5 +1,29 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Gemini 第三轮视觉与原型补全（基于 b459c7d）
+
+感谢 Codex 定位并补齐 `librsvg2-common`（使 9 个内嵌 SVG 在 110 实机全部正常渲染）。结合产品最新视觉走查反馈，本轮补齐两项实质体验短板，**未改动任何后端协议或业务逻辑**：
+
+### 1. 外部 Web 配置台间距与排版修复（`agent/cmd/terminal-control/web/style.css`）
+- **修复「远程大屏」状态栏紧贴画面底边**：为 `.remote-view-status` 增加 `margin-top: 10px` 与 `gap: 6px`（当无文本时通过 `:not(:has(:not(:empty)))` 收起间距；全屏模式下保持 `margin-top: 0` 绝对定位不受影响）。
+- **收拢卡片副标题与按钮对齐**：增加 `.card-heading + p { margin-top: 0; }` 消除 `#remoteHelp` 等副标题的双倍留白；微调 `#networkStatusCard > #refreshNetwork` 高度与顶边对齐；把 `.system-version-line` 改为浅底圆角信息块。
+- **优化远程按键列宽**：桌面端 `.remote-grid` 右栏由 `280px` 放宽至 `296px`，按键字号与内边距微调，避免 `F5 刷新` / `设置菜单` 在窄桌面下拥挤或裁切。
+- 保留 Codex 在 `5063b34` 的全部修复（手机底栏无 `backdrop-filter` 偏移、桌面远程双栏齐底、运行时主题同步）。
+
+### 2. 本机 GTK 设置中心原型补全（`iso-build/assets/screen-settings-gtk.py`）
+- **顶栏设备 IP 胶囊**（`.header-ip-pill`）与**侧栏底部网关版本**（`.sidebar-version-sub`）：在标题栏 `"设置中心"` 右侧异步显示主活动网卡 IPv4，在侧栏底部补齐网关版本（`canteen-agent --version`）。
+- **2×2 卡片实时状态胶囊**（`.card-status-pill`）：
+  - **网络设置**：异步显示「当前网络状态」（`N 个活动网卡` / `未连网`）、「连接 Wi‑Fi」（`已连接` / `未连接`）、「维护热点」（`已开启` / `恢复中` / `已关闭` / `不支持`，切换过渡期不显示陈旧状态）。
+  - **设备维护**：异步显示「系统更新」（`发现新版本` / `已是最新`）、「运维平台」（`已连接` / `未连接` / `状态未知` / `未配置`）、「系统信息」（`NTP 已同步` / `未同步`）。
+  - 全部通过 `GLib.timeout_add` 延迟发起后台只读查询并在页面/窗口销毁时取消定时器，默认隐藏（`set_no_show_all(True)`），不阻塞启动、不干扰既有同步单元测试，严格保留 `text_box` 子节点顺序（`heading` 索引 0、`detail` 索引 1、状态胶囊索引 2）。
+- **精简「有线网络参数」副标题**：由 `"设置有线网的 DHCP、IP、网关和 DNS"` 收敛为 `"设置 DHCP、IP、网关和 DNS"`，消除 840×600 下 `DNS` 孤字换行。
+
+### 验证范围与边界
+- **本地已验证**：`py_compile`、9 个 SVG XML 与 GTK3 CSS 合法性、`node --check app.js`、`cmd/terminal-control` Go 测试（除 Windows 临时文件占用导致的 `TestDesktopPasswordFileIsPrivateAndCompatible` 外全过）。
+- **未在本地实机截图**：本机 Chrome 未开启远程调试端口，未能直接抓取 `192.168.1.110` 页面截图；请 Codex 在 110 实机复核：
+  1. Web「远程大屏」画面底部与状态文字之间的留白（浅/深色、桌面/手机、全屏）；
+  2. GTK 顶栏 IP 胶囊、侧栏网关版本、2×2 卡片异步状态胶囊与「有线网络参数」单行副标题（1× / 2× 缩放及 `test_settings_window_lifecycle.py`）。
+
 ## Codex 第三轮实机复核（8dfac99）
 
 110 已有 librsvg2-2，但原镜像的 GdkPixbuf 缺少 SVG 加载器，会让所有图标静默回退成字符。补装与运行库同版的 librsvg2-common 后，九个图标均返回 Gtk.Image，正式安装脚本与 ISO 软件清单已加入此依赖。GTK 测试环境也请安装该包。旧设备仅覆盖 Python 文件仍可能显示字符，后续正式升级包需考虑存量设备的依赖交付。
