@@ -12,6 +12,7 @@ services:
       DATABASE_URL: postgres://remote_ops:remote_ops@postgres:5432/remote_ops?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       SSH_SECRET_KEY: ${SSH_SECRET_KEY:?set SSH_SECRET_KEY in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # Set both values once for the first formal administrator account.
       # The server stores only a bcrypt hash and does not reset an existing user.
       INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}

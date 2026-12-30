@@ -391,7 +391,7 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	a.forgetLoginClass(r.Context(), p.token, p.UserID, p.ClientClass)
 	err := a.closeLoginConnections(r.Context(), p.token)
-	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Path: "/api/v1", HttpOnly: true, Secure: operatorCookieSecure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	if err != nil {
 		http.Error(w, "remote session cleanup unavailable", http.StatusServiceUnavailable)
 		return

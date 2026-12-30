@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
@@ -102,52 +101,36 @@ func TestSSHIdentityRequestAcceptsExplicitAuthenticationType(t *testing.T) {
 	}
 }
 
-func TestAdminSSHMockFormUsesDualCredentialFields(t *testing.T) {
-	page, err := os.ReadFile("../../web/admin.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	html := string(page)
-	for _, id := range []string{"sshDirectPassword", "sshDirectPrivateKey", "sshIdentityPassword", "sshIdentityPrivateKey"} {
-		if !strings.Contains(html, `id="`+id+`"`) {
-			t.Fatalf("SSH mock form is missing %s", id)
-		}
-	}
-	for _, obsolete := range []string{"sshDirectType", "sshIdentityType", "sshIdentitySecret"} {
-		if strings.Contains(html, obsolete) {
-			t.Fatalf("SSH mock form still exposes obsolete authentication selector field %s", obsolete)
-		}
-	}
-	if !strings.Contains(html, "填写新凭据将替换已保存凭据；同时填写优先使用私钥") {
-		t.Fatal("SSH form is missing the credential precedence warning")
-	}
-	for _, check := range []struct{ savePath, next string }{{"async function saveSSHSettings(event)", "function setSSHIdentityAuthType"}, {"async function saveSSHIdentity(event)", "async function deleteSSHIdentity"}} {
-		start := strings.Index(html, check.savePath)
-		if start < 0 {
-			t.Fatalf("SSH form is missing %s", check.savePath)
-		}
-		end := strings.Index(html[start:], check.next)
-		if end < 0 {
-			t.Fatalf("SSH form is missing boundary %s", check.next)
-		}
-		fragment := html[start : start+end]
-		if !strings.Contains(fragment, "password") || !strings.Contains(fragment, "privateKey") {
-			t.Fatalf("%s does not submit both credential fields", check.savePath)
-		}
-	}
-	if !strings.Contains(html, "authType:$('ssh") || strings.Contains(html, "secret:$('ssh") {
-		t.Fatal("SSH forms do not use explicit authType with separate password/private-key fields")
-	}
-	for _, fragment := range []string{`id="managementIdentityPassword" type="password"`, `id="managementIdentityPrivateKey"`, `body={organizationId:oid(),name:`} {
-		if !strings.Contains(html, fragment) {
-			t.Fatalf("management SSH identity form is missing %q", fragment)
-		}
-	}
-}
+func TestSSHIdentityCredentialPayloadContract(t *testing.T) {
+	username := "root"
+	password := "fixture-password"
+	key := testOpenSSHPrivateKey(t)
 
-func min(a, b int) int {
-	if a < b {
-		return a
+	cases := []struct {
+		name       string
+		authType   string
+		password   string
+		privateKey string
+		wantType   string
+		wantSecret string
+		wantValid  bool
+		wantSet    bool
+	}{
+		{name: "explicit password", authType: "password", password: password, wantType: "password", wantSecret: password, wantValid: true, wantSet: true},
+		{name: "explicit private key", authType: "private_key", privateKey: key, wantType: "private_key", wantSecret: key, wantValid: true, wantSet: true},
+		{name: "legacy private key takes priority", password: password, privateKey: key, wantType: "private_key", wantSecret: key, wantValid: true, wantSet: true},
+		{name: "legacy password", password: password, wantType: "password", wantSecret: password, wantValid: true, wantSet: true},
+		{name: "explicit password rejects key field", authType: "password", password: password, privateKey: key, wantType: "password", wantSet: true},
+		{name: "explicit key rejects password field", authType: "private_key", password: password, privateKey: key, wantType: "private_key", wantSet: true},
+		{name: "invalid selected key never falls back", authType: "private_key", password: password, privateKey: "not a private key", wantType: "private_key", wantSet: true},
+		{name: "empty edit preserves saved credential", authType: "password", wantType: "password"},
 	}
-	return b
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authType, secret, valid, supplied := requestedSSHCredentialForType(username, tc.authType, tc.password, tc.privateKey)
+			if authType != tc.wantType || secret != tc.wantSecret || valid != tc.wantValid || supplied != tc.wantSet {
+				t.Fatalf("credential contract = (%q, %q, %v, %v), want (%q, %q, %v, %v)", authType, secret, valid, supplied, tc.wantType, tc.wantSecret, tc.wantValid, tc.wantSet)
+			}
+		})
+	}
 }

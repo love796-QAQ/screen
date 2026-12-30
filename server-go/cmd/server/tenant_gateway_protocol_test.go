@@ -110,6 +110,30 @@ func TestTemporarySessionIdentityTenantAndScanErrorPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO network_scan_tasks(gateway_id,status) SELECT id,'running' FROM gateways WHERE gateway_id=$1 RETURNING id::text`, gwA).Scan(&ownRunning))
 	must(db.QueryRowContext(ctx, `INSERT INTO network_scan_tasks(gateway_id,status) SELECT id,'running' FROM gateways WHERE gateway_id=$1 RETURNING id::text`, gwB).Scan(&otherRunning))
 	must(db.QueryRowContext(ctx, `INSERT INTO network_scan_tasks(gateway_id,status) SELECT id,'completed' FROM gateways WHERE gateway_id=$1 RETURNING id::text`, gwA).Scan(&finished))
+	var hostID string
+	must(db.QueryRowContext(ctx, `INSERT INTO network_scan_hosts(scan_task_id,ip) VALUES($1,'192.0.2.2') RETURNING id`, finished).Scan(&hostID))
+	_, err = db.ExecContext(ctx, `INSERT INTO network_scan_hosts(scan_task_id,ip) VALUES($1,'192.0.2.10')`, finished)
+	must(err)
+	_, err = db.ExecContext(ctx, `INSERT INTO network_scan_services(scan_host_id,port,http_title) VALUES($1,443,'HTTPS'),($1,80,'HTTP')`, hostID)
+	must(err)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "protocol-user"})
+	scanRec := httptest.NewRecorder()
+	a.scanResults(scanRec, req, finished)
+	var report struct {
+		Hosts []struct {
+			IP       string
+			Services []struct {
+				Port      int
+				HTTPTitle string
+			}
+		}
+	}
+	must(json.Unmarshal(scanRec.Body.Bytes(), &report))
+	if len(report.Hosts) != 2 || report.Hosts[0].IP != "192.0.2.2" || len(report.Hosts[0].Services) != 2 || report.Hosts[0].Services[0].Port != 80 || report.Hosts[0].Services[1].HTTPTitle != "HTTPS" || report.Hosts[1].Services == nil || len(report.Hosts[1].Services) != 0 {
+		t.Fatalf("scan results: %s", scanRec.Body)
+	}
+
 	a.failGatewayScan(ctx, gwA, ownRunning)
 	a.failGatewayScan(ctx, gwA, otherRunning)
 	a.failGatewayScan(ctx, gwA, finished)

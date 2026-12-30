@@ -30,6 +30,9 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	if err = db.PingContext(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err = migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	suffix := fmt.Sprintf("session-action-%d", time.Now().UnixNano())
 	var orgA, orgB, deptA, deptAOther, deptB, user, role, gatewayA, gatewayB, deviceA, deviceB string
 	must := func(err error) {
@@ -40,6 +43,7 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES($1) RETURNING id::text`, suffix+"-a").Scan(&orgA))
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES($1) RETURNING id::text`, suffix+"-b").Scan(&orgB))
 	defer func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM audit_logs WHERE user_id::text=$1`, user)
 		_, _ = db.ExecContext(ctx, `DELETE FROM remote_sessions WHERE user_id::text=$1`, user)
 		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text IN ($1,$2)`, deviceA, deviceB)
 		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text IN ($1,$2)`, gatewayA, gatewayB)
@@ -53,7 +57,7 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,role) VALUES($1,'x','operator') RETURNING id::text`, suffix+"-operator").Scan(&user))
 	must(db.QueryRowContext(ctx, `INSERT INTO organization_roles(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, orgA, suffix+"-role").Scan(&role))
 	must(func() error {
-		_, e := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1::uuid,'web_request','self_department'),($1::uuid,'ssh_terminal','self_department'),($1::uuid,'device.settings.manage','self_department'),($1::uuid,'gateway.settings.manage','self_department')`, role)
+		_, e := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1::uuid,'web_request','self_department'),($1::uuid,'ssh_terminal','self_department'),($1::uuid,'audit.read','self_department'),($1::uuid,'device.settings.manage','self_department'),($1::uuid,'gateway.settings.manage','self_department')`, role)
 		return e
 	}())
 	var membership string
@@ -88,6 +92,66 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 		ID string `json:"id"`
 	}
 	must(json.Unmarshal(created.Body.Bytes(), &createdSession))
+	// More than one full page of newer, owned but cross-organization sessions
+	// must not hide the older authorized session behind LIMIT-before-filter.
+	must(func() error {
+		_, e := db.ExecContext(ctx, `INSERT INTO remote_sessions(user_id,gateway_id,session_type,target_host,target_port,status,expires_at,access_action,created_at)
+			SELECT $1::uuid,$2::uuid,'web','192.0.2.20'::inet,80,'closed',now()+interval '1 hour','web_request',now()+make_interval(secs=>n)
+			FROM generate_series(1,105) n`, user, gatewayB)
+		return e
+	}())
+	summaryReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	summaryReq.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "tenant-session"})
+	summaryRec := httptest.NewRecorder()
+	a.tenantMyRoleSummary(summaryRec, summaryReq, orgA)
+	var summary struct {
+		PermissionGrants []tenantRolePermission
+		DepartmentID     string
+	}
+	must(json.Unmarshal(summaryRec.Body.Bytes(), &summary))
+	if summary.DepartmentID != deptA || len(summary.PermissionGrants) != 5 || summary.PermissionGrants[0].Action != "audit.read" || summary.PermissionGrants[0].Scope != tenantScopeSelfDepartment {
+		t.Fatalf("role summary: %s", summaryRec.Body)
+	}
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	listReq.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "tenant-session"})
+	listResp := httptest.NewRecorder()
+	a.sessions(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("list authorized sessions=%d %s", listResp.Code, listResp.Body.String())
+	}
+	var listed []struct {
+		ID string `json:"id"`
+	}
+	must(json.Unmarshal(listResp.Body.Bytes(), &listed))
+	if len(listed) != 1 || listed[0].ID != createdSession.ID {
+		t.Fatalf("authorized session list=%+v want only %q", listed, createdSession.ID)
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO audit_logs(user_id,school_id,canteen_id,session_type,target_host,target_port,result)
+		VALUES($1::uuid,$2::uuid,$3::uuid,'web','192.0.2.10'::inet,80,'allowed'),($1::uuid,$4::uuid,$5::uuid,'web','192.0.2.11'::inet,80,'denied')`, user, orgA, deptA, orgB, deptB); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO audit_logs(user_id,school_id,canteen_id,session_type,target_host,target_port,result,created_at)
+ SELECT $1::uuid,$2::uuid,$3::uuid,'web','192.0.2.11'::inet,80,'denied',now()+interval '1 minute' FROM generate_series(1,201)`, user, orgB, deptB)
+	must(err)
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/v1/audits", nil)
+	auditReq.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "tenant-session"})
+	auditResp := httptest.NewRecorder()
+	a.audits(auditResp, auditReq)
+	if auditResp.Code != http.StatusOK {
+		t.Fatalf("list authorized audits=%d %s", auditResp.Code, auditResp.Body.String())
+	}
+	var listedAudits []struct {
+		SchoolID string `json:"schoolId"`
+	}
+	must(json.Unmarshal(auditResp.Body.Bytes(), &listedAudits))
+	if len(listedAudits) == 0 {
+		t.Fatal("authorized audit list unexpectedly empty")
+	}
+	for _, item := range listedAudits {
+		if item.SchoolID != orgA {
+			t.Fatalf("unauthorized organization audit leaked: %+v", item)
+		}
+	}
 	// A pending session use is registered before the DB validation/write. Hold
 	// this row so beginSessionWithAction blocks in SQL, then prove it does not
 	// retain the global session mutex while waiting on PostgreSQL.

@@ -81,6 +81,14 @@ func TestDeviceSharePostgres(t *testing.T) {
 	}
 	token := "test"
 	a := &app{db: db, operatorTokens: map[string]loginSession{credentialHash(token): {UserID: user, Version: version, ExpiresAt: time.Now().Add(time.Hour)}}, browserRoutes: browserRoutes{}}
+	// Use the local fixture transport after normal route authorization. Real
+	// management traffic must be bound to a point-to-point mesh interface.
+	a.browserDial = func(ctx context.Context, route browserRoute) (net.Conn, error) {
+		if !route.destination.Addr().IsLoopback() {
+			return nil, fmt.Errorf("unexpected fixture target")
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", route.destination.String())
+	}
 	h := &shareHub{a: a, web: []string{"agent.test:18494"}, jump: "jump.test:2222", active: map[*deviceShare]context.CancelFunc{}}
 	admin := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v1/device-shares"+path, strings.NewReader(body))

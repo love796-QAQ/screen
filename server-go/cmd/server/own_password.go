@@ -78,6 +78,6 @@ func (a *app) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	for _, id := range closed {
 		a.cancelSessionLocked(id)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Path: "/api/v1", HttpOnly: true, Secure: operatorCookieSecure(r), SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	w.WriteHeader(http.StatusNoContent)
 }

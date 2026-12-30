@@ -464,9 +464,24 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "username and password are required", http.StatusBadRequest)
 		return
 	}
+	username := strings.TrimSpace(in.Username)
+	finish, wait := a.logins.begin(r.RemoteAddr, username, time.Now())
+	if finish == nil {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+		http.Error(w, "登录尝试过于频繁，请稍后重试", http.StatusTooManyRequests)
+		return
+	}
 	var userID, hash, role string
 	var version int
-	if err := a.db.QueryRowContext(r.Context(), `SELECT id::text,password_hash,role,auth_version FROM users WHERE username=$1 AND NOT disabled AND deleted_at IS NULL`, strings.TrimSpace(in.Username)).Scan(&userID, &hash, &role, &version); err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+	err := a.db.QueryRowContext(r.Context(), `SELECT id::text,password_hash,role,auth_version FROM users WHERE username=$1 AND NOT disabled AND deleted_at IS NULL`, username).Scan(&userID, &hash, &role, &version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		finish(false)
+		http.Error(w, "登录服务暂不可用", http.StatusServiceUnavailable)
+		return
+	}
+	invalid := err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil
+	finish(invalid)
+	if invalid {
 		http.Error(w, "invalid username or password", http.StatusUnauthorized)
 		return
 	}
@@ -493,7 +508,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) setOperatorCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Value: token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: "remote_ops_session", Value: token, Path: "/api/v1", HttpOnly: true, Secure: operatorCookieSecure(r), SameSite: http.SameSiteStrictMode})
 }
 
 func (a *app) bootstrapAdmin(ctx context.Context) {
@@ -534,24 +549,66 @@ func (a *app) sessions(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	if r.Method == http.MethodGet {
-		rows, e := a.db.QueryContext(r.Context(), `SELECT s.id::text,g.gateway_id,s.session_type,host(s.target_host),s.target_port,s.status,s.created_at,s.expires_at,COALESCE(s.user_id::text,''),COALESCE(u.username,'unknown'),s.ended_at,COALESCE(s.access_action,'') FROM remote_sessions s JOIN gateways g ON g.id=s.gateway_id LEFT JOIN users u ON u.id=s.user_id WHERE s.user_id::text=$1 ORDER BY s.created_at DESC LIMIT 100`, p.UserID)
-		if e != nil {
-			http.Error(w, e.Error(), 500)
-			return
-		}
-		defer rows.Close()
 		out := []map[string]any{}
-		for rows.Next() {
-			var id, g, t, h, st, userID, username, action string
-			var p int
-			var cr, ex time.Time
-			var ended *time.Time
-			if rows.Scan(&id, &g, &t, &h, &p, &st, &cr, &ex, &userID, &username, &ended, &action) == nil {
-				allowed, _ := a.tenantSessionBusinessAllowed(r.Context(), principal(r).UserID, id, action)
+		type sessionRow struct {
+			id, gatewayID, deviceID, sessionType, targetHost, status, userID, username, purpose string
+			port                                                                                int
+			createdAt, expiresAt                                                                time.Time
+			endedAt                                                                             *time.Time
+		}
+		type permissionKey struct {
+			device, gateway, action string
+			self                    bool
+		}
+		cache := map[permissionKey]bool{}
+		var cursorAt *time.Time
+		var cursorID any
+		for len(out) < 100 {
+			rows, e := a.db.QueryContext(r.Context(), sessionsBatchQuery, p.UserID, cursorAt, cursorID)
+			if e != nil {
+				managementQueryError(w, e)
+				return
+			}
+			batch := make([]sessionRow, 0, 100)
+			for rows.Next() {
+				var v sessionRow
+				if e = rows.Scan(&v.id, &v.gatewayID, &v.deviceID, &v.sessionType, &v.targetHost, &v.port, &v.status, &v.createdAt, &v.expiresAt, &v.userID, &v.username, &v.endedAt, &v.purpose); e != nil {
+					break
+				}
+				batch = append(batch, v)
+			}
+			if e == nil {
+				e = rows.Err()
+			}
+			_ = rows.Close()
+			if e != nil {
+				managementQueryError(w, e)
+				return
+			}
+			if len(batch) == 0 {
+				break
+			}
+			last := batch[len(batch)-1]
+			cursorAt, cursorID = &last.createdAt, last.id
+			for _, v := range batch {
+				key := permissionKey{v.deviceID, v.gatewayID, v.purpose, v.targetHost == "127.0.0.1"}
+				allowed, known := cache[key]
+				if !known {
+					var gateErr error
+					allowed, gateErr = a.tenantSessionTargetAllowed(r.Context(), p.UserID, v.userID, v.deviceID, v.gatewayID, v.purpose, v.targetHost, v.purpose)
+					if gateErr != nil {
+						managementQueryError(w, gateErr)
+						return
+					}
+					cache[key] = allowed
+				}
 				if !allowed {
 					continue
 				}
-				out = append(out, map[string]any{"id": id, "gatewayId": g, "type": t, "targetHost": h, "targetPort": p, "status": st, "createdAt": cr, "expiresAt": ex, "userId": userID, "username": username, "endedAt": ended})
+				out = append(out, map[string]any{"id": v.id, "gatewayId": v.gatewayID, "type": v.sessionType, "targetHost": v.targetHost, "targetPort": v.port, "status": v.status, "createdAt": v.createdAt, "expiresAt": v.expiresAt, "userId": v.userID, "username": v.username, "endedAt": v.endedAt})
+				if len(out) == 100 {
+					break
+				}
 			}
 		}
 		jsonOut(w, out)
@@ -1054,12 +1111,9 @@ func (a *app) audits(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principal(r)
 	organizationID := r.URL.Query().Get("organizationId")
-	rows, e := a.db.QueryContext(r.Context(), `SELECT a.id,COALESCE(a.session_type,''),COALESCE(host(a.target_host),''),COALESCE(a.target_port,0),COALESCE(a.result,''),a.created_at,
-		COALESCE(a.user_id::text,''),COALESCE(u.username,'unknown'),COALESCE(a.school_id::text,''),COALESCE(sc.name,''),COALESCE(a.canteen_id::text,''),COALESCE(c.name,''),COALESCE(g.gateway_id,''),COALESCE(a.session_id::text,''),COALESCE(a.action,''),COALESCE(a.outcome,''),a.started_at,a.ended_at
-		FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id LEFT JOIN schools sc ON sc.id=a.school_id LEFT JOIN canteens c ON c.id=a.canteen_id LEFT JOIN gateways g ON g.id=a.gateway_id
-		WHERE ($1='' OR a.session_id::text=$1) AND ($2='' OR a.school_id::text=$2) ORDER BY a.created_at DESC,a.id DESC LIMIT 200`, r.URL.Query().Get("sessionId"), organizationID)
+	rows, e := a.db.QueryContext(r.Context(), auditsListQuery, r.URL.Query().Get("sessionId"), organizationID, p.UserID)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -1071,17 +1125,16 @@ func (a *app) audits(w http.ResponseWriter, r *http.Request) {
 		var started, ended *time.Time
 		var port int
 		var t time.Time
-		if rows.Scan(&id, &typ, &host, &port, &res, &t, &userID, &username, &schoolID, &schoolName, &canteenID, &canteenName, &gatewayID, &sessionID, &action, &outcome, &started, &ended) == nil {
-			if schoolID == "" {
-				continue
-			}
-			allowed, _ := a.tenantHistoricalAuditAllowed(r.Context(), p.UserID, schoolID, canteenID)
-			if !allowed {
-				continue
-			}
-			out = append(out, map[string]any{"id": id, "type": typ, "targetHost": host, "targetPort": port, "result": res, "createdAt": t,
-				"userId": userID, "username": username, "schoolId": schoolID, "schoolName": schoolName, "canteenId": canteenID, "canteenName": canteenName, "gatewayId": gatewayID, "sessionId": sessionID, "action": action, "outcome": outcome, "startedAt": started, "endedAt": ended})
+		if err := rows.Scan(&id, &typ, &host, &port, &res, &t, &userID, &username, &schoolID, &schoolName, &canteenID, &canteenName, &gatewayID, &sessionID, &action, &outcome, &started, &ended); err != nil {
+			managementQueryError(w, err)
+			return
 		}
+		out = append(out, map[string]any{"id": id, "type": typ, "targetHost": host, "targetPort": port, "result": res, "createdAt": t,
+			"userId": userID, "username": username, "schoolId": schoolID, "schoolName": schoolName, "canteenId": canteenID, "canteenName": canteenName, "gatewayId": gatewayID, "sessionId": sessionID, "action": action, "outcome": outcome, "startedAt": started, "endedAt": ended})
+	}
+	if err := rows.Err(); err != nil {
+		managementQueryError(w, err)
+		return
 	}
 	jsonOut(w, out)
 }
@@ -1128,7 +1181,7 @@ func (a *app) canteenOperations(w http.ResponseWriter, r *http.Request, canteenI
 		WHERE g.canteen_id=$1::uuid
 		ORDER BY 6 DESC LIMIT 50`, canteenID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		managementQueryError(w, err)
 		return
 	}
 	defer rows.Close()
@@ -1231,7 +1284,7 @@ func (a *app) devices(w http.ResponseWriter, r *http.Request) {
 	q += ` ORDER BY d.last_seen_at DESC`
 	rows, e := a.db.QueryContext(r.Context(), q, args...)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -1454,13 +1507,13 @@ func (a *app) deviceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	events := []map[string]any{}
 	rows, eventErr := a.db.QueryContext(r.Context(), `SELECT event_type,COALESCE(old_value::text,'null'),COALESCE(new_value::text,'null'),occurred_at FROM device_discovery_events WHERE device_id=$1::uuid ORDER BY occurred_at DESC,id DESC LIMIT 20`, id)
 	if eventErr != nil {
-		http.Error(w, eventErr.Error(), 500)
+		managementQueryError(w, eventErr)
 		return
 	}
 	for rows.Next() {
@@ -1477,7 +1530,7 @@ func (a *app) deviceDetail(w http.ResponseWriter, r *http.Request) {
 	services := []map[string]any{}
 	serviceRows, serviceErr := a.db.QueryContext(r.Context(), `SELECT service_kind,protocol,port,status,first_seen_at,last_seen_at FROM device_discovered_services WHERE device_id=$1::uuid ORDER BY CASE service_kind WHEN 'web' THEN 0 ELSE 1 END,port,protocol`, id)
 	if serviceErr != nil {
-		http.Error(w, serviceErr.Error(), http.StatusInternalServerError)
+		managementQueryError(w, serviceErr)
 		return
 	}
 	for serviceRows.Next() {
@@ -1772,7 +1825,7 @@ func (a *app) scans(w http.ResponseWriter, r *http.Request) {
 	q += ` ORDER BY t.created_at DESC LIMIT 100`
 	rows, e := a.db.QueryContext(r.Context(), q, args...)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -1826,35 +1879,35 @@ func (a *app) scanResults(w http.ResponseWriter, r *http.Request, taskID string)
 		http.NotFound(w, r)
 		return
 	}
-	hostRows, err := a.db.QueryContext(r.Context(), `SELECT id::text,ip::text,COALESCE(mac::text,''),reachable,created_at FROM network_scan_hosts WHERE scan_task_id=$1::uuid ORDER BY ip`, taskID)
+	hostRows, err := a.db.QueryContext(r.Context(), `
+ SELECT h.ip::text,COALESCE(h.mac::text,''),h.reachable,h.created_at,
+   COALESCE(json_agg(json_build_object(
+    'port',s.port,'protocol',s.protocol,'status',s.status,'httpTitle',s.http_title,
+    'httpServer',s.http_server,'redirectLocation',s.redirect_location,
+    'sshBanner',s.ssh_banner,'httpsCertSubject',s.https_cert_subject
+   ) ORDER BY s.port) FILTER (WHERE s.port IS NOT NULL),'[]'::json)
+ FROM network_scan_hosts h LEFT JOIN network_scan_services s ON s.scan_host_id=h.id
+ WHERE h.scan_task_id=$1::uuid GROUP BY h.id ORDER BY h.ip`, taskID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		managementQueryError(w, err)
 		return
 	}
 	defer hostRows.Close()
 	hosts := []map[string]any{}
 	for hostRows.Next() {
-		var id, ip, mac string
+		var ip, mac string
 		var reachable bool
 		var observedAt time.Time
-		if err := hostRows.Scan(&id, &ip, &mac, &reachable, &observedAt); err != nil {
-			continue
-		}
-		serviceRows, err := a.db.QueryContext(r.Context(), `SELECT port,protocol,status,http_title,http_server,redirect_location,ssh_banner,https_cert_subject FROM network_scan_services WHERE scan_host_id=$1::uuid ORDER BY port`, id)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		var services json.RawMessage
+		if err := hostRows.Scan(&ip, &mac, &reachable, &observedAt, &services); err != nil {
+			managementQueryError(w, err)
 			return
 		}
-		services := []map[string]any{}
-		for serviceRows.Next() {
-			var port int
-			var protocol, scanStatus, title, server, redirect, banner, certificate string
-			if serviceRows.Scan(&port, &protocol, &scanStatus, &title, &server, &redirect, &banner, &certificate) == nil {
-				services = append(services, map[string]any{"port": port, "protocol": protocol, "status": scanStatus, "httpTitle": title, "httpServer": server, "redirectLocation": redirect, "sshBanner": banner, "httpsCertSubject": certificate})
-			}
-		}
-		serviceRows.Close()
 		hosts = append(hosts, map[string]any{"ip": canonicalIPAddress(ip), "mac": mac, "reachable": reachable, "observedAt": observedAt, "services": services})
+	}
+	if err := hostRows.Err(); err != nil {
+		managementQueryError(w, err)
+		return
 	}
 	jsonOut(w, map[string]any{"id": taskID, "gatewayId": gatewayID, "status": status, "ports": parseScanPorts(portsRaw), "startedAt": started, "finishedAt": finished, "createdAt": created, "hostsFound": hostsFound, "servicesFound": servicesFound, "hosts": hosts})
 }
@@ -1891,7 +1944,7 @@ func (a *app) schools(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	rows, e := a.db.QueryContext(r.Context(), `SELECT id::text,name,created_at FROM schools WHERE deleted_at IS NULL ORDER BY created_at DESC`)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -1941,7 +1994,7 @@ func (a *app) canteens(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	rows, e := a.db.QueryContext(r.Context(), `SELECT id::text,school_id::text,name,created_at FROM canteens WHERE deleted_at IS NULL AND state='active' ORDER BY created_at DESC`)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -2320,6 +2373,7 @@ type agentConn struct {
 	refreshPending                          bool // guarded by app.mu
 }
 type app struct {
+	logins         loginGuard
 	startedAt      time.Time
 	db             *sql.DB
 	redis          *redis.Client
@@ -2339,6 +2393,7 @@ type app struct {
 	diagnostics             map[string]diagnosticWaiter
 	headscalePolicyWake     chan struct{}
 	headscalePolicyMu       sync.Mutex
+	browserDial             func(context.Context, browserRoute) (net.Conn, error)
 	browserRoutes           browserRoutes
 	headscaleAccessSnapshot *headscaleAccessSnapshot
 	headscaleGatewayLeases  map[string]headscaleGatewayLease
@@ -3034,7 +3089,7 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) {
 			OR (g.deleted_at IS NOT NULL AND presence.status='pending' AND presence.reappeared_at IS NOT NULL AND presence.reappeared_at>=g.deleted_at)
 		)) ORDER BY g.created_at DESC`, pending)
 	if e != nil {
-		http.Error(w, e.Error(), 500)
+		managementQueryError(w, e)
 		return
 	}
 	defer rows.Close()
@@ -3148,19 +3203,13 @@ func main() {
 		}
 		jsonOut(w, healthzPayload(pgOK, redisOK))
 	})
-	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, "/web/admin.html")
-	})
-	mux.HandleFunc("/admin/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, "/web/admin.html")
-	})
+	mux.HandleFunc("/admin", managementPage("/web/admin.html"))
+	mux.HandleFunc("/admin/", managementPage("/web/admin.html"))
 	mux.HandleFunc("/admin-ui.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/admin-ui.css") })
 	mux.HandleFunc("/scrollbars.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/scrollbars.css") })
 	mux.HandleFunc("/select-ui.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/select-ui.css") })
 	mux.HandleFunc("/select-ui.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/select-ui.js") })
-	mux.HandleFunc("/terminal.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/terminal.html") })
+	mux.HandleFunc("/terminal.html", managementPage("/web/terminal.html"))
 	mux.HandleFunc("/terminal-config/", a.terminalConfig)
 	mux.HandleFunc("/api/v1/terminal-config/", a.terminalConfig)
 	mux.HandleFunc("/api/v1/admin/agent-update", a.adminAgentUpdate)
@@ -3175,7 +3224,7 @@ func main() {
 	mux.HandleFunc("/api/v1/admin/headscale/client-grants", a.adminHeadscaleClientGrants)
 	mux.HandleFunc("/api/v1/admin/headscale/lan-grants", a.adminHeadscaleLANGrants)
 	mux.HandleFunc("/api/v1/terminal-updates/", a.publicTerminalUpdates)
-	mux.HandleFunc("/sftp.html", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/sftp.html") })
+	mux.HandleFunc("/sftp.html", managementPage("/web/sftp.html"))
 	for _, asset := range []string{"session-retry.js", "terminal-session.js", "sftp-session.js"} {
 		mux.HandleFunc("/"+asset, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/"+asset) })
 	}
@@ -3555,7 +3604,7 @@ func main() {
 				return
 			}
 			if e != nil {
-				http.Error(w, e.Error(), 500)
+				managementQueryError(w, e)
 				return
 			}
 			g.CanScan = operate && g.Status == "online" && g.CanteenID != nil

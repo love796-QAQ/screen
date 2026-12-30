@@ -95,17 +95,23 @@ func TestCrossOrganizationBindKeepsOldGatewayBusinessIsolated(t *testing.T) {
 	}
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('rebind-a') RETURNING id::text`).Scan(&aID))
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('rebind-b') RETURNING id::text`).Scan(&bID))
-	defer func() { _, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text IN ($1,$2)`, aID, bID) }()
+	defer func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text=$1`, oldDevice)
+		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text=$1 OR canteen_id::text=$2`, gID, bDept)
+		_, _ = db.ExecContext(ctx, `DELETE FROM canteens WHERE id::text IN ($1,$2)`, aDept, bDept)
+		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text IN ($1,$2)`, aID, bID)
+	}()
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,'a') RETURNING id::text`, aID).Scan(&aDept))
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,'b') RETURNING id::text`, bID).Scan(&bDept))
-	must(db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES('rebind-physical',$1::uuid,'key','online') RETURNING id::text`, aDept).Scan(&gID))
+	physicalID := "rebind-" + aID
+	must(db.QueryRowContext(ctx, `INSERT INTO gateways(gateway_id,canteen_id,public_key,status) VALUES($2,$1::uuid,'key','online') RETURNING id::text`, aDept, physicalID).Scan(&gID))
 	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name) VALUES($1::uuid,'old-device') RETURNING id::text`, gID).Scan(&oldDevice))
 	app := &app{db: db, memory: map[string]*Gateway{}, operatorTokens: map[string]loginSession{}}
-	if _, err = app.bind(context.WithValue(ctx, principalKey{}, loginSession{}), "rebind-physical", bindRequest{CanteenID: bDept, Name: "new"}); err != nil {
+	if _, err = app.bind(context.WithValue(ctx, principalKey{}, loginSession{}), physicalID, bindRequest{CanteenID: bDept, Name: "new"}); err != nil {
 		t.Fatal(err)
 	}
 	var newID string
-	must(db.QueryRowContext(ctx, `SELECT id::text FROM gateways WHERE gateway_id='rebind-physical'`).Scan(&newID))
+	must(db.QueryRowContext(ctx, `SELECT id::text FROM gateways WHERE gateway_id=$1`, physicalID).Scan(&newID))
 	var newDevices, oldDevices int
 	must(db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE gateway_id::text=$1`, newID).Scan(&newDevices))
 	must(db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE gateway_id::text=$1`, gID).Scan(&oldDevices))
@@ -115,7 +121,7 @@ func TestCrossOrganizationBindKeepsOldGatewayBusinessIsolated(t *testing.T) {
 	// The current physical row is bound to B, so restore by its physical ID must not reclaim it.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	app.tenantGatewayRestore(w, r, "rebind-physical")
+	app.tenantGatewayRestore(w, r, physicalID)
 	if w.Code == http.StatusOK {
 		t.Fatal("restore reclaimed cross-org rebind")
 	}

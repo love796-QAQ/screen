@@ -96,6 +96,9 @@ func (a *app) dialSessionTarget(ctx context.Context, s *remoteSession) (net.Conn
 	if r.grant.Site == 0 && headscaleUserspaceEnabled() && a.headscaleLocalReadyAddress(r.grant) != r.destination.Addr() {
 		return nil, errors.New("Headscale listener unavailable")
 	}
+	if a.browserDial != nil {
+		return a.browserDial(ctx, r)
+	}
 	return dialMeshBound(ctx, r.source, r.destination)
 }
 

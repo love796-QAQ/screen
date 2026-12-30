@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"unicode"
@@ -66,35 +67,37 @@ func (a *app) tenantMyRoleSummary(w http.ResponseWriter, r *http.Request, organi
 		jsonOut(w, map[string]any{"platformAdmin": true, "roles": []map[string]string{}})
 		return
 	}
-	var member bool
-	if err := a.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM organization_memberships m JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL)`, p.UserID, organizationID).Scan(&member); err != nil {
-		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !member {
+	// Report granted action/scope pairs together. A department restriction
+	// continues to cap organization-wide grants; this is not a target ACL.
+	var roles, grants, roots json.RawMessage
+	var department string
+	err := a.db.QueryRowContext(r.Context(), `
+ WITH member AS (
+    SELECT m.id,m.school_id,m.department_id,m.access_department_ids
+    FROM organization_memberships m
+    JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL
+    JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL AND u.auth_version=$3
+    WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL
+ ), active_roles AS (
+    SELECT r.id,r.name,COALESCE(r.system_key,'') AS key FROM member m
+    JOIN organization_membership_roles mr ON mr.membership_id=m.id
+    JOIN organization_roles r ON r.id=mr.role_id AND r.school_id=m.school_id AND r.state='active' AND r.deleted_at IS NULL
+ ), grants AS (
+    SELECT DISTINCT p.action,p.scope FROM active_roles r JOIN organization_role_permissions p ON p.role_id=r.id
+ )
+ SELECT COALESCE((SELECT json_agg(json_build_object('id',id,'name',name,'systemKey',key) ORDER BY name,id) FROM active_roles),'[]'),
+ COALESCE((SELECT json_agg(g ORDER BY action,scope) FROM grants g),'[]'),
+ COALESCE(department_id::text,''),COALESCE(to_json(access_department_ids),'null'::json)
+ FROM member`, p.UserID, organizationID, p.Version).Scan(&roles, &grants, &department, &roots)
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "organization membership required", http.StatusForbidden)
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT ro.id::text,ro.name,COALESCE(ro.system_key,'') FROM organization_memberships m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles ro ON ro.id=mr.role_id AND ro.deleted_at IS NULL JOIN schools s ON s.id=m.school_id AND s.deleted_at IS NULL AND s.suspended_at IS NULL JOIN users u ON u.id=m.user_id AND NOT u.disabled AND u.deleted_at IS NULL WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL ORDER BY ro.name,ro.id`, p.UserID, organizationID)
 	if err != nil {
-		http.Error(w, "role summary unavailable", http.StatusServiceUnavailable)
+		managementQueryError(w, err)
 		return
 	}
-	defer rows.Close()
-	roles := []map[string]string{}
-	for rows.Next() {
-		var id, name, key string
-		if err := rows.Scan(&id, &name, &key); err != nil {
-			http.Error(w, "role summary unavailable", http.StatusInternalServerError)
-			return
-		}
-		roles = append(roles, map[string]string{"id": id, "name": name, "systemKey": key})
-	}
-	if err := rows.Err(); err != nil {
-		http.Error(w, "role summary unavailable", http.StatusInternalServerError)
-		return
-	}
-	jsonOut(w, map[string]any{"platformAdmin": false, "roles": roles})
+	jsonOut(w, map[string]any{"platformAdmin": false, "roles": roles, "permissionGrants": grants, "departmentId": department, "accessDepartmentIds": roots})
 }
 
 // tenantCreateMemberAccount creates a fresh global operator and its first

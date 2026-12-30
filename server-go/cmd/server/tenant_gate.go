@@ -151,6 +151,11 @@ func (a *app) tenantSessionBusinessAllowed(ctx context.Context, userID, sessionI
 	if err != nil {
 		return false, err
 	}
+	return a.tenantSessionTargetAllowed(ctx, userID, owner, deviceID, gatewayID, purpose, host, action)
+}
+
+func (a *app) tenantSessionTargetAllowed(ctx context.Context, userID, owner, deviceID, gatewayID, purpose, host, action string) (bool, error) {
+	var err error
 	if owner == "" || owner != userID {
 		return false, nil
 	}
@@ -216,28 +221,6 @@ func (a *app) revokeUnauthorizedOrganizationSessions(ctx context.Context, organi
 		}
 	}
 	return nil
-}
-
-// tenantHistoricalAuditAllowed intentionally does not require the historical
-// school or department to remain active.  Audit rows carry their original
-// school/canteen snapshot, so a soft delete cannot make an operator lose the
-// evidence they were entitled to read, nor can a later gateway rebind move it.
-func (a *app) tenantHistoricalAuditAllowed(ctx context.Context, userID, organizationID, departmentID string) (bool, error) {
-	if a.db == nil || userID == "" || organizationID == "" {
-		return false, nil
-	}
-	var allowed bool
-	err := a.db.QueryRowContext(ctx, `WITH member AS (
- SELECT m.id,m.school_id,m.department_id,m.access_department_ids FROM organization_memberships m JOIN users u ON u.id=m.user_id
- WHERE m.user_id::text=$1 AND m.school_id::text=$2 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL
-), platform AS (SELECT EXISTS(SELECT 1 FROM users WHERE id::text=$1 AND platform_admin AND NOT disabled AND deleted_at IS NULL) ok),
-org_admin AS (SELECT EXISTS(SELECT 1 FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id WHERE m.access_department_ids IS NULL AND r.school_id=m.school_id AND r.system_key='org_admin' AND r.state='active' AND r.deleted_at IS NULL) ok),
-grants AS (SELECT p.scope,m.school_id,m.department_id,m.access_department_ids FROM member m JOIN organization_membership_roles mr ON mr.membership_id=m.id JOIN organization_roles r ON r.id=mr.role_id AND r.school_id::text=$2 AND r.state='active' AND r.deleted_at IS NULL JOIN organization_role_permissions p ON p.role_id=r.id AND p.action='audit.read')
-SELECT (SELECT ok FROM platform) OR (SELECT ok FROM org_admin) OR EXISTS(SELECT 1 FROM grants WHERE tenant_permission_scope_allows(school_id,department_id,access_department_ids,scope,$3))`, userID, organizationID, departmentID).Scan(&allowed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return allowed, err
 }
 
 func (a *app) requireTenantOrganizationAdmin(w http.ResponseWriter, r *http.Request, organizationID string) bool {
