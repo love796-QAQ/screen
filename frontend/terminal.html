@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <title>SSH 终端 · 大屏远程运维平台</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('ops-appearance') || 'auto';
+          if (mode !== 'light' && mode !== 'dark' && mode !== 'auto') mode = 'auto';
+          document.documentElement.dataset.appearance = mode;
+          var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', dark);
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body class="overflow-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/entries/terminal.tsx"></script>
+  </body>
+</html>

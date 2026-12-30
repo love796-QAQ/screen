@@ -1,0 +1,581 @@
+import * as React from 'react';
+import { ArrowUpCircle, Link2, Plus, RefreshCw, Server, Settings, Trash2, Unlink, X } from 'lucide-react';
+import { useOrg } from '@/context/OrgContext';
+import { useToast } from '@/context/ToastContext';
+import { useConfirm } from '@/context/ConfirmContext';
+import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
+import { isValidCIDR } from '@/lib/mesh';
+import type { AgentUpdateStatus, Department, Gateway, GatewayTerminalInfo, GatewayTerminalUpdateStatus } from '@/types/api';
+import { Badge, Card, EmptyState, Spinner } from '@/components/ui/Primitives';
+import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog';
+import { Field, Input, Select } from '@/components/ui/FormControls';
+
+const ACTIVE_APP_UPDATE_STATUSES = new Set([
+  'running',
+  'queued',
+  'checking',
+  'downloading',
+  'installing',
+  'verifying',
+  'recovering',
+  'applying',
+  'rolling_back',
+]);
+
+function CidrChipsInput({
+  values,
+  onChange,
+}: {
+  values: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [draft, setDraft] = React.useState('');
+  const [err, setErr] = React.useState('');
+
+  const add = () => {
+    const v = draft.trim();
+    if (!v) return;
+    if (!isValidCIDR(v)) {
+      setErr('请输入合法的 IPv4/IPv6 CIDR 网段（如 192.168.1.0/24）');
+      return;
+    }
+    if (!values.includes(v)) onChange([...values, v]);
+    setDraft('');
+    setErr('');
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <Input
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setErr('');
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              add();
+            }
+          }}
+          placeholder="如 192.168.1.0/24，回车添加"
+          className="tabular-mono"
+        />
+        <Button type="button" variant="secondary" size="sm" onClick={add} className="h-9 shrink-0">
+          <Plus className="h-3.5 w-3.5" />
+          添加
+        </Button>
+      </div>
+      {err && <p className="text-[11px] text-rose-600 dark:text-rose-400">{err}</p>}
+      {values.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {values.map((cidr) => (
+            <span
+              key={cidr}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 tabular-mono text-xs"
+            >
+              {cidr}
+              <button
+                type="button"
+                aria-label={`移除 ${cidr}`}
+                onClick={() => onChange(values.filter((v) => v !== cidr))}
+                className="text-[var(--text-muted)] hover:text-rose-600 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [termInfo, setTermInfo] = React.useState<GatewayTerminalInfo | null>(null);
+  const [appStatus, setAppStatus] = React.useState<GatewayTerminalUpdateStatus | null>(null);
+  const [appBusy, setAppBusy] = React.useState(false);
+
+  const [agentStatus, setAgentStatus] = React.useState<AgentUpdateStatus | null>(null);
+  const [agentBusy, setAgentBusy] = React.useState(false);
+
+  const online = gateway.status === 'online' || Boolean(gateway.connected);
+
+  const pollAppUpdate = React.useCallback(async () => {
+    const deadline = Date.now() + 20 * 60 * 1000;
+    setAppBusy(true);
+    try {
+      while (Date.now() < deadline) {
+        const res = await apiJSON<GatewayTerminalUpdateStatus>(
+          `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates`,
+          { timeoutMs: 8000 },
+        );
+        setAppStatus(res);
+        if (!res.status || !ACTIVE_APP_UPDATE_STATUSES.has(res.status)) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    } catch (err) {
+      toast.error(getErrorMessage(err, '读取应用更新状态失败'));
+    } finally {
+      setAppBusy(false);
+    }
+  }, [gateway.gatewayId, toast]);
+
+  const checkAppUpdate = async () => {
+    setAppBusy(true);
+    try {
+      const [info] = await Promise.allSettled([
+        apiJSON<GatewayTerminalInfo>(
+          `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/info`,
+          { timeoutMs: 35_000 },
+        ),
+      ]);
+      if (info.status === 'fulfilled') setTermInfo(info.value);
+      await apiJSON(
+        `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates/check`,
+        { method: 'POST', json: {} },
+      );
+      const st = await apiJSON<GatewayTerminalUpdateStatus>(
+        `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates`,
+        { timeoutMs: 8000 },
+      );
+      setAppStatus(st);
+      if (st.available) toast.info(`发现新版本：v${st.availableVersion}`);
+      else toast.success('当前大屏应用已是最新版本');
+    } catch (err) {
+      toast.error(getErrorMessage(err, '检查应用更新失败'));
+    } finally {
+      setAppBusy(false);
+    }
+  };
+
+  const startAppUpdate = async () => {
+    if (!appStatus?.availableVersion) return;
+    const ok = await confirm({
+      title: '远程升级大屏应用',
+      message: `确定将网关「${gateway.name || gateway.gatewayId}」的大屏应用升级至 v${appStatus.availableVersion}？升级过程中大屏可能会短暂重启。`,
+      confirmLabel: '开始升级',
+    });
+    if (!ok) return;
+    try {
+      await apiJSON(
+        `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates/start`,
+        { method: 'POST', json: { version: appStatus.availableVersion } },
+      );
+      toast.info('已启动远程升级');
+      void pollAppUpdate();
+    } catch (err) {
+      toast.error(getErrorMessage(err, '启动升级失败'));
+    }
+  };
+
+  const checkAgentUpdate = async () => {
+    setAgentBusy(true);
+    try {
+      const res = await apiJSON<AgentUpdateStatus>(
+        `/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`,
+      );
+      setAgentStatus(res);
+    } catch (err) {
+      toast.error(getErrorMessage(err, '检查 Agent 版本失败'));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const startAgentUpdate = async () => {
+    if (!agentStatus?.id) return;
+    const ok = await confirm({
+      title: '独立升级网关 Agent',
+      message: `确定将「${gateway.name || gateway.gatewayId}」的 Agent 升级至 v${agentStatus.latest}？`,
+      confirmLabel: '开始升级',
+    });
+    if (!ok) return;
+    setAgentBusy(true);
+    try {
+      await apiJSON(`/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`, {
+        method: 'POST',
+        json: { id: agentStatus.id },
+      });
+      toast.info('已提交 Agent 独立升级任务');
+      const prevVersion = agentStatus.version;
+      for (let i = 0; i < 405; i++) {
+        await new Promise((r) => setTimeout(r, i < 10 ? 3000 : 5000));
+        try {
+          const st = await apiJSON<AgentUpdateStatus>(
+            `/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`,
+          );
+          setAgentStatus(st);
+          if (st.result !== 'running' && (st.version !== prevVersion || st.result)) break;
+        } catch {
+          // gateway briefly restarts
+        }
+      }
+    } catch (err) {
+      toast.error(getErrorMessage(err, '升级 Agent 失败'));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  if (!online) return null;
+
+  return (
+    <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2 text-xs">
+      <div className="rounded-lg bg-[var(--bg-surface-subtle)]/50 p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium text-[var(--text-secondary)]">大屏应用更新</span>
+          <span className="tabular-mono text-[11px] text-[var(--text-muted)]">
+            v{termInfo?.terminalVersion || termInfo?.version || appStatus?.currentVersion || gateway.appVersion || '—'}
+          </span>
+        </div>
+        {appStatus?.message && <div className="text-[11px] text-[var(--text-muted)]">{appStatus.message}</div>}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="xs" variant="secondary" loading={appBusy} onClick={() => void checkAppUpdate()}>
+            检查更新
+          </Button>
+          {appStatus?.available && appStatus.availableVersion && (
+            <Button size="xs" variant="primary" disabled={appBusy} onClick={() => void startAppUpdate()}>
+              <ArrowUpCircle className="h-3 w-3" />
+              升级至 v{appStatus.availableVersion}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-lg bg-[var(--bg-surface-subtle)]/50 p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium text-[var(--text-secondary)]">网关 Agent 更新</span>
+          <span className="tabular-mono text-[11px] text-[var(--text-muted)]">
+            v{agentStatus?.version || gateway.agentVersion || '—'}
+          </span>
+        </div>
+        {agentStatus?.result && (
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <Badge
+              tone={
+                agentStatus.result === 'installed'
+                  ? 'success'
+                  : agentStatus.result === 'running'
+                    ? 'info'
+                    : 'danger'
+              }
+            >
+              {agentStatus.result === 'installed'
+                ? '已安装'
+                : agentStatus.result === 'rolled-back'
+                  ? '已回滚'
+                  : agentStatus.result === 'running'
+                    ? '升级中'
+                    : '失败'}
+            </Badge>
+            {agentStatus.message && <span className="text-[var(--text-muted)] truncate">{agentStatus.message}</span>}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="xs" variant="secondary" loading={agentBusy} onClick={() => void checkAgentUpdate()}>
+            检查 Agent 版本
+          </Button>
+          {agentStatus?.available && agentStatus.supported !== false && (
+            <Button size="xs" variant="primary" disabled={agentBusy} onClick={() => void startAgentUpdate()}>
+              <ArrowUpCircle className="h-3 w-3" />
+              独立升级 v{agentStatus.latest}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PlatformGatewaysTab() {
+  const { organizations, refreshAll } = useOrg();
+  const toast = useToast();
+  const confirm = useConfirm();
+
+  const [rows, setRows] = React.useState<Gateway[]>([]);
+  const [loading, setLoading] = React.useState(false);
+
+  const [modal, setModal] = React.useState<{ mode: 'bind' | 'settings'; gw: Gateway } | null>(null);
+  const [orgId, setOrgId] = React.useState('');
+  const [depts, setDepts] = React.useState<Department[]>([]);
+  const [deptId, setDeptId] = React.useState('');
+  const [name, setName] = React.useState('');
+  const [cidrs, setCidrs] = React.useState<string[]>([]);
+  const [saving, setSaving] = React.useState(false);
+
+  const load = React.useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [boundRes, pendingRes] = await Promise.allSettled([
+        apiJSON<Gateway[]>('/api/v1/gateways'),
+        apiJSON<Gateway[]>('/api/v1/gateways/pending'),
+      ]);
+      const map = new Map<string, Gateway>();
+      if (boundRes.status === 'fulfilled') {
+        for (const g of unwrapList(boundRes.value)) map.set(g.gatewayId, g);
+      }
+      if (pendingRes.status === 'fulfilled') {
+        for (const g of unwrapList(pendingRes.value)) {
+          if (!map.has(g.gatewayId)) map.set(g.gatewayId, g);
+        }
+      }
+      setRows([...map.values()]);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load(false);
+    const id = window.setInterval(() => {
+      if (!document.hidden && !modal) void load(true);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [load, modal]);
+
+  const loadDepts = async (targetOrgId: string) => {
+    if (!targetOrgId) {
+      setDepts([]);
+      return;
+    }
+    try {
+      const res = await apiJSON<Department[] | { items?: Department[] }>(
+        `/api/v1/organizations/${encodeURIComponent(targetOrgId)}/departments`,
+      );
+      const list = unwrapList(res).filter((d) => d.state !== 'disabled' && d.state !== 'trashed');
+      setDepts(list);
+    } catch {
+      setDepts([]);
+    }
+  };
+
+  const openBind = (gw: Gateway) => {
+    const initialOrg = organizations[0]?.id || '';
+    setOrgId(initialOrg);
+    setDeptId('');
+    setName(gw.name || gw.hostname || gw.gatewayId);
+    setCidrs(gw.reportedLanCidr ? [gw.reportedLanCidr] : gw.allowedNetworks || []);
+    setModal({ mode: 'bind', gw });
+    void loadDepts(initialOrg);
+  };
+
+  const openSettings = (gw: Gateway) => {
+    const initialOrg = gw.organizationId || gw.schoolId || organizations[0]?.id || '';
+    setOrgId(initialOrg);
+    setDeptId(gw.canteenId || gw.departmentId || '');
+    setName(gw.name || gw.gatewayId);
+    setCidrs(gw.allowedNetworks || []);
+    setModal({ mode: 'settings', gw });
+    void loadDepts(initialOrg);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modal || !orgId || !deptId || !name.trim()) {
+      toast.warning('请完整填写组织、部门与网关名称');
+      return;
+    }
+    setSaving(true);
+    try {
+      const body = {
+        organizationId: orgId,
+        departmentId: deptId,
+        canteenId: deptId,
+        name: name.trim(),
+        allowedNetworks: cidrs,
+      };
+      if (modal.mode === 'bind') {
+        await apiJSON(`/api/v1/gateways/${encodeURIComponent(modal.gw.gatewayId)}/bind`, {
+          method: 'POST',
+          json: body,
+        });
+        toast.success('网关绑定成功');
+      } else {
+        await apiJSON(`/api/v1/gateways/${encodeURIComponent(modal.gw.gatewayId)}/settings`, {
+          method: 'PUT',
+          json: body,
+        });
+        toast.success('网关设置已保存');
+      }
+      setModal(null);
+      await load();
+      await refreshAll();
+    } catch (err) {
+      toast.error(getErrorMessage(err, '保存网关失败'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUnbind = async (gw: Gateway) => {
+    const ok = await confirm({
+      title: '解除网关绑定',
+      message: `确定解除网关「${gw.name || gw.gatewayId}」与当前部门的绑定关系？解除后将回到待绑定列表。`,
+      confirmLabel: '确认解绑',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiJSON(`/api/v1/gateways/${encodeURIComponent(gw.gatewayId)}/unbind`, { method: 'POST', json: {} });
+      toast.success('已解除绑定');
+      await load();
+      await refreshAll();
+    } catch (err) {
+      toast.error(getErrorMessage(err, '解绑失败'));
+    }
+  };
+
+  const handleDelete = async (gw: Gateway) => {
+    const ok = await confirm({
+      title: '删除未绑定网关',
+      message: `确定删除网关「${gw.gatewayId}」？`,
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiJSON(`/api/v1/gateways/${encodeURIComponent(gw.gatewayId)}`, { method: 'DELETE' });
+      toast.success('已删除网关');
+      await load();
+    } catch (err) {
+      toast.error(getErrorMessage(err, '删除失败'));
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">网关管理与远程升级</h3>
+          <p className="text-xs text-[var(--text-muted)]">管理已绑定及待绑定的边缘网关，支持应用与 Agent 独立升级</p>
+        </div>
+        <Button size="sm" variant="secondary" loading={loading} onClick={() => void load()}>
+          <RefreshCw className="h-3.5 w-3.5" />
+          刷新
+        </Button>
+      </div>
+
+      {rows.length === 0 ? (
+        <Card>
+          <EmptyState icon={<Server className="h-5 w-5" />} title={loading ? '正在加载网关…' : '暂无网关节点'} />
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 gap-3">
+          {rows.map((gw) => {
+            const bound = Boolean(gw.canteenId || gw.departmentId);
+            const online = gw.status === 'online' || Boolean(gw.connected);
+            return (
+              <Card key={gw.gatewayId} className="p-4 space-y-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-[var(--text-primary)] break-words">
+                        {gw.name || gw.gatewayId}
+                      </span>
+                      <Badge tone={online ? 'success' : 'danger'} dot>
+                        {online ? '在线' : '离线'}
+                      </Badge>
+                      <Badge tone={bound ? 'info' : 'warning'}>{bound ? '已绑定' : '待绑定'}</Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] tabular-mono">
+                      <span>{gw.gatewayId}</span>
+                      {gw.lanIp && <span>LAN {gw.lanIp}</span>}
+                      {gw.agentVersion && <span>Agent v{gw.agentVersion}</span>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {bound ? (
+                      <>
+                        <Button size="xs" variant="secondary" onClick={() => openSettings(gw)}>
+                          <Settings className="h-3 w-3" />
+                          设置
+                        </Button>
+                        <Button size="xs" variant="danger-ghost" onClick={() => void handleUnbind(gw)}>
+                          <Unlink className="h-3 w-3" />
+                          解除绑定
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button size="xs" variant="primary" onClick={() => openBind(gw)}>
+                          <Link2 className="h-3 w-3" />
+                          绑定到组织
+                        </Button>
+                        <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(gw)}>
+                          <Trash2 className="h-3 w-3" />
+                          删除
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {bound && <GatewayUpdatePanel gateway={gw} />}
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <Dialog
+        open={Boolean(modal)}
+        onClose={() => setModal(null)}
+        dismissible={!saving}
+        size="md"
+        title={modal?.mode === 'bind' ? '绑定网关' : '网关设置'}
+        description={modal?.gw.gatewayId}
+        footer={
+          <>
+            <Button variant="secondary" disabled={saving} onClick={() => setModal(null)}>
+              取消
+            </Button>
+            <Button variant="primary" loading={saving} type="submit" form="gwBindForm">
+              保存
+            </Button>
+          </>
+        }
+      >
+        <form id="gwBindForm" onSubmit={handleSave} className="space-y-4">
+          <Field label="所属组织" required>
+            <Select
+              value={orgId}
+              disabled={modal?.mode === 'settings'}
+              onChange={(e) => {
+                setOrgId(e.target.value);
+                setDeptId('');
+                void loadDepts(e.target.value);
+              }}
+            >
+              <option value="">请选择组织…</option>
+              {organizations.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="所属部门" required>
+            <Select value={deptId} onChange={(e) => setDeptId(e.target.value)} required>
+              <option value="">请选择部门…</option>
+              {depts.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="网关名称" required>
+            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+          </Field>
+          <Field label="允许访问网段 (CIDR)">
+            <CidrChipsInput values={cidrs} onChange={setCidrs} />
+          </Field>
+        </form>
+      </Dialog>
+    </div>
+  );
+}

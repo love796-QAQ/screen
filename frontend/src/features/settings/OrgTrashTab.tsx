@@ -1,0 +1,190 @@
+import * as React from 'react';
+import { RotateCcw, Trash2 } from 'lucide-react';
+import { useAuth } from '@/context/AuthContext';
+import { useOrg } from '@/context/OrgContext';
+import { useToast } from '@/context/ToastContext';
+import { useConfirm } from '@/context/ConfirmContext';
+import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
+import { formatDateTime } from '@/lib/time';
+import type { TrashItem } from '@/types/api';
+import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
+import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/FormControls';
+
+function itemKey(item: TrashItem): string {
+  return `${item.kind || 'department'}:${item.id || item.gatewayId || ''}`;
+}
+
+export function OrgTrashTab() {
+  const { isPlatformAdmin } = useAuth();
+  const { activeOrgId, refreshAll } = useOrg();
+  const toast = useToast();
+  const confirm = useConfirm();
+
+  const [items, setItems] = React.useState<TrashItem[]>([]);
+  const [selected, setSelected] = React.useState<Set<string>>(new Set());
+  const [loading, setLoading] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    if (!activeOrgId) return;
+    setLoading(true);
+    setSelected(new Set());
+    try {
+      const [dRes, gRes] = await Promise.allSettled([
+        apiJSON<TrashItem[] | { items?: TrashItem[] }>(
+          `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash?kind=department`,
+        ),
+        apiJSON<TrashItem[] | { items?: TrashItem[] }>(
+          `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash?kind=gateway`,
+        ),
+      ]);
+      const combined: TrashItem[] = [];
+      if (dRes.status === 'fulfilled') {
+        combined.push(...unwrapList(dRes.value).map((x) => ({ ...x, kind: x.kind || 'department' })));
+      }
+      if (gRes.status === 'fulfilled') {
+        combined.push(...unwrapList(gRes.value).map((x) => ({ ...x, kind: x.kind || 'gateway' })));
+      }
+      setItems(combined);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeOrgId]);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  const act = async (list: TrashItem[], op: 'restore' | 'purge') => {
+    if (!activeOrgId || list.length === 0) return;
+    const ok = await confirm({
+      title: op === 'restore' ? '恢复回收站项目' : '彻底删除项目',
+      message:
+        op === 'restore'
+          ? `确定恢复所选 ${list.length} 项记录？`
+          : `彻底删除后无法恢复，确定删除所选 ${list.length} 项记录？`,
+      confirmLabel: op === 'restore' ? '确认恢复' : '彻底删除',
+      danger: op === 'purge',
+    });
+    if (!ok) return;
+    let success = 0;
+    for (const item of list) {
+      const id = item.id || item.gatewayId || '';
+      const kind = item.kind || 'department';
+      try {
+        if (op === 'restore') {
+          await apiJSON(
+            `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/restore`,
+            { method: 'POST' },
+          );
+        } else {
+          await apiJSON(
+            `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/purge`,
+            { method: 'DELETE' },
+          );
+        }
+        success++;
+      } catch (err) {
+        toast.error(`${item.name || id}: ${getErrorMessage(err)}`);
+      }
+    }
+    if (success > 0) {
+      toast.success(`已${op === 'restore' ? '恢复' : '彻底删除'} ${success} 项`);
+      await load();
+      await refreshAll();
+    }
+  };
+
+  const selectedItems = items.filter((i) => selected.has(itemKey(i)));
+  const allSelected = items.length > 0 && selectedItems.length === items.length;
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">组织回收站</h3>
+          <p className="text-xs text-[var(--text-muted)]">已删除的部门与网关，支持恢复或彻底清除</p>
+        </div>
+        {isPlatformAdmin && selectedItems.length > 0 && (
+          <div className="flex items-center gap-2">
+            <Button size="xs" variant="secondary" onClick={() => void act(selectedItems, 'restore')}>
+              <RotateCcw className="h-3 w-3" />
+              恢复所选 ({selectedItems.length})
+            </Button>
+            <Button size="xs" variant="danger" onClick={() => void act(selectedItems, 'purge')}>
+              <Trash2 className="h-3 w-3" />
+              彻底删除 ({selectedItems.length})
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <EmptyState
+          icon={<Trash2 className="h-5 w-5" />}
+          title={loading ? '正在加载回收站…' : '回收站为空'}
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                <th className="w-10 px-4 py-3">
+                  <Checkbox
+                    checked={allSelected}
+                    onChange={(c) => setSelected(c ? new Set(items.map(itemKey)) : new Set())}
+                  />
+                </th>
+                <th className="px-4 py-3 font-medium">名称</th>
+                <th className="px-4 py-3 font-medium">类型</th>
+                <th className="px-4 py-3 font-medium">删除时间</th>
+                <th className="px-4 py-3 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {items.map((item) => {
+                const k = itemKey(item);
+                return (
+                  <tr key={k} className="hover:bg-[var(--bg-hover)]/40">
+                    <td className="px-4 py-3">
+                      <Checkbox
+                        checked={selected.has(k)}
+                        onChange={(c) =>
+                          setSelected((prev) => {
+                            const next = new Set(prev);
+                            if (c) next.add(k);
+                            else next.delete(k);
+                            return next;
+                          })
+                        }
+                      />
+                    </td>
+                    <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || item.id || item.gatewayId}</td>
+                    <td className="px-4 py-3">
+                      <Badge tone={item.kind === 'gateway' ? 'info' : 'neutral'}>
+                        {item.kind === 'gateway' ? '网关' : '部门'}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {isPlatformAdmin && (
+                        <div className="inline-flex items-center gap-1">
+                          <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>
+                            恢复
+                          </Button>
+                          <Button size="xs" variant="danger-ghost" onClick={() => void act([item], 'purge')}>
+                            彻底删除
+                          </Button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}

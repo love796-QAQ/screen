@@ -1,0 +1,296 @@
+import * as React from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiJSON, unwrapList } from '@/lib/api';
+import type { Department, Device, Gateway, HeadscaleClient, Organization } from '@/types/api';
+import { useAuth } from './AuthContext';
+import { ROLE_LABELS } from '@/lib/labels';
+
+const ORG_STORAGE_KEY = 'remote-ops.active-organization';
+const EMPTY_ORGS: Organization[] = [];
+const EMPTY_DEPTS: Department[] = [];
+const EMPTY_GWS: Gateway[] = [];
+const EMPTY_DEVS: Device[] = [];
+const EMPTY_CLIENTS: HeadscaleClient[] = [];
+
+interface OrgContextValue {
+  organizations: Organization[];
+  activeOrgId: string;
+  activeOrg: Organization | null;
+  departments: Department[];
+  gateways: Gateway[];
+  devices: Device[];
+  meshClients: HeadscaleClient[];
+  myRoleLabel: string;
+  orgSwitchNonce: number;
+  loading: boolean;
+  setActiveOrgId: (id: string) => void;
+  refreshAll: () => Promise<void>;
+  refreshGatewaysAndDevices: () => Promise<void>;
+  refreshMeshClients: () => Promise<void>;
+  refreshOrgMeta: () => Promise<void>;
+}
+
+const OrgContext = React.createContext<OrgContextValue | null>(null);
+
+function pickOrgId(orgs: Organization[], current: string): string {
+  if (current && orgs.some((o) => o.id === current)) return current;
+  const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+  const urlOrg = new URLSearchParams(hashQuery).get('org');
+  if (urlOrg && orgs.some((o) => o.id === urlOrg)) return urlOrg;
+  try {
+    const saved = localStorage.getItem(ORG_STORAGE_KEY);
+    if (saved && orgs.some((o) => o.id === saved)) return saved;
+  } catch {
+    // ignore
+  }
+  const active = orgs.find((o) => o.active);
+  return active?.id || orgs[0]?.id || '';
+}
+
+export function OrgProvider({ children }: { children: React.ReactNode }) {
+  const { identity, isPlatformAdmin, authState } = useAuth();
+  const qc = useQueryClient();
+  const userKey = identity?.id || identity?.userId || identity?.username || '';
+  const enabled = Boolean(authState.token && userKey);
+
+  const [selectedOrgId, setSelectedOrgId] = React.useState<string>('');
+  const [orgSwitchNonce, setOrgSwitchNonce] = React.useState(0);
+
+  // Reset selectedOrgId when logged out
+  React.useEffect(() => {
+    if (!enabled) {
+      setSelectedOrgId('');
+    }
+  }, [enabled]);
+
+  // 1. Organization directory
+  const orgDirQuery = useQuery({
+    queryKey: ['org-directory', userKey],
+    enabled,
+    queryFn: async ({ signal }) => {
+      try {
+        const data = await apiJSON<Organization[] | { items?: Organization[] }>('/api/v1/organization-directory', {
+          signal,
+        });
+        return unwrapList(data);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        try {
+          const legacy = await apiJSON<Organization[]>('/api/v1/schools', { signal });
+          return unwrapList(legacy);
+        } catch (legacyErr) {
+          if (legacyErr instanceof DOMException && legacyErr.name === 'AbortError') throw legacyErr;
+          return [];
+        }
+      }
+    },
+  });
+
+  const organizations = orgDirQuery.data ?? EMPTY_ORGS;
+
+  // Derive effective activeOrgId cleanly without effect loops
+  const activeOrgId = React.useMemo(() => {
+    if (!enabled || organizations.length === 0) return '';
+    return pickOrgId(organizations, selectedOrgId);
+  }, [enabled, organizations, selectedOrgId]);
+
+  React.useEffect(() => {
+    if (activeOrgId) {
+      try {
+        localStorage.setItem(ORG_STORAGE_KEY, activeOrgId);
+      } catch {
+        // ignore
+      }
+    }
+  }, [activeOrgId]);
+
+  // 2. Departments (org-scoped)
+  const deptQuery = useQuery({
+    queryKey: ['org', userKey, activeOrgId, 'departments'],
+    enabled: enabled && Boolean(activeOrgId),
+    queryFn: async ({ signal }) => {
+      try {
+        const data = await apiJSON<Department[] | { items?: Department[] }>(
+          `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/departments`,
+          { signal },
+        );
+        return unwrapList(data);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        try {
+          const legacy = await apiJSON<Department[]>('/api/v1/canteens', { signal });
+          return unwrapList(legacy);
+        } catch (legacyErr) {
+          if (legacyErr instanceof DOMException && legacyErr.name === 'AbortError') throw legacyErr;
+          return [];
+        }
+      }
+    },
+  });
+
+  // 3. My role summary (non-platform admins)
+  const roleQuery = useQuery({
+    queryKey: ['org', userKey, activeOrgId, 'my-role'],
+    enabled: enabled && Boolean(activeOrgId) && !isPlatformAdmin,
+    queryFn: async ({ signal }) => {
+      const data = await apiJSON<{ roles?: Array<{ systemKey?: string; name?: string }> }>(
+        `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/my-role-summary`,
+        { signal },
+      );
+      return data?.roles ?? [];
+    },
+  });
+
+  // 4. Gateways (org-scoped cache key so org switch cancels stale in-flight requests)
+  const gatewaysQuery = useQuery({
+    queryKey: ['org', userKey, activeOrgId, 'gateways'],
+    enabled: enabled && Boolean(activeOrgId || !orgDirQuery.isLoading),
+    queryFn: async ({ signal }) => {
+      const data = await apiJSON<Gateway[]>('/api/v1/gateways', { signal });
+      return unwrapList(data);
+    },
+  });
+
+  // 5. Devices
+  const devicesQuery = useQuery({
+    queryKey: ['org', userKey, activeOrgId, 'devices'],
+    enabled: enabled && Boolean(activeOrgId || !orgDirQuery.isLoading),
+    queryFn: async ({ signal }) => {
+      const data = await apiJSON<Device[]>('/api/v1/devices', { signal });
+      return unwrapList(data);
+    },
+  });
+
+  // 6. My mesh clients
+  const meshClientsQuery = useQuery({
+    queryKey: ['me', userKey, 'mesh-clients'],
+    enabled,
+    queryFn: async ({ signal }) => {
+      try {
+        const res = await apiJSON<{ clients?: HeadscaleClient[] }>('/api/v1/me/headscale/clients', { signal });
+        return Array.isArray(res?.clients) ? res.clients : [];
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        return [];
+      }
+    },
+  });
+
+  const departments = deptQuery.data ?? EMPTY_DEPTS;
+  const gateways = gatewaysQuery.data ?? EMPTY_GWS;
+  const devices = devicesQuery.data ?? EMPTY_DEVS;
+  const meshClients = meshClientsQuery.data ?? EMPTY_CLIENTS;
+
+  const myRoleLabel = React.useMemo(() => {
+    if (isPlatformAdmin) return '管理员';
+    const roles = roleQuery.data;
+    if (roles && roles.length > 0) {
+      const joined = roles
+        .map((r) => (r.systemKey && ROLE_LABELS[r.systemKey]) || r.name || '')
+        .filter(Boolean)
+        .join('、');
+      if (joined) return joined;
+    }
+    return identity?.role === 'admin' ? '管理员' : '运维人员';
+  }, [isPlatformAdmin, roleQuery.data, identity?.role]);
+
+  const setActiveOrgId = React.useCallback(
+    (nextId: string) => {
+      if (!nextId || nextId === activeOrgId) return;
+      if (activeOrgId) {
+        void qc.cancelQueries({ queryKey: ['org', userKey, activeOrgId] });
+      }
+      setSelectedOrgId(nextId);
+      setOrgSwitchNonce((n) => n + 1);
+      try {
+        localStorage.setItem(ORG_STORAGE_KEY, nextId);
+      } catch {
+        // ignore
+      }
+    },
+    [activeOrgId, qc, userKey],
+  );
+
+  const refreshMeshClients = React.useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: ['me', userKey, 'mesh-clients'] });
+  }, [qc, userKey]);
+
+  const refreshGatewaysAndDevices = React.useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'gateways'] }),
+      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'devices'] }),
+    ]);
+  }, [qc, userKey, activeOrgId]);
+
+  const refreshOrgMeta = React.useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['org-directory', userKey] }),
+      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'departments'] }),
+      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'my-role'] }),
+    ]);
+  }, [qc, userKey, activeOrgId]);
+
+  const refreshAll = React.useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['org-directory', userKey] }),
+      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId] }),
+      qc.invalidateQueries({ queryKey: ['me', userKey, 'mesh-clients'] }),
+    ]);
+  }, [qc, userKey, activeOrgId]);
+
+  const activeOrg = React.useMemo(
+    () => organizations.find((o) => o.id === activeOrgId) || null,
+    [organizations, activeOrgId],
+  );
+
+  const loading =
+    orgDirQuery.isFetching ||
+    deptQuery.isFetching ||
+    gatewaysQuery.isFetching ||
+    devicesQuery.isFetching;
+
+  const value = React.useMemo<OrgContextValue>(
+    () => ({
+      organizations,
+      activeOrgId,
+      activeOrg,
+      departments,
+      gateways,
+      devices,
+      meshClients,
+      myRoleLabel,
+      orgSwitchNonce,
+      loading,
+      setActiveOrgId,
+      refreshAll,
+      refreshGatewaysAndDevices,
+      refreshMeshClients,
+      refreshOrgMeta,
+    }),
+    [
+      organizations,
+      activeOrgId,
+      activeOrg,
+      departments,
+      gateways,
+      devices,
+      meshClients,
+      myRoleLabel,
+      orgSwitchNonce,
+      loading,
+      setActiveOrgId,
+      refreshAll,
+      refreshGatewaysAndDevices,
+      refreshMeshClients,
+      refreshOrgMeta,
+    ],
+  );
+
+  return <OrgContext.Provider value={value}>{children}</OrgContext.Provider>;
+}
+
+export function useOrg(): OrgContextValue {
+  const ctx = React.useContext(OrgContext);
+  if (!ctx) throw new Error('useOrg must be used within OrgProvider');
+  return ctx;
+}
