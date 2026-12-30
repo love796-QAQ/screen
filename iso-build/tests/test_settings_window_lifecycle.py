@@ -21,6 +21,14 @@ spec.loader.exec_module(settings)
 
 
 class SettingsWindowLifecycleTests(unittest.TestCase):
+    def test_settings_icons_render_without_text_fallback(self):
+        for name in settings.CARD_ICON_SVGS:
+            with self.subTest(name=name):
+                icon = settings.make_icon_widget(name, '#0066cc', '?')
+                self.assertIsInstance(icon, Gtk.Image)
+        fallback = settings.make_icon_widget('missing', '#0066cc', '?')
+        self.assertEqual(fallback.get_text(), '?')
+
     def test_network_status_excludes_tailscale_interface(self):
         commands = {
             ("ip", "-o", "-4", "addr", "show", "scope", "global"): (

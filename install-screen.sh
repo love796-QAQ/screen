@@ -57,7 +57,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   xserver-xorg x11-xserver-utils xinit openbox \
-  chromium network-manager dbus-x11 python3-gi gir1.2-gtk-3.0 \
+  chromium network-manager dbus-x11 python3-gi gir1.2-gtk-3.0 librsvg2-common \
   ca-certificates fonts-noto-cjk xclip xdotool imagemagick dnsmasq-base nftables qrencode iproute2 polkitd
 
 systemctl enable NetworkManager
