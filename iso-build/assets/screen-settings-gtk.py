@@ -1170,6 +1170,14 @@ def _command_text(args, *, required=False):
     return result.stdout.strip()
 
 
+def primary_address(interfaces):
+    for info in interfaces.values():
+        addresses = info.get('addresses')
+        if addresses:
+            return addresses[0].split('/', 1)[0]
+    return ''
+
+
 def collect_network_status():
     """Collect compact per-interface IPv4 details for the status dialog."""
     interfaces = {}
@@ -1573,11 +1581,7 @@ class Settings(Gtk.Window):
             gw_version = ''
             try:
                 interfaces, _ = collect_network_status()
-                for info in interfaces.values():
-                    addrs = info.get('addresses') or []
-                    if addrs:
-                        primary_ip = addrs[0].split('/', 1)[0]
-                        break
+                primary_ip = primary_address(interfaces)
             except Exception:
                 pass
             try:
@@ -1740,12 +1744,65 @@ class Settings(Gtk.Window):
         return self.show_child('info_window', lambda: SystemInformationPage(self))
 
 
-class MaintenancePage(SettingsPage):
+class StatusMenu(SettingsPage):
+    def __init__(self):
+        super().__init__()
+        self._status_pills = {}
+        self._status_timer = None
+        self._status_generation = 0
+        self.connect('destroy', self._cancel_status_timer)
+
+    def on_page_shown(self):
+        # Refresh on return from a child, without polling hidden pages.
+        self._cancel_status_timer()
+        self._status_generation += 1
+        self._status_timer = GLib.timeout_add(140, self._schedule_card_status)
+
+    def _cancel_status_timer(self, *_args):
+        if self._status_timer is not None:
+            GLib.source_remove(self._status_timer)
+            self._status_timer = None
+
+    def _schedule_card_status(self):
+        self._status_timer = None
+        generation = self._status_generation
+
+        def worker():
+            results, address = self.read_status()
+            GLib.idle_add(self._apply_card_status, generation, results, address)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _apply_card_status(self, generation, results, address=None):
+        if self._page_destroyed or generation != self._status_generation:
+            return False
+        if address is not None and isinstance(self.route_parent, Settings):
+            label = self.route_parent.header_ip_label
+            label.set_text(address)
+            label.set_visible(bool(address))
+        for pill in self._status_pills.values():
+            pill.hide()
+        for key, label, tone in results:
+            self._set_pill(key, label, tone)
+        return False
+
+    def _set_pill(self, key, label, tone):
+        pill = self._status_pills.get(key)
+        if pill is None or self._page_destroyed:
+            return
+        ctx = pill.get_style_context()
+        for cls in ('ok', 'warn', 'neutral'):
+            ctx.remove_class(cls)
+        ctx.add_class(tone)
+        pill.set_text(label)
+        pill.show()
+
+
+class MaintenancePage(StatusMenu):
     def __init__(self, parent):
         super().__init__()
         self.set_transient_for(parent)
-        self._status_timer = None
-        self._status_pills = {}
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         panel.get_style_context().add_class('dialog-panel'); self.add(panel)
         title = Gtk.Label(label='设备维护'); title.set_xalign(0)
@@ -1785,78 +1842,41 @@ class MaintenancePage(SettingsPage):
             row.pack_start(text, True, True, 0); button.add(row)
             button.connect('clicked', lambda _button, factory=callback: factory().show_all())
             grid.attach(button, index % 2, index // 2, 1, 1)
-        self.connect('destroy', self._cancel_status_timer)
-        self._status_timer = GLib.timeout_add(140, self._schedule_card_status)
 
-    def _cancel_status_timer(self, *_args):
-        if self._status_timer is not None:
-            try:
-                GLib.source_remove(self._status_timer)
-            except Exception:
-                pass
-            self._status_timer = None
-
-    def _set_pill(self, key, label, tone):
-        pill = self._status_pills.get(key)
-        if pill is None or self._page_destroyed:
-            return
-        ctx = pill.get_style_context()
-        for cls in ('ok', 'warn', 'neutral'):
-            ctx.remove_class(cls)
-        ctx.add_class(tone)
-        pill.set_text(label)
-        pill.show()
-
-    def _schedule_card_status(self):
-        self._status_timer = None
-        if self._page_destroyed:
-            return False
-
-        def worker():
-            results = []
-            try:
-                upd = terminal_network_request('updates', timeout=3)
-                if isinstance(upd, dict):
-                    if upd.get('available'):
-                        results.append(('update', '发现新版本', 'ok'))
-                    elif upd.get('status') == 'up-to-date':
-                        results.append(('update', '已是最新', 'neutral'))
-            except Exception:
-                pass
-            try:
-                ag = terminal_network_request('agent', timeout=3)
-                if isinstance(ag, dict):
-                    if not str(ag.get('url') or '').strip():
-                        results.append(('platform', '未配置', 'neutral'))
-                    elif ag.get('connectionStatus') == 'connected':
-                        results.append(('platform', '已连接', 'ok'))
-                    elif ag.get('connectionStatus') == 'disconnected':
-                        results.append(('platform', '未连接', 'warn'))
-                    else:
-                        results.append(('platform', '状态未知', 'neutral'))
-            except Exception:
-                pass
-            try:
-                clk = terminal_network_request('time', timeout=3)
-                if isinstance(clk, dict) and 'ntpSynchronized' in clk:
-                    if clk.get('ntpSynchronized'):
-                        results.append(('info', 'NTP 已同步', 'ok'))
-                    else:
-                        results.append(('info', '未同步', 'neutral'))
-            except Exception:
-                pass
-            if results and not self._page_destroyed:
-                GLib.idle_add(self._apply_card_status, results)
-
-        threading.Thread(target=worker, daemon=True).start()
-        return False
-
-    def _apply_card_status(self, results):
-        if self._page_destroyed:
-            return False
-        for key, label, tone in results:
-            self._set_pill(key, label, tone)
-        return False
+    def read_status(self):
+        results = []
+        try:
+            upd = terminal_network_request('updates', timeout=3)
+            if isinstance(upd, dict):
+                if upd.get('available'):
+                    results.append(('update', '发现新版本', 'ok'))
+                elif upd.get('status') == 'up-to-date':
+                    results.append(('update', '已是最新', 'neutral'))
+        except Exception:
+            pass
+        try:
+            ag = terminal_network_request('agent', timeout=3)
+            if isinstance(ag, dict):
+                if not str(ag.get('url') or '').strip():
+                    results.append(('platform', '未配置', 'neutral'))
+                elif ag.get('connectionStatus') == 'connected':
+                    results.append(('platform', '已连接', 'ok'))
+                elif ag.get('connectionStatus') == 'disconnected':
+                    results.append(('platform', '未连接', 'warn'))
+                else:
+                    results.append(('platform', '状态未知', 'neutral'))
+        except Exception:
+            pass
+        try:
+            clk = terminal_network_request('time', timeout=3)
+            if isinstance(clk, dict) and 'ntpSynchronized' in clk:
+                if clk.get('ntpSynchronized'):
+                    results.append(('info', 'NTP 已同步', 'ok'))
+                else:
+                    results.append(('info', '未同步', 'neutral'))
+        except Exception:
+            pass
+        return results, None
 
 
 class SystemInformationPage(SettingsPage):
@@ -4185,7 +4205,7 @@ class HotspotWindow(SettingsPage):
             self.credentials.hide()
 
 
-class NetworkMenu(SettingsPage):
+class NetworkMenu(StatusMenu):
     def __init__(self, parent=None):
         super().__init__()
         self.wifi_window = self.config_window = self.server_window = self.info_window = self.hotspot_window = self.web_window = None
@@ -4214,8 +4234,6 @@ class NetworkMenu(SettingsPage):
         grid = Gtk.Grid(column_spacing=12, row_spacing=12)
         grid.set_column_homogeneous(True)
         panel.pack_start(grid, False, False, 0)
-        self._status_timer = None
-        self._status_pills = {}
         options = [
             ("status", "↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
             ("wifi", "◎", "连接 Wi‑Fi", "连接无线网络和设置无线参数", self.open_wifi, "green"),
@@ -4264,73 +4282,42 @@ class NetworkMenu(SettingsPage):
         self.connect("key-press-event", self.on_key_press)
         self.connect("delete-event", close_window)
         self.connect("destroy", self.destroy_children)
-        self._status_timer = GLib.timeout_add(140, self._schedule_card_status)
 
-    def _cancel_status_timer(self):
-        if self._status_timer is not None:
-            try:
-                GLib.source_remove(self._status_timer)
-            except Exception:
-                pass
-            self._status_timer = None
-
-    def _set_pill(self, key, label, tone):
-        pill = self._status_pills.get(key)
-        if pill is None or self._page_destroyed:
-            return
-        ctx = pill.get_style_context()
-        for cls in ('ok', 'warn', 'neutral'):
-            ctx.remove_class(cls)
-        ctx.add_class(tone)
-        pill.set_text(label)
-        pill.show()
-
-    def _schedule_card_status(self):
-        self._status_timer = None
-        if self._page_destroyed:
-            return False
-
-        def worker():
-            results = []
-            try:
-                interfaces, _ = collect_network_status()
-                count = len(interfaces)
-                if count > 0:
-                    results.append(('status', '%d 个活动网卡' % count, 'ok'))
+    def read_status(self):
+        results = []
+        address = None
+        try:
+            interfaces, _ = collect_network_status()
+            address = primary_address(interfaces)
+            count = len(interfaces)
+            if count > 0:
+                results.append(('status', '%d 个活动网卡' % count, 'ok'))
+            else:
+                results.append(('status', '未连网', 'neutral'))
+            has_wifi = any(info.get('role') == '已连接 Wi‑Fi' for info in interfaces.values())
+            if has_wifi:
+                results.append(('wifi', '已连接', 'ok'))
+            else:
+                label = '未连接' if wifi_device(check=True) else '未检测到网卡'
+                results.append(('wifi', label, 'neutral'))
+        except Exception:
+            pass
+        try:
+            hs = terminal_network_request('network/hotspot', timeout=3)
+            if isinstance(hs, dict) and not hs.get('changing') and isinstance(hs.get('supported'), bool):
+                if not hs['supported']:
+                    results.append(('hotspot', '不支持', 'neutral'))
+                elif hs.get('active'):
+                    results.append(('hotspot', '已开启', 'warn'))
+                elif hs.get('broadcasting'):
+                    results.append(('hotspot', '恢复中', 'warn'))
                 else:
-                    results.append(('status', '未连网', 'neutral'))
-                has_wifi = any(info.get('role') == '已连接 Wi‑Fi' for info in interfaces.values())
-                results.append(('wifi', '已连接' if has_wifi else '未连接', 'ok' if has_wifi else 'neutral'))
-            except Exception:
-                pass
-            try:
-                hs = terminal_network_request('network/hotspot', timeout=3)
-                if isinstance(hs, dict) and not hs.get('changing') and isinstance(hs.get('supported'), bool):
-                    if not hs['supported']:
-                        results.append(('hotspot', '不支持', 'neutral'))
-                    elif hs.get('active'):
-                        results.append(('hotspot', '已开启', 'warn'))
-                    elif hs.get('broadcasting'):
-                        results.append(('hotspot', '恢复中', 'warn'))
-                    else:
-                        results.append(('hotspot', '已关闭', 'neutral'))
-            except Exception:
-                pass
-            if results and not self._page_destroyed:
-                GLib.idle_add(self._apply_card_status, results)
-
-        threading.Thread(target=worker, daemon=True).start()
-        return False
-
-    def _apply_card_status(self, results):
-        if self._page_destroyed:
-            return False
-        for key, label, tone in results:
-            self._set_pill(key, label, tone)
-        return False
+                    results.append(('hotspot', '已关闭', 'neutral'))
+        except Exception:
+            pass
+        return results, address
 
     def destroy_children(self, *_args):
-        self._cancel_status_timer()
         for child in (self.wifi_window, self.config_window, self.server_window, self.info_window, self.hotspot_window, self.web_window):
             if child is not None:
                 child.destroy()

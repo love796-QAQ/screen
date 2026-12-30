@@ -29,6 +29,30 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
         fallback = settings.make_icon_widget('missing', '#0066cc', '?')
         self.assertEqual(fallback.get_text(), '?')
 
+    def test_network_menu_refreshes_on_return_and_ignores_older_results(self):
+        owner = settings.Settings()
+        try:
+            owner.activate(None, "network")
+            menu = owner.active_page()
+            first = menu._status_generation
+            with patch.object(settings, "collect_network_status", return_value=({}, [])), \
+                    patch.object(settings, "wifi_device", return_value=""), \
+                    patch.object(settings, "terminal_network_request", return_value={}):
+                results, address = menu.read_status()
+            menu._apply_card_status(first, results, address)
+            pill = menu._status_pills["wifi"]
+            self.assertEqual(pill.get_text(), "未检测到网卡")
+            child = settings.InfoWindow(menu, "测试", "test")
+            child.show_all()
+            owner.go_back()
+            self.assertGreater(menu._status_generation, first)
+            menu._apply_card_status(menu._status_generation, [("wifi", "已连接", "ok")], "192.0.2.7")
+            menu._apply_card_status(first, results, address)
+            self.assertEqual(pill.get_text(), "已连接")
+            self.assertEqual(owner.header_ip_label.get_text(), "192.0.2.7")
+        finally:
+            owner.destroy()
+
     def test_network_status_excludes_tailscale_interface(self):
         commands = {
             ("ip", "-o", "-4", "addr", "show", "scope", "global"): (

@@ -1062,6 +1062,8 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
   .wifi-row-actions button { flex: 1; }
   .network-checkpoint-banner .form-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .network-checkpoint-banner .form-actions .primary { grid-column: 1 / -1; }
+  #updatesSection .form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #updateActionStatus { grid-column: 1 / -1; }
   .form-actions button { min-height: 40px; }
   .inline-status { flex-basis: 100%; }
 }
