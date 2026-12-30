@@ -2124,6 +2124,15 @@
     toggle.setAttribute('aria-pressed', String(isDark));
   };
   syncLabel();
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  systemTheme.addEventListener?.('change', (event) => {
+    try {
+      const saved = localStorage.getItem('terminal-control.theme');
+      if (saved === 'light' || saved === 'dark') return;
+    } catch {}
+    root.dataset.theme = event.matches ? 'dark' : 'light';
+    syncLabel();
+  });
   toggle.addEventListener('click', () => {
     const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
     root.dataset.theme = next;

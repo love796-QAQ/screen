@@ -1604,7 +1604,11 @@ class TerminalBrowserTest(unittest.TestCase):
                 self.assertEqual(page.locator('.primary-nav button').count(), 4)
                 self.assertTrue(page.locator('#page-screen .current-card').is_visible())
                 self.assertEqual(page.locator('#currentUrl').text_content(), 'https://example.org')
-                self.assertEqual([label.strip() for label in page.locator('.primary-nav button').all_text_contents()], ['大屏设置', '设备维护', '网络设置', '远程大屏'])
+                self.assertEqual([label.strip() for label in page.locator('.primary-nav button').all_text_contents()], ['大屏设置', '网络设置', '设备维护', '远程大屏'])
+                if width <= 700:
+                    nav = page.locator('.primary-nav').bounding_box()
+                    self.assertGreater(nav['y'], height - 120)
+                    self.assertLessEqual(nav['y'] + nav['height'], height)
                 self.assertEqual(page.locator('#page-input').count(), 0)
                 self.assertEqual(page.locator('#inputText').count(), 1)
                 self.assertEqual(page.locator('#sideIp, #sideHostname, #deviceDetails, #versionDetails').count(), 0)

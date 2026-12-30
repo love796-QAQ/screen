@@ -344,7 +344,7 @@ class SettingsWindowLifecycleTests(unittest.TestCase):
             page = owner.show_info('version')
             self.assertEqual(page.get_title(), '系统信息')
             self.assertIs(owner.get_focus(), owner.close_button)
-            self.assertEqual(page.get_children()[0].get_children()[1].get_text(), '终端版本：v1.1.6')
+            self.assertEqual(page.get_children()[0].get_children()[1].get_text(), '系统版本：v1.1.6')
             thread.call_args.kwargs['target']()
             request.assert_called_with('time', None, timeout=6)
             callback, *args = idle.call_args.args

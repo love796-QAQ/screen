@@ -42,7 +42,6 @@ type job struct {
 type service struct {
 	mu      sync.Mutex
 	inputMu sync.Mutex
-	jobs    map[string]job
 }
 
 var jobIDPattern = regexp.MustCompile("^[0-9a-f-]{36}$")
@@ -51,7 +50,7 @@ func main() {
 	if os.Geteuid() == 0 {
 		log.Fatal("terminal-control must run as the screen user")
 	}
-	s := &service{jobs: map[string]job{}}
+	s := &service{}
 	networkState.Lock()
 	loadNetworkPendingLocked()
 	networkState.Unlock()

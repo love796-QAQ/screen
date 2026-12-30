@@ -10,7 +10,7 @@ import (
 )
 
 func TestAssetCachingGzipAndHeaders(t *testing.T) {
-	s := &service{jobs: map[string]job{}}
+	s := &service{}
 	mux := http.NewServeMux()
 	s.installHandlers(mux, true)
 

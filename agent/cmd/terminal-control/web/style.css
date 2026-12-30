@@ -941,7 +941,7 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
 /* Responsive */
 @media (min-width: 701px) {
   .remote-grid { align-items: stretch; }
-  .remote-grid > .primary-column { align-content: stretch; }
+  .remote-grid > .primary-column > .card { flex: 1; }
   .remote-grid > .secondary-column { display: flex; flex-direction: column; }
   .remote-grid .input-card { display: flex; flex-direction: column; flex: 1; }
   .remote-grid .input-card textarea { flex: 1; }
@@ -965,11 +965,10 @@ button.wifi-row[aria-expanded="true"] { border-color: var(--brand); background: 
     width: 100%;
     height: auto;
     padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
-    background: var(--bg-glass);
+    /* A backdrop filter here would anchor the fixed bottom nav to the header. */
+    background: var(--bg-surface);
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
-    -webkit-backdrop-filter: blur(20px) saturate(160%);
-    backdrop-filter: blur(20px) saturate(160%);
   }
   .brand { gap: 9px; padding: 0; }
   .brand-mark { width: 30px; height: 30px; border-radius: 9px; }

@@ -720,8 +720,6 @@ func (s *service) cacheClear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, j.Message, 500)
 		return
 	}
-	// Job state is persisted on disk and read via readJob(id); do not retain
-	// accepted-only entries in memory in s.jobs indefinitely.
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusAccepted)
