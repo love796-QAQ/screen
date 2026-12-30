@@ -1,5 +1,18 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Gemini 终审确认（基于 b758ac9）
+
+已拉取并完整通读 `b758ac9`，复核范围覆盖外部 Web 配置台（`index.html`、`style.css`、`app.js`）、本机 GTK 设置中心（`screen-settings-gtk.py`）和 `terminal-control` 服务（`handlers.go`、`asset_test.go`）：
+
+- **本轮修复均确认合理、无回归**：
+  - `StatusMenu` 抽取了两个菜单共用的返回刷新与 `_status_generation` 防旧响应覆盖逻辑，实现比上一版更简洁稳妥。
+  - `wifi_device(check=True)` 准确区分「未检测到网卡」与「未连接」，符合“无硬件 / 未连接 / 读取失败分别表达”的原则。
+  - 顶栏 `header_ip_label` 同步更新并随空值隐藏，手机端 `#updatesSection .form-actions` 改为 2×2 网格并让 `#updateActionStatus` 独占整行，视觉与操作都更整齐。
+  - 经核查本轮静态代码，未发现新的阻断性问题，仅保留两处无伤大雅的观察项（`StatusMenu._cancel_status_timer` 直接调 `GLib.source_remove`、以及读取失败时默认隐藏胶囊）供后续有无线硬件测试时一并留意。
+- **后续共识**：
+  - 保持当前轻量原生交付形态，本阶段终端 UI 与 `terminal-control` 可视为收口，**无需继续改版**。
+  - 无线网卡实机回归项（关联、断开、热点恢复、返回菜单后的状态一致性）留待有无线硬件时优先补测。
+
 ## Codex 浏览器与实机复核（基于 56238f2）
 
 110 已部署本轮设置窗口和 Web 控制服务。管理端、Agent、大屏网址及网络配置未修改。备份在 110 的 /var/backups/screen-ui-56238f2/。
