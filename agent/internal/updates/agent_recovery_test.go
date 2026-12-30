@@ -40,9 +40,27 @@ func TestAgentInterruptedRecovery(t *testing.T) {
 	write(d, "candidate")
 	write(r, "running")
 	write(filepath.Join(PrivateDir, "agent.pending"), "1.1.9")
+	if err := os.Link(d+".previous", d+".restore"); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
+		if i == 1 {
+			// Power loss after replacing the binary but before clearing the journal.
+			write(filepath.Join(PrivateDir, "agent.pending"), "1.1.9")
+		}
 		if e := recoverAgentLocked(false); e != nil || read(r) != "rolled-back" || read(d) != "stable" {
 			t.Fatal("interrupted install recovery", e)
+		}
+		before, err := os.Stat(d + ".previous")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(d)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatal("rollback did not reuse the backup")
+		}
+		if _, err := os.Stat(d + ".restore"); !os.IsNotExist(err) {
+			t.Fatal("stale restore link")
 		}
 	}
 }
@@ -76,6 +94,41 @@ func TestAgentReadyRequiresLiveBinding(t *testing.T) {
 		}
 		if err := os.WriteFile(path, []byte("1.1.14 123"), 0600); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestAgentReplacementGuard(t *testing.T) {
+	old := targetRoot
+	targetRoot = t.TempDir()
+	defer func() { targetRoot = old }()
+	stage := t.TempDir()
+	for _, dir := range []string{stage, targetRoot} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, agentPath)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		installed, candidate string
+		keep, reject         bool
+	}{
+		{"", "1.1.14", false, false},
+		{"broken", "1.1.13", false, true},
+		{"1.1.14", "broken", false, true},
+		{"1.1.14", "1.1.13", true, false},
+		{"1.1.14", "1.1.14", false, false},
+		{"1.1.13", "1.1.14", false, false},
+	} {
+		for path, v := range map[string]string{rootPath(agentPath): tc.installed, filepath.Join(stage, agentPath): tc.candidate} {
+			if v != "" {
+				if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+v+"\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		keep, err := keepInstalledAgent(stage)
+		if (err != nil) != tc.reject || keep != tc.keep {
+			t.Fatalf("%+v: keep=%v err=%v", tc, keep, err)
 		}
 	}
 }

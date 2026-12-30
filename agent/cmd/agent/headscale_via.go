@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -55,6 +56,7 @@ func (v *viaAccess) stop() {
 // Called by the lease owner on revocation, failure and shutdown.
 func (e *embeddedHeadscale) stopVia() {
 	e.via.stop()
+	_ = os.Remove(e.webIPv6Path)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	lc, err := e.client()
@@ -91,6 +93,16 @@ func (e *embeddedHeadscale) setVia(parent, ctx context.Context, routes []netip.P
 		}
 	}
 	local4, local6 := e.node.TailscaleIPs()
+	// The public settings handler accepts this exact Host only over loopback.
+	if local6.Is6() {
+		if b, err := os.ReadFile(e.webIPv6Path); err != nil || string(b) != local6.String() {
+			if err := writeFileAtomic(e.webIPv6Path, []byte(local6.String()), 0644); err != nil {
+				log.Printf("cannot publish gateway IPv6 for Web settings: %v", err)
+			}
+		}
+	} else {
+		_ = os.Remove(e.webIPv6Path)
+	}
 	v.updateAccess(parent, routes, mesh, local4, local6)
 	// Updating one UDP grant must not interrupt TCP sessions or other UDP endpoints.
 	for dst, stop := range v.listeners {
@@ -220,8 +232,11 @@ func (v *viaAccess) flow(src, dst netip.AddrPort, udp bool) (func(net.Conn), boo
 		}
 		var target net.Conn
 		var err error
-		if local {
-			// Use the LAN-facing address, never expose loopback-only services.
+		if local && !udp && dst.Port() == 80 && dst.Addr().Is6() {
+			// Same public settings listener as IPv4. Never use the management socket.
+			target, err = (&net.Dialer{}).DialContext(dialCtx, network, "127.0.0.1:80")
+		} else if local {
+			// Other services must be LAN-facing.
 			addr, parseErr := netip.ParseAddr(lanIP())
 			if parseErr != nil || !addr.Is4() || addr.IsLoopback() || !addr.IsGlobalUnicast() {
 				return

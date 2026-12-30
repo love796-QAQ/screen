@@ -1464,8 +1464,8 @@ func TestLoadNetworkPendingDropsExpiredMarker(t *testing.T) {
 	oldFile, oldBus := networkPendingFile, nmBusctl
 	oldState := networkState.pending
 	defer func() {
-		networkPendingFile, nmBusctl = oldFile, oldBus
 		networkState.Lock()
+		networkPendingFile, nmBusctl = oldFile, oldBus
 		networkState.pending = oldState
 		networkState.Unlock()
 	}()

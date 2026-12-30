@@ -226,7 +226,7 @@ func UpdateAgent(current, id string) (err error) {
 		result("installed")
 		return nil
 	}
-	if err = copyFile(backup, dest, 0755); err != nil {
+	if err = restoreAgentBinary(dest); err != nil {
 		return err
 	}
 	_ = exec.Command("systemctl", "reset-failed", "canteen-agent.service").Run()
@@ -272,6 +272,42 @@ func RecoverAgent() error {
 	defer unlock()
 	return recoverAgentLocked(true)
 }
+
+// Keep .previous available for ExecStopPost and another interrupted recovery.
+// Linking in the same directory avoids allocating another full binary on rollback.
+func restoreAgentBinary(dest string) error {
+	backup, tmp := dest+".previous", dest+".restore"
+	info, err := os.Lstat(backup)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Size() == 0 {
+		return fmt.Errorf("invalid Agent rollback binary")
+	}
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	current, err := os.Lstat(dest)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if !os.SameFile(info, current) {
+		if err := os.Link(backup, tmp); err != nil {
+			return copyFile(backup, dest, 0755)
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+	}
+	dir, err := os.Open(filepath.Dir(dest))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 func recoverAgentLocked(restart bool) error {
 	pending := filepath.Join(PrivateDir, "agent.pending")
 	_, e := os.Stat(pending)
@@ -286,7 +322,7 @@ func recoverAgentLocked(restart bool) error {
 		return e
 	}
 	dest := rootPath(agentPath)
-	if e = copyFile(dest+".previous", dest, 0755); e != nil {
+	if e = restoreAgentBinary(dest); e != nil {
 		return e
 	}
 	if restart {

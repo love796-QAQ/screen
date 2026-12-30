@@ -26,7 +26,7 @@ func TestLocalPackageImportAndRevalidation(t *testing.T) {
 		mode int64
 	}{
 		{"manifest.json", raw, 0644}, {"signature.ed25519", []byte(sig), 0644},
-		{"payload/" + m.Files[0].Path, []byte("ok"), 0755},
+		{"payload/" + m.Files[0].Path, []byte(testAgentPayload), 0755},
 	} {
 		if e := tw.WriteHeader(&tar.Header{Name: entry.name, Size: int64(len(entry.body)), Mode: entry.mode, Typeflag: tar.TypeReg}); e != nil {
 			t.Fatal(e)

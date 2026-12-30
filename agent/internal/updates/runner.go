@@ -510,12 +510,14 @@ func install(stage string, m Manifest) error {
 		return e
 	}
 	changes = append(changes, rotation...)
-	deployedAgent := binaryAgentVersion(rootPath(agentPath))
 	verified := m
 	for _, f := range m.Files {
-		if f.Path == agentPath && deployedAgent != "" {
-			candidate := binaryAgentVersion(filepath.Join(stage, agentPath))
-			if cmp, err := Compare(candidate, deployedAgent); err != nil || cmp < 0 {
+		if f.Path == agentPath {
+			keep, err := keepInstalledAgent(stage)
+			if err != nil {
+				return err
+			}
+			if keep {
 				pinned, exists, checkErr := installedComponent(agentPath)
 				if checkErr != nil || !exists {
 					return fmt.Errorf("cannot verify existing gateway binary")
@@ -767,6 +769,29 @@ func durableRemove(p string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// Never treat a failed version probe as a missing Agent. Decide before stopping services.
+func keepInstalledAgent(stage string) (bool, error) {
+	candidate := binaryAgentVersion(filepath.Join(stage, agentPath))
+	if candidate == "" {
+		return false, fmt.Errorf("cannot read staged Agent version")
+	}
+	if err := safeTarget(agentPath); err != nil {
+		return false, err
+	}
+	dest := rootPath(agentPath)
+	if _, err := os.Lstat(dest); os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	deployed := binaryAgentVersion(dest)
+	if deployed == "" {
+		return false, fmt.Errorf("cannot read installed Agent version; refusing replacement")
+	}
+	cmp, err := Compare(candidate, deployed)
+	return cmp < 0, err
 }
 
 func binaryAgentVersion(path string) string {

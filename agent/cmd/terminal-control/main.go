@@ -126,6 +126,8 @@ func normalizeIP(ip net.IP) net.IP {
 	return ip
 }
 
+var gatewayIPv6Path = "/var/lib/canteen-agent/web-ipv6"
+
 func hostMatchesLocalIP(host string, localIP net.IP) bool {
 	hostname := host
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -138,7 +140,12 @@ func hostMatchesLocalIP(host string, localIP net.IP) bool {
 	ip := net.ParseIP(hostname)
 	// tsnet forwards authorized port 80 connections to loopback, preserving Host.
 	if localIP.IsLoopback() {
-		if addr, err := netip.ParseAddr(hostname); err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+		addr, err := netip.ParseAddr(hostname)
+		if err == nil && addr.Is6() && !addr.Is4In6() && !addr.IsLoopback() {
+			b, err := os.ReadFile(gatewayIPv6Path)
+			return err == nil && addr.String() == string(b)
+		}
+		if err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
 			return true
 		}
 	}
