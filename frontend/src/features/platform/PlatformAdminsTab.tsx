@@ -138,7 +138,7 @@ export function PlatformAdminsTab() {
         <EmptyState icon={<ShieldCheck className="h-5 w-5" />} title={loading ? '正在加载…' : '暂无记录'} />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[540px] text-left text-xs">
+          <table className="compact-list w-full min-w-[540px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                 <th className="px-4 py-3 font-medium">账号</th>
@@ -164,8 +164,8 @@ export function PlatformAdminsTab() {
                         <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{a.displayName}</div>
                       )}
                     </td>
-                    <td className="px-4 py-3">管理员</td>
-                    <td className="px-4 py-3">
+                    <td data-label="角色" className="px-4 py-3">管理员</td>
+                    <td data-label="状态" className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <Switch
                           checked={!disabled}

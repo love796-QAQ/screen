@@ -120,7 +120,7 @@ export function AuditsPage() {
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
+            <table className="compact-list w-full min-w-[780px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                   <th className="px-4 py-3 font-medium">操作人 / 部门</th>
@@ -148,23 +148,23 @@ export function AuditsPage() {
                         </div>
                         <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{r.canteenName || '—'}</div>
                       </td>
-                      <td className="px-4 py-3 align-top">
+                      <td data-label="操作 / 目标" className="px-4 py-3 align-top">
                         <div className="font-medium text-[var(--text-primary)]">{actionLabel(r.action || r.type)}</div>
                         <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)] break-all">
                           {formatTarget(r.targetHost, r.targetPort)}
                         </div>
                       </td>
-                      <td className="px-4 py-3 align-top">
+                      <td data-label="网关 / 会话" className="px-4 py-3 align-top">
                         <div className="tabular-mono text-[var(--text-primary)]">{r.gatewayId || '—'}</div>
                         <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)]" title={r.sessionId || ''}>
                           {shortenSession(r.sessionId)}
                         </div>
                       </td>
-                      <td className="px-4 py-3 align-top tabular-mono text-[11px] text-[var(--text-secondary)]">
+                      <td data-label="开始 / 结束时间" className="px-4 py-3 align-top tabular-mono text-[11px] text-[var(--text-secondary)]">
                         <div>{formatDateTime(r.startedAt || r.createdAt)}</div>
                         {r.endedAt && <div className="mt-0.5 text-[var(--text-muted)]">{formatDateTime(r.endedAt)}</div>}
                       </td>
-                      <td className="px-4 py-3 align-top">
+                      <td data-label="结果" className="px-4 py-3 align-top">
                         <div className="flex flex-col items-start gap-1">
                           <Badge tone={tone}>{auditResultLabel(outcome || result)}</Badge>
                           {result && result !== outcome && (

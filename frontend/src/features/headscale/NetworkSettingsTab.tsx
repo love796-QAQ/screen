@@ -148,7 +148,7 @@ export function NetworkSettingsTab({
               <EmptyState title="暂无组网节点" />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[780px] text-left text-xs">
+                <table className="compact-list w-full min-w-[780px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                       <th className="px-4 py-2.5 font-medium">节点名称</th>
@@ -179,8 +179,8 @@ export function NetworkSettingsTab({
                             <div className="font-medium text-[var(--text-primary)]" title={nodeLabel}>{nodeLabel}</div>
                             <div className="tabular-mono text-[10px] text-[var(--text-muted)]">ID {n.id}</div>
                           </td>
-                          <td className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
-                          <td className="px-4 py-2.5">
+                          <td data-label="类型" className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
+                          <td data-label="组网地址" className="px-4 py-2.5">
                             <div className="flex flex-col gap-1">
                               {(n.ipAddresses || []).map((ip) => (
                                 <span key={ip} className="inline-flex items-center gap-1 tabular-mono">
@@ -190,8 +190,8 @@ export function NetworkSettingsTab({
                               ))}
                             </div>
                           </td>
-                          <td className="px-4 py-2.5 text-[var(--text-secondary)]">{n.preferredRelay || '—'}</td>
-                          <td className="px-4 py-2.5">
+                          <td data-label="首选中继" className="px-4 py-2.5 text-[var(--text-secondary)]">{n.preferredRelay || '—'}</td>
+                          <td data-label="连接方式" className="px-4 py-2.5">
                             {conn ? (
                               <Badge
                                 tone={
@@ -210,12 +210,12 @@ export function NetworkSettingsTab({
                               <span className="text-[var(--text-muted)]">—</span>
                             )}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td data-label="状态" className="px-4 py-2.5">
                             <Badge tone={n.online ? 'success' : 'danger'} dot>
                               {n.online ? '在线' : '离线'}
                             </Badge>
                           </td>
-                          <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                          <td data-label="最后在线" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                             {n.online ? '当前在线' : formatDateTime(n.lastSeen)}
                           </td>
                         </tr>

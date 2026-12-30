@@ -174,7 +174,7 @@ export function AppShell({
         {/* Topbar */}
         <header className="sticky top-0 z-30 flex h-14 sm:h-16 items-center justify-between gap-2 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 sm:px-4 backdrop-blur-md lg:px-6 pt-safe">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs lg:hidden" aria-hidden="true">
+            <div className="hidden sm:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs lg:hidden" aria-hidden="true">
               <Monitor className="h-4 w-4" />
             </div>
             <h1 className="truncate text-sm font-semibold text-[var(--text-primary)] sm:text-base">
@@ -193,12 +193,12 @@ export function AppShell({
                     value={activeOrgId}
                     onValueChange={setActiveOrgId}
                     options={organizations.map((org) => ({ value: org.id, label: org.name }))}
-                    triggerClassName="h-11 sm:h-10 w-[132px] sm:w-[220px] text-xs font-medium"
+                    triggerClassName="h-11 sm:h-10 w-[34vw] sm:w-[220px] text-xs font-medium"
                   />
                 ) : (
                   <span
                     title={activeOrg?.name || organizations[0].name}
-                    className="inline-flex h-11 sm:h-10 items-center max-w-[140px] sm:max-w-[220px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                    className="inline-flex h-11 sm:h-10 items-center max-w-[34vw] sm:max-w-[220px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)]"
                   >
                     {activeOrg?.name || organizations[0].name}
                   </span>

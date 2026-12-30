@@ -93,6 +93,22 @@ function CidrChipsInput({
   );
 }
 
+function versionLabel(version?: string) {
+  return version ? 'v' + version.replace(/^v/, '') : '—';
+}
+
+function agentCheckLabel(s: AgentUpdateStatus) {
+  if (!s.supported) return '当前 Agent 不支持独立升级';
+  if (s.result === 'running') return '正在升级';
+  if (!s.latest) return '当前架构暂无已发布的升级包';
+  if (s.available) return '发现新版本';
+  if (!s.version) return '未获取到当前版本';
+  if (s.version === s.latest) return '已是最新版本';
+  return s.version.localeCompare(s.latest, 'en', { numeric: true }) > 0
+    ? '当前版本高于已发布版本'
+    : '当前版本不满足升级条件';
+}
+
 function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -103,21 +119,30 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
   const [agentStatus, setAgentStatus] = React.useState<AgentUpdateStatus | null>(null);
   const [agentBusy, setAgentBusy] = React.useState(false);
 
+  const [agentNotice, setAgentNotice] = React.useState('');
+  const agentURL = '/api/v1/admin/agent-update?gateway=' + encodeURIComponent(gateway.gatewayId);
+  const active = React.useRef(true);
+  React.useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const online = gateway.status === 'online' || Boolean(gateway.connected);
 
   const pollAppUpdate = React.useCallback(async () => {
     const deadline = Date.now() + 20 * 60 * 1000;
     setAppBusy(true);
     try {
-      while (Date.now() < deadline) {
+      while (active.current && Date.now() < deadline) {
         const res = await apiJSON<GatewayTerminalUpdateStatus>(
           `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates`,
           { timeoutMs: 8000 },
         );
         setAppStatus(res);
-        if (!res.status || !ACTIVE_APP_UPDATE_STATUSES.has(res.status)) break;
+        if (!res.status || !ACTIVE_APP_UPDATE_STATUSES.has(res.status)) return;
+
         await new Promise((r) => setTimeout(r, 1000));
       }
+      if (active.current) toast.info('等待应用更新超时，请重新检查');
     } catch (err) {
       toast.error(getErrorMessage(err, '读取应用更新状态失败'));
     } finally {
@@ -126,6 +151,7 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
   }, [gateway.gatewayId, toast]);
 
   const checkAppUpdate = async () => {
+    setAppStatus(null);
     setAppBusy(true);
     try {
       const [info] = await Promise.allSettled([
@@ -139,13 +165,7 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
         `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates/check`,
         { method: 'POST', json: {} },
       );
-      const st = await apiJSON<GatewayTerminalUpdateStatus>(
-        `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates`,
-        { timeoutMs: 8000 },
-      );
-      setAppStatus(st);
-      if (st.available) toast.info(`发现新版本：v${st.availableVersion}`);
-      else toast.success('当前大屏应用已是最新版本');
+      await pollAppUpdate();
     } catch (err) {
       toast.error(getErrorMessage(err, '检查应用更新失败'));
     } finally {
@@ -162,6 +182,7 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
     });
     if (!ok) return;
     try {
+      setAppBusy(true);
       await apiJSON(
         `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/updates/start`,
         { method: 'POST', json: { version: appStatus.availableVersion } },
@@ -169,19 +190,21 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
       toast.info('已启动远程升级');
       void pollAppUpdate();
     } catch (err) {
+      setAppBusy(false);
       toast.error(getErrorMessage(err, '启动升级失败'));
     }
   };
 
   const checkAgentUpdate = async () => {
     setAgentBusy(true);
+    setAgentNotice('');
+    setAgentStatus(null);
     try {
-      const res = await apiJSON<AgentUpdateStatus>(
-        `/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`,
-      );
+      const res = await apiJSON<AgentUpdateStatus>(agentURL);
       setAgentStatus(res);
+      if (res.available) toast.info(agentCheckLabel(res));
     } catch (err) {
-      toast.error(getErrorMessage(err, '检查 Agent 版本失败'));
+      setAgentNotice(getErrorMessage(err, '检查更新失败'));
     } finally {
       setAgentBusy(false);
     }
@@ -196,33 +219,45 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
     });
     if (!ok) return;
     setAgentBusy(true);
+    setAgentNotice('正在提交升级任务…');
     try {
-      await apiJSON(`/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`, {
-        method: 'POST',
-        json: { id: agentStatus.id },
-      });
-      toast.info('已提交 Agent 独立升级任务');
-      const prevVersion = agentStatus.version;
-      for (let i = 0; i < 405; i++) {
-        await new Promise((r) => setTimeout(r, i < 10 ? 3000 : 5000));
+      await apiJSON(agentURL, { method: 'POST', json: { id: agentStatus.id } });
+      setAgentNotice('已提交，等待网关确认…');
+      let started = false;
+      const deadline = Date.now() + 20 * 60 * 1000;
+      while (active.current && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (!active.current) return;
         try {
-          const st = await apiJSON<AgentUpdateStatus>(
-            `/api/v1/admin/agent-update?gateway=${encodeURIComponent(gateway.gatewayId)}`,
-          );
+          const st = await apiJSON<AgentUpdateStatus>(agentURL, { timeoutMs: 8000 });
           setAgentStatus(st);
-          if (st.result !== 'running' && (st.version !== prevVersion || st.result)) break;
+          if (st.result === 'running') {
+            started = true;
+            setAgentNotice('正在升级，请勿断电');
+          } else if (st.version === agentStatus.latest) {
+            setAgentNotice('升级成功');
+            return;
+          } else if ((started || st.result !== agentStatus.result) &&
+                     (st.result === 'failed' || st.result === 'rolled-back')) {
+            setAgentNotice(st.result === 'failed' ? '升级失败' : '升级失败，已自动回退');
+            return;
+          }
         } catch {
-          // gateway briefly restarts
+          setAgentNotice('等待网关重新连接…');
         }
       }
+      setAgentNotice('未确认升级结果，请重新检查');
     } catch (err) {
-      toast.error(getErrorMessage(err, '升级 Agent 失败'));
+      setAgentStatus(null);
+      setAgentNotice(getErrorMessage(err, '升级 Agent 失败，请重新检查'));
     } finally {
       setAgentBusy(false);
     }
   };
 
-  if (!online) return null;
+  if (!online) return <p className="text-xs text-[var(--text-muted)]">网关离线，暂时无法检查更新</p>;
+  const busy = agentBusy || appBusy;
+  const lastResult = { installed: '安装成功', 'rolled-back': '已自动回退', failed: '升级失败' }[agentStatus?.result || ''];
 
   return (
     <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2 text-xs">
@@ -230,16 +265,19 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-[var(--text-secondary)]">大屏应用更新</span>
           <span className="tabular-mono text-[11px] text-[var(--text-muted)]">
-            v{termInfo?.terminalVersion || termInfo?.version || appStatus?.currentVersion || gateway.appVersion || '—'}
+            {versionLabel(appStatus?.currentVersion || termInfo?.terminalVersion || termInfo?.version || gateway.appVersion)}
           </span>
         </div>
-        {appStatus?.message && <div className="text-[11px] text-[var(--text-muted)]">{appStatus.message}</div>}
+        {appStatus && <div role="status" className="text-[11px] text-[var(--text-muted)]">
+          {appStatus.availableVersion && <div>已发布 v{appStatus.availableVersion}</div>}
+          {appStatus.message || appStatus.status}
+        </div>}
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="xs" variant="secondary" loading={appBusy} onClick={() => void checkAppUpdate()}>
+          <Button size="xs" variant="secondary" disabled={busy || agentStatus?.result === 'running'} loading={appBusy} onClick={() => void checkAppUpdate()}>
             检查更新
           </Button>
           {appStatus?.available && appStatus.availableVersion && (
-            <Button size="xs" variant="primary" disabled={appBusy} onClick={() => void startAppUpdate()}>
+            <Button size="xs" variant="primary" disabled={busy || agentStatus?.result === 'running'} onClick={() => void startAppUpdate()}>
               <ArrowUpCircle className="h-3 w-3" />
               升级至 v{appStatus.availableVersion}
             </Button>
@@ -251,39 +289,22 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-[var(--text-secondary)]">网关 Agent 更新</span>
           <span className="tabular-mono text-[11px] text-[var(--text-muted)]">
-            v{agentStatus?.version || gateway.agentVersion || '—'}
+            {versionLabel(agentStatus?.version || gateway.agentVersion)}
           </span>
         </div>
-        {agentStatus?.result && (
-          <div className="flex items-center gap-1.5 text-[11px]">
-            <Badge
-              tone={
-                agentStatus.result === 'installed'
-                  ? 'success'
-                  : agentStatus.result === 'running'
-                    ? 'info'
-                    : 'danger'
-              }
-            >
-              {agentStatus.result === 'installed'
-                ? '已安装'
-                : agentStatus.result === 'rolled-back'
-                  ? '已回滚'
-                  : agentStatus.result === 'running'
-                    ? '升级中'
-                    : '失败'}
-            </Badge>
-            {agentStatus.message && <span className="text-[var(--text-muted)] truncate">{agentStatus.message}</span>}
-          </div>
-        )}
+        <div role="status" className="space-y-1 text-[11px] text-[var(--text-muted)]">
+          {agentStatus?.latest && <div>已发布 v{agentStatus.latest}</div>}
+          {agentNotice || (agentStatus && agentCheckLabel(agentStatus))}
+          {!agentNotice && lastResult && <div>上次升级 · {lastResult}</div>}
+        </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="xs" variant="secondary" loading={agentBusy} onClick={() => void checkAgentUpdate()}>
-            检查 Agent 版本
+          <Button size="xs" variant="secondary" disabled={busy} loading={agentBusy} onClick={() => void checkAgentUpdate()}>
+            检查更新
           </Button>
-          {agentStatus?.available && agentStatus.supported !== false && (
-            <Button size="xs" variant="primary" disabled={agentBusy} onClick={() => void startAgentUpdate()}>
+          {agentStatus?.available && agentStatus.id && agentStatus.supported && agentStatus.result !== 'running' && (
+            <Button size="xs" variant="primary" disabled={busy} onClick={() => void startAgentUpdate()}>
               <ArrowUpCircle className="h-3 w-3" />
-              独立升级 v{agentStatus.latest}
+              升级至 v{agentStatus.latest}
             </Button>
           )}
         </div>

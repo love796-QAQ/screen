@@ -40,7 +40,7 @@ export function Tabs<T extends string>({
       <div
         role="tablist"
         className={cn(
-          'items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)]',
+          'items-center gap-1 flex-wrap border-b border-[var(--border-subtle)]',
           mobileSelect ? 'hidden sm:flex' : 'flex',
         )}
       >

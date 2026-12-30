@@ -97,7 +97,7 @@ export function PlatformTrashTab() {
         <EmptyState icon={<Trash2 className="h-5 w-5" />} title={loading ? '正在加载…' : '平台回收站为空'} />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[520px] text-left text-xs">
+          <table className="compact-list with-selection w-full min-w-[520px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                 <th className="w-10 px-4 py-3">
@@ -130,7 +130,7 @@ export function PlatformTrashTab() {
                       />
                     </td>
                     <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || id}</td>
-                    <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
+                    <td data-label="删除时间" className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                         <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>

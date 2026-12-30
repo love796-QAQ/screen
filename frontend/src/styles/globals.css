@@ -158,3 +158,49 @@ html.dark {
 .animate-sheet-in {
   animation: ops-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+/* Narrow tables become vertical records. Keep bulk selection available. */
+@media (max-width: 799px) {
+  .compact-list, .compact-list tbody, .compact-list tr, .compact-list td {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .compact-list:not(.with-selection) thead,
+  .compact-list.with-selection th:not(:first-child) { display: none; }
+  .compact-list.with-selection th:first-child {
+    display: flex;
+    width: auto;
+    align-items: center;
+    gap: .625rem;
+  }
+  .compact-list.with-selection th:first-child::after { content: "全选"; }
+  .compact-list tbody tr { padding: .75rem .875rem; }
+  .compact-list td {
+    padding: .2rem 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .compact-list td[data-label] {
+    padding-left: 5.75rem;
+    position: relative;
+    min-height: 1.6rem;
+  }
+  .compact-list td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    position: absolute;
+    left: 0;
+    max-width: 5.25rem;
+    font: 11px/1rem system-ui, sans-serif;
+  }
+  .compact-list td[data-label="有访问权限的客户端"] { min-height: 2.5rem; }
+  .compact-list td:not([data-label]):last-child { margin-top: .35rem; text-align: right; }
+  .compact-list td > :is(.flex, .inline-flex) { flex-wrap: wrap; max-width: 100%; }
+  .compact-list td :is(code, .tabular-mono, .truncate) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .compact-list.with-selection td:first-child { float: right; width: auto; margin-left: .5rem; }
+}
