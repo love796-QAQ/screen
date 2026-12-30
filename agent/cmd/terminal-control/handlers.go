@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +22,18 @@ import (
 	"time"
 
 	"example.edu/canteen-agent/internal/httpaddress"
+)
+
+type cachedAsset struct {
+	raw  []byte
+	gzip []byte
+	etag string
+}
+
+var embeddedAssetCache sync.Map
+
+const (
+	gzipMinCompressLen = 1024
 )
 
 var inputLock sync.Mutex
@@ -46,23 +63,109 @@ func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
 		s.asset(w, r, "web/app.js", "text/javascript; charset=utf-8")
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && r.URL.Path != "/index.html" {
+			http.NotFound(w, r)
+			return
+		}
 		s.asset(w, r, "web/index.html", "text/html; charset=utf-8")
 	})
 }
 
-func (s *service) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
-		return
+func loadCachedAsset(name string) (*cachedAsset, error) {
+	if cached, ok := embeddedAssetCache.Load(name); ok {
+		return cached.(*cachedAsset), nil
 	}
 	data, err := webFiles.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	entry := &cachedAsset{
+		raw:  data,
+		etag: `W/"` + hex.EncodeToString(sum[:16]) + `"`,
+	}
+	if len(data) >= gzipMinCompressLen {
+		var buf bytes.Buffer
+		if zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression); err == nil {
+			_, wErr := zw.Write(data)
+			cErr := zw.Close()
+			if wErr == nil && cErr == nil && buf.Len() < len(data) {
+				entry.gzip = buf.Bytes()
+			}
+		}
+	}
+	embeddedAssetCache.Store(name, entry)
+	return entry, nil
+}
+
+func acceptsGzipEncoding(header string) bool {
+	bestQ := -1.0
+	for _, item := range strings.Split(header, ",") {
+		name, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil || (name != "gzip" && name != "x-gzip") {
+			continue
+		}
+		q := 1.0
+		if rawQ, ok := params["q"]; ok {
+			v, err := strconv.ParseFloat(rawQ, 64)
+			if err != nil || v < 0 || v > 1 {
+				continue
+			}
+			q = v
+		}
+		if q > bestQ {
+			bestQ = q
+		}
+	}
+	return bestQ > 0
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		token := strings.TrimSpace(candidate)
+		if token == "*" || token == etag || strings.TrimPrefix(token, "W/") == strings.TrimPrefix(etag, "W/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *service) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	entry, err := loadCachedAsset(name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", entry.etag)
+	w.Header().Add("Vary", "Accept-Encoding")
+	if strings.HasPrefix(contentType, "text/html") {
+		w.Header().Set("X-Frame-Options", "DENY")
+	}
+	if etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	payload := entry.raw
+	if len(entry.gzip) > 0 && acceptsGzipEncoding(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		payload = entry.gzip
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(payload)
 }
 func (s *service) auth(internal bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -617,7 +720,8 @@ func (s *service) cacheClear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, j.Message, 500)
 		return
 	}
-	s.jobs[id] = j
+	// Job state is persisted on disk and read via readJob(id); do not retain
+	// accepted-only entries in memory in s.jobs indefinitely.
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusAccepted)

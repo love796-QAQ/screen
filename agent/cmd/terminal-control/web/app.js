@@ -2111,3 +2111,23 @@
 
   load();
 })();
+
+(() => {
+  const toggle = document.getElementById('themeToggle');
+  if (!toggle) return;
+  const root = document.documentElement;
+  const syncLabel = () => {
+    const isDark = root.dataset.theme === 'dark';
+    const label = isDark ? '切换为浅色主题' : '切换为深色主题';
+    toggle.setAttribute('aria-label', label);
+    toggle.setAttribute('title', label);
+    toggle.setAttribute('aria-pressed', String(isDark));
+  };
+  syncLabel();
+  toggle.addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    try { localStorage.setItem('terminal-control.theme', next); } catch {}
+    syncLabel();
+  });
+})();

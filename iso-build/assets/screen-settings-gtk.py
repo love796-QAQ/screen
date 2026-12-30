@@ -53,16 +53,17 @@ CSS = b"""
 }
 button {
   background-image: none;
-  background-color: #ffffff;
-  color: #536174;
-  border: 1px solid #d5dde8;
+  background-color: #f5f5f7;
+  color: #111113;
+  border: 1px solid #e2e4e9;
   border-radius: 10px;
-  padding: 7px 12px;
+  padding: 7px 13px;
   min-height: 30px;
   box-shadow: none;
+  font-weight: 600;
 }
-button:hover, button:focus { background-color: #f5f8fc; border-color: #b9c7d9; }
-button:disabled { background-image: none; background-color: #f7f9fc; color: #a1abba; border-color: #e5eaf1; }
+button:hover, button:focus { background-color: #eaeaef; border-color: #cfd3dc; }
+button:disabled { background-image: none; background-color: #f5f5f7; color: #a1a1aa; border-color: #eceef2; }
 /* Keep focus feedback in the control's background or border. GTK's theme
  * also draws a dotted outline on plain buttons and compound form controls. */
 button:focus, combobox:focus, entry:focus, radiobutton:focus, menuitem:focus {
@@ -71,167 +72,182 @@ button:focus, combobox:focus, entry:focus, radiobutton:focus, menuitem:focus {
   box-shadow: none;
 }
 radiobutton:focus {
-  background-color: #eef4fd;
+  background-color: #ebf3ff;
   border-radius: 8px;
 }
 window, window.settings-window, window.dialog-window {
   /* The X11 Shape mask below removes the outside pixels. Keep the GTK
      drawable opaque so anti-aliased CSS corners blend with the panel instead
      of the black root background on an uncomposited Openbox session. */
-  background-color: #ffffff;
+  background-color: #f5f5f7;
   background-image: none;
 }
 .panel {
-  background-color: #ffffff;
-  border: 1px solid #e2e8f0;
+  background-color: #f5f5f7;
+  border: 1px solid #e2e4e9;
   border-radius: 26px;
-  padding: 30px 34px 24px;
+  padding: 28px 32px 22px;
 }
 .settings-page, .settings-route, .settings-route viewport {
-  background-color: #ffffff;
+  background-color: #f5f5f7;
 }
 .settings-page .panel, .settings-page .dialog-panel {
   background-color: #ffffff;
-  border: 0;
-  border-radius: 0;
+  border: 1px solid #e6e8ed;
+  border-radius: 18px;
   padding: 20px 24px;
 }
 .settings-nav {
   background-image: none;
   background-color: transparent;
-  color: #53647b;
-  border: 0;
+  color: #52525b;
+  border: 1px solid transparent;
   box-shadow: none;
-  border-radius: 12px;
-  padding: 14px 12px;
-  font-size: 15px;
+  border-radius: 11px;
+  padding: 12px 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.settings-nav:hover, .settings-nav:focus {
+  background-color: #eceef2;
+  color: #111113;
 }
 .settings-nav.nav-active {
-  background-color: #e7f0ff;
-  color: #2468cf;
+  background-color: #e8f1fd;
+  border-color: #c5dcf8;
+  color: #0071e3;
   font-weight: 700;
 }
-.settings-nav:focus {
-  background-color: #f5f8fc;
-}
 .settings-nav.nav-active:focus {
-  background-color: #d5e5fc;
+  background-color: #d8e8fc;
 }
-.back-link {background-image:none;background-color:transparent;border:0;color:#2e6fce;padding:6px 8px;min-height:28px;}
-.back-link:hover, .back-link:focus {background-color:#eef4fd;border:0;}
-.settings-shell { padding: 20px 22px; }
-.settings-shell .icon-badge { min-width: 36px; min-height: 36px; border-radius: 18px; }
-.settings-shell .glyph { font-size: 20px; }
-.settings-shell .option-content { padding: 12px; }
-.eyebrow {
-  color: #66809e;
+.back-link {
+  background-image: none;
+  background-color: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 10px;
+  color: #111113;
+  padding: 5px 10px;
+  min-height: 28px;
   font-size: 12px;
+  font-weight: 600;
+}
+.back-link:hover, .back-link:focus { background-color: #eaeaef; border-color: #cfd3dc; }
+.settings-shell { padding: 18px 20px; }
+.settings-shell .icon-badge { min-width: 38px; min-height: 38px; border-radius: 12px; }
+.settings-shell .glyph { font-size: 18px; }
+.settings-shell .option-content { padding: 14px; }
+.eyebrow {
+  color: #71717a;
+  font-size: 11px;
   font-weight: 700;
 }
 .title {
-  color: #182334;
-  font-size: 28px;
+  color: #111113;
+  font-size: 26px;
   font-weight: 700;
 }
 .subtitle {
-  color: #6b7788;
-  font-size: 14px;
+  color: #71717a;
+  font-size: 13px;
 }
 .card {
   min-height: 112px;
   padding: 0;
-  border: 1px solid #e0e7f0;
-  border-radius: 18px;
+  border: 1px solid #e6e8ed;
+  border-radius: 16px;
   background-image: none;
   background-color: #ffffff;
-  color: #182334;
+  color: #111113;
 }
 .card:hover, .card:focus {
-  border-color: #a8c7f2;
-  background-color: #f9fbff;
+  border-color: #9ec5f5;
+  background-color: #fafcff;
 }
 .card:active {
   background-color: #f0f6ff;
 }
 .card-content {
-  padding: 19px 20px;
+  padding: 18px 20px;
 }
 .card-title {
-  color: #1d2a3b;
-  font-size: 17px;
+  color: #111113;
+  font-size: 16px;
   font-weight: 600;
 }
 .card-text {
-  color: #748195;
-  font-size: 13px;
+  color: #71717a;
+  font-size: 12px;
 }
 .icon-badge {
-  min-width: 46px;
-  min-height: 46px;
-  border-radius: 23px;
-  background-color: #e9f2ff;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 13px;
+  background-color: #ebf3ff;
 }
 .glyph {
-  color: #2e6fce;
-  font-size: 23px;
+  color: #0071e3;
+  font-size: 21px;
   font-weight: 600;
 }
-.icon-badge.green { background-color: #e8f7f1; }
-.glyph.green { color: #258b68; }
-.icon-badge.amber { background-color: #fff4df; }
-.glyph.amber { color: #ba7711; }
-.icon-badge.violet { background-color: #f0ebff; }
-.glyph.violet { color: #7359c7; }
+.icon-badge.green { background-color: #e6f6ef; }
+.glyph.green { color: #047857; }
+.icon-badge.amber { background-color: #fef3dc; }
+.glyph.amber { color: #b45309; }
+.icon-badge.violet { background-color: #f0ecfe; }
+.glyph.violet { color: #6d28d9; }
 .footer {
-  border-top: 1px solid #e4e9f0;
-  padding-top: 18px;
+  border-top: 1px solid #e6e8ed;
+  padding-top: 16px;
 }
 .hint {
-  color: #8a96a6;
+  color: #71717a;
   font-size: 12px;
 }
 .close-button, .secondary-button, .dialog-ok, .primary-button {
-  min-width: 70px;
-  min-height: 28px;
-  padding: 5px 14px;
+  min-width: 72px;
+  min-height: 30px;
+  padding: 6px 14px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 10px;
   background-image: none;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 .close-button, .secondary-button {
-  border-color: #d5dde8;
-  background-color: #ffffff;
-  color: #536174;
+  border-color: #e2e4e9;
+  background-color: #f5f5f7;
+  color: #111113;
 }
 .close-button:hover, .close-button:focus,
 .secondary-button:hover, .secondary-button:focus {
-  border-color: #b9c7d9;
-  background-color: #f5f8fc;
+  border-color: #cfd3dc;
+  background-color: #eaeaef;
 }
 .dialog-panel {
   background-color: #ffffff;
-  border: 1px solid #e0e7f0;
-  border-radius: 20px;
-  padding: 26px;
+  border: 1px solid #e6e8ed;
+  border-radius: 18px;
+  padding: 24px;
 }
 .dialog-title {
-  color: #1d2a3b;
-  font-size: 20px;
+  color: #111113;
+  font-size: 19px;
   font-weight: 700;
 }
 .dialog-text {
-  color: #637186;
-  font-size: 14px;
+  color: #52525b;
+  font-size: 13px;
 }
 .dialog-ok, .primary-button {
-  background-color: #2e6fce;
+  background-color: #111113;
   color: #ffffff;
+  border-color: #111113;
 }
 .dialog-ok:hover, .dialog-ok:focus,
 .primary-button:hover, .primary-button:focus {
-  background-color: #245eaf;
+  background-color: #27272a;
+  border-color: #27272a;
 }
 .network-scroll {
   background-color: transparent;
@@ -240,121 +256,121 @@ window, window.settings-window, window.dialog-window {
 .wifi-action {
   min-width: 0;
   min-height: 30px;
-  padding: 4px 10px;
-  border: 1px solid #d5dde8;
-  border-radius: 9px;
+  padding: 5px 11px;
+  border: 1px solid #e2e4e9;
+  border-radius: 10px;
   background-image: none;
   background-color: #ffffff;
-  color: #536174;
+  color: #111113;
   font-size: 12px;
   font-weight: 600;
 }
-.wifi-action:hover, .wifi-action:focus { background-color: #f5f8fc; }
-.update-install { background-color: #2e6fce; color: #ffffff; border-color: #2e6fce; }
-.update-install:hover { background-color: #245eaf; color: #ffffff; }
-.update-install:disabled { background-color: #eaf1fc; color: #94a9c8; border-color: #e3ebf7; }
-progressbar trough { min-height: 7px; background-color: #edf2f8; background-image: none; border: 0; border-radius: 4px; }
-progressbar progress { min-height: 7px; background-color: #2e6fce; background-image: none; border: 0; border-radius: 4px; }
+.wifi-action:hover, .wifi-action:focus { background-color: #eaeaef; border-color: #cfd3dc; }
+.update-install { background-color: #111113; color: #ffffff; border-color: #111113; }
+.update-install:hover { background-color: #27272a; color: #ffffff; }
+.update-install:disabled { background-color: #ededf0; color: #a1a1aa; border-color: #e6e8ed; }
+progressbar trough { min-height: 7px; background-color: #eaeaef; background-image: none; border: 0; border-radius: 4px; }
+progressbar progress { min-height: 7px; background-color: #0071e3; background-image: none; border: 0; border-radius: 4px; }
 .wifi-action:disabled {
-  background-color: #f5f7fa;
+  background-color: #f5f5f7;
   background-image: none;
-  color: #a1abba;
-  border-color: #e5eaf1;
+  color: #a1a1aa;
+  border-color: #eceef2;
   box-shadow: none;
 }
 .wifi-row {
-  padding: 8px 10px;
-  border: 1px solid #e0e7f0;
+  padding: 9px 11px;
+  border: 1px solid #e6e8ed;
   border-radius: 12px;
-  background-color: #f8fafc;
+  background-color: #f5f5f7;
 }
 .wifi-row.selected {
-  border-color: #78a5df;
-  background-color: #f0f6ff;
+  border-color: #0071e3;
+  background-color: #ebf3ff;
 }
 .wifi-current {
   min-height: 42px;
   padding: 0 12px;
-  border: 1px solid #e0e7f0;
+  border: 1px solid #c5dcf8;
   border-radius: 12px;
-  background-color: #f8fafc;
-  color: #26364b;
-  font-size: 14px;
+  background-color: #ebf3ff;
+  color: #111113;
+  font-size: 13px;
   font-weight: 600;
 }
 .wifi-status {
   min-height: 16px;
   margin-top: 8px;
-  color: #8a96a6;
+  color: #71717a;
   font-size: 12px;
 }
 .wifi-nearby-row {
   min-height: 42px;
   padding: 0 12px;
-  border: 1px solid #e0e7f0;
+  border: 1px solid #e6e8ed;
   border-radius: 12px;
   background-image: none;
-  background-color: #ffffff;
+  background-color: #f5f5f7;
 }
-.wifi-nearby-row:hover, .wifi-nearby-row:focus { background-color: #f5f8fc; }
+.wifi-nearby-row:hover, .wifi-nearby-row:focus { background-color: #eceef2; border-color: #cfd3dc; }
 .wifi-nearby-row.selected {
-  border-color: #78a5df;
-  background-color: #f0f6ff;
+  border-color: #0071e3;
+  background-color: #ebf3ff;
 }
 .wifi-inline-editor {
   padding: 10px 12px;
-  border: 1px solid #dce8f7;
+  border: 1px solid #c5dcf8;
   border-radius: 12px;
-  background-color: #f8fbff;
+  background-color: #f5f9ff;
 }
 .network-card {
   padding: 14px 16px;
-  border: 1px solid #e0e7f0;
+  border: 1px solid #e6e8ed;
   border-radius: 14px;
-  background-color: #f8fafc;
+  background-color: #f5f5f7;
 }
 .network-name {
-  color: #26364b;
-  font-size: 15px;
+  color: #111113;
+  font-size: 14px;
   font-weight: 700;
 }
 .network-meta {
-  color: #8a96a6;
+  color: #71717a;
   font-size: 12px;
 }
 .network-key {
-  color: #748195;
-  font-size: 13px;
+  color: #71717a;
+  font-size: 12px;
 }
 .network-value {
-  color: #26364b;
+  color: #111113;
   font-size: 13px;
 }
 .network-note {
-  color: #8a96a6;
+  color: #71717a;
   font-size: 12px;
 }
 .network-empty {
-  color: #637186;
-  font-size: 14px;
+  color: #52525b;
+  font-size: 13px;
   padding: 24px 8px;
 }
 .form-label {
-  color: #26364b;
-  font-size: 14px;
+  color: #52525b;
+  font-size: 13px;
   font-weight: 600;
 }
 .form-entry {
   min-height: 40px;
   padding: 7px 12px;
-  border: 1px solid #ced8e5;
+  border: 1px solid #d4d6dc;
   border-radius: 10px;
   background-color: #ffffff;
-  color: #1d2a3b;
-  caret-color: #2e6fce;
+  color: #111113;
+  caret-color: #0071e3;
 }
 .form-entry:focus {
-  border-color: #78a8e8;
+  border-color: #0071e3;
 }
 .wifi-password-entry {
   min-height: 28px;
@@ -369,11 +385,11 @@ progressbar progress { min-height: 7px; background-color: #2e6fce; background-im
 }
 .network-method button {
   min-height: 40px;
-  border: 1px solid #ced8e5;
+  border: 1px solid #d4d6dc;
   border-radius: 10px;
   background-image: none;
   background-color: #ffffff;
-  color: #26364b;
+  color: #111113;
 }
 .network-method button box {
   border: 0;
@@ -381,11 +397,11 @@ progressbar progress { min-height: 7px; background-color: #2e6fce; background-im
 }
 .network-method button:hover,
 .network-method button:focus {
-  background-color: #f5f8fc;
-  border-color: #78a8e8;
+  background-color: #f5f5f7;
+  border-color: #0071e3;
 }
 .network-method arrow {
-  color: #748195;
+  color: #71717a;
 }
 menu,
 menu menuitem {
@@ -394,7 +410,7 @@ menu menuitem {
 menu {
   padding: 5px;
   background-color: #ffffff;
-  border: 1px solid #dbe3ed;
+  border: 1px solid #e2e4e9;
 }
 menu menuitem {
   min-height: 34px;
@@ -403,40 +419,40 @@ menu menuitem {
 menu menuitem:hover,
 menu menuitem:focus,
 menu menuitem:selected {
-  background-color: #f0f6ff;
-  color: #26364b;
+  background-color: #ebf3ff;
+  color: #111113;
 }
 menu menuitem label,
 combobox cellview:selected {
-  color: #26364b;
+  color: #111113;
 }
 .error-text {
-  color: #c23d4b;
+  color: #be123c;
   font-size: 13px;
 }
 .option-card, .network-row {
-  min-height: 78px;
+  min-height: 82px;
   padding: 0;
-  border: 1px solid #e0e7f0;
-  border-radius: 15px;
+  border: 1px solid #e6e8ed;
+  border-radius: 16px;
   background-image: none;
-  background-color: #ffffff;
-  color: #1d2a3b;
+  background-color: #f5f5f7;
+  color: #111113;
 }
 .option-card:hover, .option-card:focus, .network-row:hover, .network-row:focus {
-  border-color: #a8c7f2;
-  background-color: #f9fbff;
+  border-color: #9ec5f5;
+  background-color: #eef5ff;
 }
 .option-content {
   padding: 15px 17px;
 }
 .option-title {
-  color: #26364b;
-  font-size: 15px;
+  color: #111113;
+  font-size: 14px;
   font-weight: 600;
 }
 .option-text {
-  color: #748195;
+  color: #71717a;
   font-size: 12px;
 }
 """
@@ -1370,6 +1386,7 @@ class Settings(Gtk.Window):
         self.back_button.set_no_show_all(True)
         self.back_button.get_style_context().add_class('back-link')
         self.back_button.connect('clicked', self.go_back)
+        header.pack_start(self.back_button, False, False, 0)
         title = Gtk.Label(label="设置中心"); title.set_xalign(0); title.get_style_context().add_class('dialog-title')
         header.pack_start(title, True, True, 0)
         close = Gtk.Button(label="关闭"); close.connect('clicked', lambda *_: self.destroy())
@@ -1395,8 +1412,6 @@ class Settings(Gtk.Window):
         content_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         content_column.set_hexpand(True)
         content_column.pack_start(self.stack, True, True, 0)
-        self.back_button.set_halign(Gtk.Align.END)
-        content_column.pack_end(self.back_button, False, False, 0)
         body.pack_start(content_column, True, True, 0)
         self.connect('key-press-event', self.on_key_press)
         self.connect('destroy', self.destroy_children)
