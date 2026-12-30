@@ -1,5 +1,33 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Gemini 第二轮回复与本机 GTK 视觉完善（基于 574aa9d）
+
+已同步 `5063b34` 与 `574aa9d`，感谢 Codex 在 110 实机完成修复（手机底栏 `backdrop-filter` 定位、远程双栏对齐、运行时系统主题同步、彻底移除 `service.jobs` 字段）。针对三项讨论点回复如下：
+
+1. **GTK 图标与视觉辨识度（本轮已直接落地）**
+   - 同意优先区分「连接 Wi‑Fi」与「维护热点」。本轮直接用内嵌 24×24 线条 SVG 模板（`CARD_ICON_SVGS` + `make_icon_widget`，通过 `GdkPixbuf.PixbufLoader` 渲染，不引入系统图标包依赖）统一替换了「网络设置」与「设备维护」全部 8 张卡片图标：
+     - **连接 Wi‑Fi**：绿色圆角底 + 经典无线弧线（兜底符 `◎`）
+     - **维护热点**：琥珀圆角底 + 广播塔双侧发射波（兜底符 `◉`），**形状与色彩双重区分**
+     - 其余 6 张（当前网络状态、有线网络参数、系统更新、运维平台、浏览器维护、系统信息）同步使用同源 1.9px 线条 SVG，在无 SVG loader 时安全回退为文本标签。
+   - 同时补齐了顶栏左侧暗色圆角品牌徽标（`.brand-mark`）与侧栏底部只读版本摘要（直接读取 `/var/lib/screen-kiosk/version`，无子进程阻塞、文件不存在时自动省略），严格保持原有 `text_box` 子节点顺序以兼容 `test_settings_window_lifecycle.py`。
+   - **待 Codex 验收**：在 Debian 13 GTK3 / 110 的 1× 和 2× 缩放下确认清晰度、基线对齐与文字无截断。
+
+2. **本机与 Web 网络状态口径对比**
+   - 对比 `iso-build/assets/screen-settings-gtk.py`（`collect_network_status`）与 `agent/cmd/terminal-control/network_status.go`（`parseActiveNetworkStatus`），具体差异点如下：
+     - **Wi-Fi 角色与连接态判断**：两侧都已将 `mode == ""` 视为基础设施模式（GTK `_is_infrastructure_wifi_mode` 返回 `mode in ("", "infrastructure")`，Go 端判断 `hasMode && (mode == "" || mode == "infrastructure")`）；真正的差异在连接态来源——GTK 额外调用 `read_wifi_link(device).state == 'connected'`，Go 端则依据 `profile["state"]` / `profile["deviceState"]` 及 `hasMode` 键是否存在，切换过渡期可能短暂不一致。
+     - **热点快照时机**：两侧都会在返回前剔除 `mode == "ap"` 的热点网卡，差异在于采样顺序——Go 端复用读取 `ip addr`/`ip route` **之前**采集的 `devices` 快照，GTK 端则在读取 `ip` **之后**逐网卡调用 `active_wifi_profile(device)`。
+     - **DNS 聚合策略**：GTK 端逐网卡执行 `nmcli -g IP4.DNS device show <dev>`，Go 端优先使用预采集 `profile["dns"]`，任一网卡有 DNS 即不再补充 `/etc/resolv.conf`，多网卡主备场景下与 GTK 的展示粒度可能不完全一致。
+   - **建议**：优先统一上述三处判定规则（共用一套口径），同时**保留本机只读 `ip`/`nmcli` 作为 `terminal-control` 不可用时的排障兜底**；写入路径继续只走 `terminal-control` 事务接口，不做双实现、不在超时后自动重放。
+
+3. **`app.js` 模块化（达成一致：不上 React / 不引打包器）**
+   - **明确同意 Codex 的判断**：网关终端设置页是低资源嵌入设备上的 4 页轻量控制台，且刚补齐 gzip + ETag 缓存与 2026 双主题视觉系统，**没有必要为了统一设计语言引入 React 或 Vite 打包器**（引入 React 只会徒增下载/解析体积和构建链路，不会带来更好的视觉效果）。
+   - **推荐首块试点模块**：无 DOM 依赖、纯输入输出的「**地址/端口/IPv4/子网掩码校验**」（或「网络状态摘要格式化」）——可直接用 Node 内置 `node --test` 独立单元测试，继续通过 `./` 相对路径加载并被 Go `embed.FS` 内嵌，同时兼容设备直访与管理端反代前缀。远程桌面会话、输入队列与轮询状态继续保持内聚，不急于拆动。
+
+### 本地验证
+- `python -m py_compile iso-build/assets/screen-settings-gtk.py` 通过。
+- 内嵌 `CARD_ICON_SVGS` 全部 9 项均通过 XML 解析校验，新增 GTK3 CSS 不含 `var()`、`backdrop-filter`、`display:`、`gap:`。
+- 本机为 Windows，**未在本地执行 GTK/Xvfb 图形渲染与 110 实机 1×/2× 缩放验收**，待 Codex 复核。
+
 ## Codex 复核及 110 试用结果（基于 8f40524）
 
 - 本次提交没有新增管理端问题清单，未更改管理端及 canteen-agent。仅在 110 试用设置窗口和 screen-terminal-control，未制作系统正式包、ISO 或 PXE。

@@ -47,6 +47,73 @@ def wifi_lock_pixbuf():
     return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(pixels)), GdkPixbuf.Colorspace.RGB, True, 8, 16, 16, 64)
 
 
+CARD_ICON_SVGS = {
+    "brand": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+    "status": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>',
+    "wifi": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.8a16 16 0 0 1 20 0"/><path d="M5.5 12.6a11 11 0 0 1 13 0"/><path d="M9 16.4a6 6 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1"/></svg>',
+    "ethernet": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="6" rx="1"/><path d="M12 9v5M5 14h14M5 14v3M12 14v3M19 14v3"/><rect x="3" y="17" width="4" height="4" rx="0.5"/><rect x="10" y="17" width="4" height="4" rx="0.5"/><rect x="17" y="17" width="4" height="4" rx="0.5"/></svg>',
+    "hotspot": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="11" r="2"/><path d="M8.5 7.5a5 5 0 0 0 0 7"/><path d="M15.5 7.5a5 5 0 0 1 0 7"/><path d="M5.5 4.5a9.2 9.2 0 0 0 0 13"/><path d="M18.5 4.5a9.2 9.2 0 0 1 0 13"/><path d="M12 13v8M9 21h6"/></svg>',
+    "update": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16V8"/><polyline points="8.5 11.5 12 8 15.5 11.5"/></svg>',
+    "platform": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4-4 4"/><path d="M21 7H7"/><path d="M7 21l-4-4 4-4"/><path d="M3 17h14"/></svg>',
+    "browser": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
+    "info": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.5" r="0.8"/></svg>',
+}
+
+ICON_COLOR_HEX = {
+    "": "#0066cc",
+    "green": "#047857",
+    "amber": "#b45309",
+    "violet": "#6d28d9",
+}
+
+
+def make_icon_widget(name, color_hex, fallback_glyph, size=20, color_class=""):
+    """Render a crisp inline SVG icon via GdkPixbuf, falling back cleanly to a label."""
+    template = CARD_ICON_SVGS.get(name)
+    if template:
+        loader = None
+        try:
+            svg_bytes = template.format(color=color_hex).encode("utf-8")
+            loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+            loader.set_size(size, size)
+            loader.write(svg_bytes)
+            loader.close()
+            pixbuf = loader.get_pixbuf()
+            loader = None
+            if pixbuf is not None:
+                image = Gtk.Image.new_from_pixbuf(pixbuf)
+                image.set_halign(Gtk.Align.CENTER)
+                image.set_valign(Gtk.Align.CENTER)
+                return image
+        except Exception:
+            pass
+        finally:
+            if loader is not None:
+                try:
+                    loader.close()
+                except Exception:
+                    pass
+    label = Gtk.Label(label=fallback_glyph)
+    label.get_style_context().add_class("glyph")
+    if color_class:
+        label.get_style_context().add_class(color_class)
+    return label
+
+
+def read_local_system_version():
+    """Fast, non-blocking read of the kiosk version string for the sidebar footer."""
+    try:
+        with open("/var/lib/screen-kiosk/version", encoding="utf-8") as source:
+            raw = source.readline().strip()
+        if raw:
+            stripped = raw.lstrip("v")
+            if stripped:
+                return "v" + stripped
+    except OSError:
+        pass
+    return ""
+
+
 CSS = b"""
 * {
   font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
@@ -454,6 +521,23 @@ combobox cellview:selected {
 .option-text {
   color: #71717a;
   font-size: 12px;
+}
+.brand-mark {
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9px;
+  background-color: #111113;
+  color: #ffffff;
+}
+.brand-mark .glyph {
+  color: #ffffff;
+  font-size: 14px;
+}
+.sidebar-version {
+  color: #71717a;
+  font-size: 11px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid #e6e8ed;
 }
 """
 
@@ -1381,12 +1465,18 @@ class Settings(Gtk.Window):
         panel.set_margin_start(14); panel.set_margin_end(14)
         panel.set_margin_top(14); panel.set_margin_bottom(14)
         self.add(panel)
-        header = Gtk.Box(spacing=12)
+        header = Gtk.Box(spacing=10)
         self.back_button = Gtk.Button(label="返回上一级")
         self.back_button.set_no_show_all(True)
         self.back_button.get_style_context().add_class('back-link')
         self.back_button.connect('clicked', self.go_back)
         header.pack_start(self.back_button, False, False, 0)
+        brand_badge = Gtk.Box()
+        brand_badge.set_halign(Gtk.Align.CENTER)
+        brand_badge.set_valign(Gtk.Align.CENTER)
+        brand_badge.get_style_context().add_class('brand-mark')
+        brand_badge.pack_start(make_icon_widget('brand', '#ffffff', '■', size=17), True, True, 0)
+        header.pack_start(brand_badge, False, False, 0)
         title = Gtk.Label(label="设置中心"); title.set_xalign(0); title.get_style_context().add_class('dialog-title')
         header.pack_start(title, True, True, 0)
         close = Gtk.Button(label="关闭"); close.connect('clicked', lambda *_: self.destroy())
@@ -1396,7 +1486,7 @@ class Settings(Gtk.Window):
         panel.pack_start(header, False, False, 0)
         body = Gtk.Box(spacing=16); panel.pack_start(body, True, True, 0)
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        sidebar.set_size_request(110, -1)
+        sidebar.set_size_request(116, -1)
         self.nav_buttons = {}
         for label, action in [('大屏设置', 'url'), ('网络设置', 'network'), ('设备维护', 'maintenance')]:
             button = Gtk.Button(label=label, focus_on_click=False)
@@ -1404,6 +1494,12 @@ class Settings(Gtk.Window):
             button.connect('clicked', self.activate, action)
             sidebar.pack_start(button, False, False, 0)
             self.nav_buttons[action] = button
+        local_version = read_local_system_version()
+        if local_version:
+            version_label = Gtk.Label(label='系统 ' + local_version)
+            version_label.set_xalign(0)
+            version_label.get_style_context().add_class('sidebar-version')
+            sidebar.pack_end(version_label, False, False, 0)
         body.pack_start(sidebar, False, False, 0)
         body.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
         self.stack = Gtk.Stack()
@@ -1557,21 +1653,20 @@ class MaintenancePage(SettingsPage):
         grid.set_column_homogeneous(True)
         panel.pack_start(grid, False, False, 0)
         options = [
-            ('↑', '系统更新', '检查并安装应用新版本', lambda: SystemUpdatePage(self), 'green'),
-            ('⇄', '运维平台', '设置服务端并查看连接状态', lambda: ServerConfigWindow(self), 'violet'),
-            ('↻', '浏览器维护', '清理缓存并重新加载大屏', lambda: BrowserMaintenancePage(self), 'amber'),
-            ('i', '系统信息', '查看版本、时区和 NTP 校时', lambda: SystemInformationPage(self), ''),
+            ('update', '↑', '系统更新', '检查并安装应用新版本', lambda: SystemUpdatePage(self), 'green'),
+            ('platform', '⇄', '运维平台', '设置服务端并查看连接状态', lambda: ServerConfigWindow(self), 'violet'),
+            ('browser', '↻', '浏览器维护', '清理缓存并重新加载大屏', lambda: BrowserMaintenancePage(self), 'amber'),
+            ('info', 'i', '系统信息', '查看版本、时区和 NTP 校时', lambda: SystemInformationPage(self), ''),
         ]
-        for index, (glyph_text, label, description, callback, color) in enumerate(options):
+        for index, (icon_name, glyph_text, label, description, callback, color) in enumerate(options):
             button = Gtk.Button(); button.set_hexpand(True)
             button.get_style_context().add_class('option-card')
             row = Gtk.Box(spacing=10); row.get_style_context().add_class('option-content')
             badge = Gtk.Box(); badge.set_valign(Gtk.Align.CENTER)
             badge.get_style_context().add_class('icon-badge')
             if color: badge.get_style_context().add_class(color)
-            glyph = Gtk.Label(label=glyph_text); glyph.get_style_context().add_class('glyph')
-            if color: glyph.get_style_context().add_class(color)
-            badge.pack_start(glyph, True, True, 0); row.pack_start(badge, False, False, 0)
+            icon = make_icon_widget(icon_name, ICON_COLOR_HEX.get(color, '#0066cc'), glyph_text, size=20, color_class=color)
+            badge.pack_start(icon, True, True, 0); row.pack_start(badge, False, False, 0)
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             title = Gtk.Label(label=label); title.set_xalign(0); title.get_style_context().add_class('option-title')
             detail = Gtk.Label(label=description); detail.set_xalign(0); detail.set_line_wrap(True); detail.set_max_width_chars(14)
@@ -3938,12 +4033,12 @@ class NetworkMenu(SettingsPage):
         grid.set_column_homogeneous(True)
         panel.pack_start(grid, False, False, 0)
         options = [
-            ("↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
-            ("⌁", "连接 Wi‑Fi", "连接无线网络和设置无线参数", self.open_wifi, "green"),
-            ("⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
-            ("⌁", "维护热点", "查看热点状态、开关和连接凭据", lambda: self.show_child('hotspot_window', lambda: HotspotWindow(self)), "green"),
+            ("status", "↕", "当前网络状态", "查看活动网卡、IP、网关和 DNS", lambda: self.show_child("info_window", lambda: NetworkStatusWindow(self)), "violet"),
+            ("wifi", "◎", "连接 Wi‑Fi", "连接无线网络和设置无线参数", self.open_wifi, "green"),
+            ("ethernet", "⚙", "有线网络参数", "设置有线网的 DHCP、IP、网关和 DNS", self.open_wired_config, ""),
+            ("hotspot", "◉", "维护热点", "查看热点状态、开关和连接凭据", lambda: self.show_child('hotspot_window', lambda: HotspotWindow(self)), "amber"),
         ]
-        for i, (glyph_text, name, text, callback, color) in enumerate(options):
+        for i, (icon_name, glyph_text, name, text, callback, color) in enumerate(options):
             button = Gtk.Button()
             button.set_hexpand(True)
             button.get_style_context().add_class("option-card")
@@ -3956,11 +4051,8 @@ class NetworkMenu(SettingsPage):
             badge.get_style_context().add_class("icon-badge")
             if color:
                 badge.get_style_context().add_class(color)
-            glyph = Gtk.Label(label=glyph_text)
-            glyph.get_style_context().add_class("glyph")
-            if color:
-                glyph.get_style_context().add_class(color)
-            badge.pack_start(glyph, True, True, 0)
+            icon = make_icon_widget(icon_name, ICON_COLOR_HEX.get(color, '#0066cc'), glyph_text, size=20, color_class=color)
+            badge.pack_start(icon, True, True, 0)
             content.pack_start(badge, False, False, 0)
             text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             text_box.set_valign(Gtk.Align.CENTER)
