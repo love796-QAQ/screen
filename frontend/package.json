@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsx build.ts",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "sync:web": "node -e \"const fs=require('fs'),p=require('path');const src=p.resolve('dist'),dst=p.resolve('../server-go/web');fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});console.log('Synced dist/ -> ../server-go/web');\""
+    "sync:web": "node -e \"const fs=require('fs'),p=require('path');const src=p.resolve('dist'),dst=p.resolve('../server-go/web');fs.cpSync(src,dst,{recursive:true});console.log('Synced dist/ -> ../server-go/web');\""
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.8",
@@ -29,7 +29,9 @@
     "@types/react-dom": "^19.0.3",
     "@vitejs/plugin-react": "^4.3.4",
     "tailwindcss": "^4.0.9",
+    "tsx": "^4.23.18",
     "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "vite": "^6.1.0",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

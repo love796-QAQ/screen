@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, 'src'),
+      '@': path.resolve(import.meta.dirname, 'src'),
     },
   },
   build: {
@@ -18,9 +18,9 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       input: {
-        admin: path.resolve(__dirname, 'admin.html'),
-        terminal: path.resolve(__dirname, 'terminal.html'),
-        sftp: path.resolve(__dirname, 'sftp.html'),
+        admin: path.resolve(import.meta.dirname, 'admin.html'),
+        terminal: path.resolve(import.meta.dirname, 'terminal.html'),
+        sftp: path.resolve(import.meta.dirname, 'sftp.html'),
       },
     },
   },
@@ -35,3 +35,4 @@ export default defineConfig({
     },
   },
 });
+
