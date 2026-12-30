@@ -179,10 +179,10 @@ export function AppShell({
             </h1>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
+          <div className="flex flex-1 min-w-0 items-center justify-end gap-1.5 sm:gap-2">
             {/* Global organization switcher (hidden on platform view) */}
             {view !== 'platform' && organizations.length > 0 && (
-              <div className="flex items-center gap-1.5 min-w-0 shrink">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <Building2 className="hidden sm:block h-4 w-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                 {organizations.length > 1 ? (
                   <RichSelect
@@ -190,14 +190,14 @@ export function AppShell({
                     value={activeOrgId}
                     onValueChange={setActiveOrgId}
                     options={organizations.map((org) => ({ value: org.id, label: org.name }))}
-                    triggerClassName="h-10 w-[116px] sm:w-[220px] px-2.5 sm:px-3 text-xs font-medium"
+                    triggerClassName="h-10 w-auto max-w-full sm:max-w-[340px] px-2.5 sm:px-3 text-xs font-medium whitespace-nowrap"
                   />
                 ) : (
                   <span
                     title={activeOrg?.name || organizations[0].name}
-                    className="inline-flex h-10 items-center max-w-[116px] sm:max-w-[220px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 sm:px-3 text-xs font-medium text-[var(--text-secondary)]"
+                    className="inline-flex h-10 min-w-0 max-w-full sm:max-w-[340px] items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 sm:px-3 text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    {activeOrg?.name || organizations[0].name}
+                    <span className="truncate whitespace-nowrap">{activeOrg?.name || organizations[0].name}</span>
                   </span>
                 )}
               </div>

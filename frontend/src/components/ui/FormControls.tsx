@@ -92,12 +92,13 @@ export function RichSelect({
     >
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
+        title={selectedOpt?.label}
         className={cn(
-          'inline-flex h-9.5 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
+          'inline-flex h-9.5 w-full min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
           triggerClassName,
         )}
       >
-        <span className="min-w-0 truncate">
+        <span className="min-w-0 truncate whitespace-nowrap">
           <SelectPrimitive.Value placeholder={placeholder}>
             {selectedOpt ? selectedOpt.label : placeholder}
           </SelectPrimitive.Value>

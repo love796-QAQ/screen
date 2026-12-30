@@ -200,7 +200,7 @@ export function WorkspacePage({
                 { value: '', label: '全部部门' },
                 ...departments.map((d) => ({ value: d.id, label: d.name })),
               ]}
-              triggerClassName="w-48 h-9 text-xs"
+              triggerClassName="w-auto min-w-[136px] max-w-[260px] h-9 text-xs whitespace-nowrap"
             />
             <Select
               aria-label="按状态筛选"
