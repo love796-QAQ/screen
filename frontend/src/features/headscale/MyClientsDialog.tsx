@@ -182,7 +182,7 @@ export function MyClientsDialog({
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)]">
-                <table className="compact-list w-full min-w-[460px] text-left text-xs">
+                <table className="w-full min-w-[460px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                       <th className="px-3.5 py-2.5 font-medium">客户端</th>
@@ -195,12 +195,12 @@ export function MyClientsDialog({
                     {clients.map((c) => (
                       <tr key={c.id || c.name}>
                         <td className="px-3.5 py-2.5 font-medium">{c.name || c.id || '—'}</td>
-                        <td data-label="状态" className="px-3.5 py-2.5">
+                        <td className="px-3.5 py-2.5">
                           <Badge tone={c.state === 'registered' ? 'success' : c.state === 'pending' ? 'warning' : 'neutral'}>
                             {CLIENT_STATE_LABELS[c.state] || c.state}
                           </Badge>
                         </td>
-                        <td data-label="申请时间" className="px-3.5 py-2.5 tabular-mono text-[var(--text-muted)]">
+                        <td className="px-3.5 py-2.5 tabular-mono text-[var(--text-muted)]">
                           {formatDateTime(c.createdAt)}
                         </td>
                         <td className="px-3.5 py-2.5 text-right whitespace-nowrap">

@@ -340,7 +340,7 @@ export function GrantsSubTab() {
           <EmptyState title="暂无客户端授权" />
         ) : (
           <div className="overflow-x-auto">
-            <table className="compact-list w-full min-w-[540px] text-left text-xs">
+            <table className="w-full min-w-[540px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                   <th className="px-4 py-2.5 font-medium">客户端</th>
@@ -364,8 +364,8 @@ export function GrantsSubTab() {
                   return (
                     <tr key={idx} className="hover:bg-[var(--bg-hover)]/40">
                       <td className="px-4 py-2.5 font-medium">{c?.name || c?.username || g.clientId}</td>
-                      <td data-label="授权范围" className="px-4 py-2.5 tabular-mono">{scopeText}</td>
-                      <td data-label="有效期" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                      <td className="px-4 py-2.5 tabular-mono">{scopeText}</td>
+                      <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                         {g.expiresAt ? `${formatDateTime(g.expiresAt)}${expired ? '（已到期）' : ''}` : '长期'}
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
@@ -392,7 +392,7 @@ export function GrantsSubTab() {
           <EmptyState title="暂无内网设备授权" />
         ) : (
           <div className="overflow-x-auto">
-            <table className="compact-list w-full min-w-[780px] text-left text-xs">
+            <table className="w-full min-w-[780px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                   <th className="px-4 py-2.5 font-medium">客户端</th>
@@ -414,11 +414,11 @@ export function GrantsSubTab() {
                   return (
                     <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
                       <td className="px-4 py-2.5">{clientsById.get(g.clientId)?.name || g.clientId}</td>
-                      <td data-label="设备 / 服务" className="px-4 py-2.5">
+                      <td className="px-4 py-2.5">
                         <div className="font-medium">{devices.find((d) => d.id === g.deviceId)?.name || g.deviceId}</div>
                         <div className="text-[11px] text-[var(--text-muted)]">{SERVICE_KIND_LABELS[g.serviceKind] || g.serviceKind}</div>
                       </td>
-                      <td data-label="4via6 入口" className="px-4 py-2.5 tabular-mono">
+                      <td className="px-4 py-2.5 tabular-mono">
                         {g.viaAddress ? (
                           <div className="flex items-center gap-1.5">
                             <span className="break-all" title={g.viaAddress}>{g.viaAddress}</span>
@@ -439,10 +439,10 @@ export function GrantsSubTab() {
                           <span className="text-[var(--text-muted)]">待分配站点</span>
                         )}
                       </td>
-                      <td data-label="内网目标" className="px-4 py-2.5 tabular-mono">
+                      <td className="px-4 py-2.5 tabular-mono">
                         {g.targetIp}:{g.targetPort}
                       </td>
-                      <td data-label="状态" className="px-4 py-2.5">
+                      <td className="px-4 py-2.5">
                         <Badge tone={expired ? 'danger' : g.routeReady ? 'success' : 'warning'}>
                           {expired ? '已到期' : g.routeReady ? '路由已批准' : '等待路由批准'}
                         </Badge>

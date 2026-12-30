@@ -169,7 +169,7 @@ export function DerpSubTab() {
 
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="compact-list w-full min-w-[680px] text-left text-xs">
+          <table className="w-full min-w-[680px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                 <th className="px-4 py-3 font-medium">中继</th>
@@ -189,13 +189,13 @@ export function DerpSubTab() {
                       <div className="font-medium text-[var(--text-primary)]">{isBuiltin ? '内置中继' : r.name}</div>
                       <div className="text-[11px] text-[var(--text-muted)]">{isBuiltin ? 'Headscale' : '外部中继'}</div>
                     </td>
-                    <td data-label="服务器" className="px-4 py-3 tabular-mono">
+                    <td className="px-4 py-3 tabular-mono">
                       <div>{r.host}</div>
                       <div className="text-[11px] text-[var(--text-muted)]">
                         DERP {r.derpPort}/TCP · STUN {r.stunPort}/UDP
                       </div>
                     </td>
-                    <td data-label="状态" className="px-4 py-3">
+                    <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <Switch
                           checked={enabled}
@@ -205,7 +205,7 @@ export function DerpSubTab() {
                         <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? '已启用' : '已停用'}</Badge>
                       </div>
                     </td>
-                    <td data-label="连通性检测" className="px-4 py-3">
+                    <td className="px-4 py-3">
                       {checkedOk ? (
                         <span className="text-emerald-600 dark:text-emerald-400">DERP 响应正常 · STUN 通过</span>
                       ) : (

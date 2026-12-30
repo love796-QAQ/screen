@@ -652,7 +652,7 @@ export function SftpApp() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="compact-list with-selection w-full min-w-[640px] text-left text-xs">
+              <table className="w-full min-w-[640px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                     <th className="w-10 px-4 py-3">
@@ -710,11 +710,11 @@ export function SftpApp() {
                             </span>
                           )}
                         </td>
-                        <td data-label="大小" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                        <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                           {entry.isDir ? '—' : formatBytes(entry.size)}
                         </td>
-                        <td data-label="权限" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{entry.mode || '—'}</td>
-                        <td data-label="修改时间" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                        <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{entry.mode || '—'}</td>
+                        <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                           {formatDateTime(entry.modTime)}
                         </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">

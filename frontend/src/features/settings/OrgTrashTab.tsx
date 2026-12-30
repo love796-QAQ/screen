@@ -126,7 +126,7 @@ export function OrgTrashTab() {
         />
       ) : (
         <div className="overflow-x-auto">
-          <table className="compact-list with-selection w-full min-w-[560px] text-left text-xs">
+          <table className="w-full min-w-[560px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                 <th className="w-10 px-4 py-3">
@@ -160,12 +160,12 @@ export function OrgTrashTab() {
                       />
                     </td>
                     <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || item.id || item.gatewayId}</td>
-                    <td data-label="类型" className="px-4 py-3">
+                    <td className="px-4 py-3">
                       <Badge tone={item.kind === 'gateway' ? 'info' : 'neutral'}>
                         {item.kind === 'gateway' ? '网关' : '部门'}
                       </Badge>
                     </td>
-                    <td data-label="删除时间" className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
+                    <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       {isPlatformAdmin && (
                         <div className="inline-flex flex-nowrap items-center justify-end gap-1">

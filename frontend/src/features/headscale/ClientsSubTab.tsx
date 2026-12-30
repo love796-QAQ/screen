@@ -153,7 +153,7 @@ export function ClientsSubTab({
             <EmptyState title={loading ? '正在加载…' : '暂无子网路由申报'} />
           ) : (
             <div className="overflow-x-auto">
-              <table className="compact-list w-full min-w-[700px] text-left text-xs">
+              <table className="w-full min-w-[700px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                     <th className="px-4 py-3 font-medium">客户端</th>
@@ -173,14 +173,14 @@ export function ClientsSubTab({
                           <div className="font-medium text-[var(--text-primary)]">{c.name || c.username}</div>
                           <div className="text-[11px] text-[var(--text-muted)]">{c.username}</div>
                         </td>
-                        <td data-label="广播地址" className="px-4 py-3 tabular-mono font-medium">{r.prefix}</td>
-                        <td data-label="路由状态" className="px-4 py-3">
+                        <td className="px-4 py-3 tabular-mono font-medium">{r.prefix}</td>
+                        <td className="px-4 py-3">
                           <Badge tone={effective ? 'success' : r.approved ? 'warning' : 'neutral'}>
                             {effective ? '已生效' : r.approved ? '已批准 · 未生效' : r.reason ? '未批准' : '待审批'}
                           </Badge>
                           {r.reason && <div className="mt-1 text-[11px] text-[var(--text-muted)]">{r.reason}</div>}
                         </td>
-                        <td data-label="有访问权限的客户端" className="px-4 py-3 text-[var(--text-secondary)]">
+                        <td className="px-4 py-3 text-[var(--text-secondary)]">
                           {viewers.length > 0 ? viewers.join('、') : '—'}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -245,7 +245,7 @@ export function ClientsSubTab({
             }
             return (
               <div className="overflow-x-auto">
-                <table className="compact-list w-full min-w-[680px] text-left text-xs">
+                <table className="w-full min-w-[680px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                       <th className="px-4 py-3 font-medium">客户端</th>
@@ -275,13 +275,13 @@ export function ClientsSubTab({
                             <div className="font-medium text-[var(--text-primary)]">{c.name || '未命名客户端'}</div>
                             <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{c.username}</div>
                           </td>
-                          <td data-label="状态" className="px-4 py-3 align-top">
+                          <td className="px-4 py-3 align-top">
                             <Badge tone={stateTone} dot>
                               {CLIENT_STATE_LABELS[c.state] || c.state}
                             </Badge>
                           </td>
                           {view === 'registered' && (
-                            <td data-label="访问能力" className="px-4 py-3 align-top">
+                            <td className="px-4 py-3 align-top">
                               <div className="flex flex-wrap gap-1">
                                 <Badge tone={hasMesh ? 'purple' : 'neutral'}>{hasMesh ? '完全互访' : '普通接入'}</Badge>
                                 {hasAll && <Badge tone="info">全部可授权网关</Badge>}
@@ -298,7 +298,7 @@ export function ClientsSubTab({
                               </div>
                             </td>
                           )}
-                          <td data-label="申请时间" className="px-4 py-3 align-top tabular-mono text-[var(--text-muted)]">
+                          <td className="px-4 py-3 align-top tabular-mono text-[var(--text-muted)]">
                             {formatDateTime(c.createdAt)}
                           </td>
                           <td className="px-4 py-3 align-top text-right whitespace-nowrap">

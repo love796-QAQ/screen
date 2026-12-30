@@ -206,7 +206,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
             <EmptyState title={loading ? '正在加载…' : '暂无有效分享'} />
           ) : (
             <div className="overflow-x-auto">
-              <table className="compact-list w-full min-w-[740px] text-left text-xs">
+              <table className="w-full min-w-[740px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                     <th className="px-4 py-3 font-medium">来源</th>
@@ -232,7 +232,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                           </div>
                           {(s.note || s.Note) && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{s.note || s.Note}</div>}
                         </td>
-                        <td data-label="目标与服务" className="px-4 py-3">
+                        <td className="px-4 py-3">
                           <div className="tabular-mono">
                             {s.target === 'gateway' ? '网关本机' : s.target || s.Target || '客户端本机'}
                           </div>
@@ -241,11 +241,11 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                             {sp ? <Badge tone="purple" className="tabular-mono">SSH {sp}</Badge> : null}
                           </div>
                         </td>
-                        <td data-label="最后使用" className="px-4 py-3 text-[var(--text-muted)]">
+                        <td className="px-4 py-3 text-[var(--text-muted)]">
                           <div>{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
                           <div className="mt-0.5 tabular-mono text-[11px]">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</div>
                         </td>
-                        <td data-label="有效期" className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
+                        <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
                           {exp ? formatDateTime(exp) : '长期'}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -278,7 +278,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
           <EmptyState title="暂无使用记录" />
         ) : (
           <div className="overflow-x-auto">
-            <table className="compact-list w-full min-w-[480px] text-left text-xs">
+            <table className="w-full min-w-[480px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                   <th className="px-4 py-3 font-medium">设备</th>
@@ -290,8 +290,8 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                 {filteredEvents.map((e, i) => (
                   <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
                     <td className="px-4 py-2.5 font-medium">{e.name || e.id || '—'}</td>
-                    <td data-label="操作" className="px-4 py-2.5">{e.action || '—'}</td>
-                    <td data-label="时间" className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{formatDateTime(e.at)}</td>
+                    <td className="px-4 py-2.5">{e.action || '—'}</td>
+                    <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{formatDateTime(e.at)}</td>
                   </tr>
                 ))}
               </tbody>

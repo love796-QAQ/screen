@@ -244,7 +244,7 @@ export function MembersTab() {
         />
       ) : (
         <div className="overflow-x-auto">
-          <table className="compact-list w-full min-w-[640px] text-left text-xs">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
                 <th className="px-4 py-3 font-medium">账号</th>
@@ -260,10 +260,10 @@ export function MembersTab() {
                   <td className="px-4 py-3 font-medium text-[var(--text-primary)]">
                     <div className="tabular-mono">{getMemberUsername(m)}</div>
                   </td>
-                  <td data-label="主属部门" className="px-4 py-3 text-[var(--text-secondary)]">
+                  <td className="px-4 py-3 text-[var(--text-secondary)]">
                     {m.departmentName || departments.find((d) => d.id === m.departmentId)?.name || '—'}
                   </td>
-                  <td data-label="角色" className="px-4 py-3">
+                  <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
                       {getMemberRoleNames(m, roles).map((name, i) => (
                         <Badge key={i} tone="info">
@@ -272,7 +272,7 @@ export function MembersTab() {
                       ))}
                     </div>
                   </td>
-                  <td data-label="状态" className="px-4 py-3">
+                  <td className="px-4 py-3">
                     <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot>
                       {STATE_LABELS[m.state || 'active'] || '正常'}
                     </Badge>
