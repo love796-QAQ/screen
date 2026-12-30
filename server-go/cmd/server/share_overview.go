@@ -27,7 +27,7 @@ func (h *shareHub) shareEvent(id, actor, action string, failed bool) {
 func (h *shareHub) overview(w http.ResponseWriter, ctx context.Context) {
 	items := []map[string]any{}
 	events := []map[string]any{}
-	fail := func() { http.Error(w, "无法读取设备分享", 500) }
+	fail := func() { managementError(w, "无法读取设备分享", 500) }
 	rows, err := h.a.db.QueryContext(ctx, `SELECT d.id,`+shareName+`,COALESCE(d.client_id::text,''),COALESCE(d.gateway,''),d.target,d.web_port,d.ssh_port,d.created_at,d.expires_at,d.note,COALESCE((SELECT username FROM users WHERE users.id=d.owner_id),''),(SELECT max(created_at) FROM audit_logs a WHERE a.session_type='device_share' AND a.result=d.id AND a.action IN ('share_web','share_ssh'))`+shareNames+` WHERE d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>now()) ORDER BY d.created_at DESC`)
 	if err != nil {
 		fail()
@@ -81,7 +81,7 @@ func (h *shareHub) changeExpiry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Minutes == nil {
-		http.Error(w, "请选择有效期", 400)
+		managementError(w, "请选择有效期", 400)
 		return
 	}
 	var expiry *time.Time
@@ -91,29 +91,29 @@ func (h *shareHub) changeExpiry(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().Add(time.Duration(*input.Minutes) * time.Minute)
 		expiry = &t
 	default:
-		http.Error(w, "有效期无效", 400)
+		managementError(w, "有效期无效", 400)
 		return
 	}
 	ctx := r.Context()
 	s := h.credential(ctx, input.ID)
 	if s == nil {
-		http.Error(w, "分享已失效", 409)
+		managementError(w, "分享已失效", 409)
 		return
 	}
 	if expiry == nil && s.Client == "" && s.Target != "gateway" {
 		var fixed bool
 		if h.a.db.QueryRowContext(ctx, shareFixedSQL, s.Gateway, s.Target).Scan(&fixed) != nil || !fixed {
-			http.Error(w, "长期分享仅限网关或固定设备", 409)
+			managementError(w, "长期分享仅限网关或固定设备", 409)
 			return
 		}
 	}
 	result, err := h.a.db.ExecContext(ctx, "UPDATE device_shares SET expires_at=$2 WHERE id=$1 AND "+liveShare, s.ID, expiry)
 	if err != nil {
-		http.Error(w, "保存失败", 500)
+		managementError(w, "保存失败", 500)
 		return
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		http.Error(w, "分享已失效", 409)
+		managementError(w, "分享已失效", 409)
 		return
 	}
 	h.shareEvent(s.ID, principal(r).UserID, "share_expiry", false)

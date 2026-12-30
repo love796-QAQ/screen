@@ -113,7 +113,19 @@ func TestDeviceSharePostgres(t *testing.T) {
 		t.Fatal("wrong share origin")
 	}
 	secret := strings.Split(info["url"], "#")[1]
-	if strings.Contains(admin("GET", "?gateway="+suffix, "").Body.String(), secret) {
+	listBody := admin("GET", "?gateway="+suffix, "").Body.String()
+	var listResponse struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(listBody), &listResponse); err != nil || len(listResponse.Items) == 0 {
+		t.Fatalf("share list: %v", err)
+	}
+	for _, key := range []string{"id", "target", "webPort", "sshPort", "expires", "activeConnections"} {
+		if _, ok := listResponse.Items[0][key]; !ok {
+			t.Fatalf("missing %s", key)
+		}
+	}
+	if strings.Contains(listBody, secret) {
 		t.Fatal("secret leaked")
 	}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -91,11 +94,30 @@ func managementPage(path string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		http.ServeFile(w, r, path)
+		serveManagementFile(w, r, path, false)
 	}
 }
 
 func managementQueryError(w http.ResponseWriter, err error) {
+	var dbErr interface{ SQLState() string }
+	if errors.As(err, &dbErr) {
+		switch dbErr.SQLState() {
+		case "23505":
+			managementError(w, "记录已存在", http.StatusConflict)
+			return
+		case "23503", "23514", "22P02":
+			managementError(w, "参数无效或关联记录不存在", http.StatusBadRequest)
+			return
+		}
+	}
 	log.Printf("management query failed: %v", err)
-	http.Error(w, "查询失败，请稍后重试", http.StatusInternalServerError)
+	managementError(w, "查询失败，请稍后重试", http.StatusInternalServerError)
+}
+
+func managementError(w http.ResponseWriter, message string, status int) {
+	code := strings.ToUpper(strings.ReplaceAll(http.StatusText(status), " ", "_"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 }

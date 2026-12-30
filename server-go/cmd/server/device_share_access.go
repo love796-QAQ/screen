@@ -24,7 +24,6 @@ const shareFixedSQL = `SELECT EXISTS(SELECT 1 FROM devices d JOIN gateways g ON 
 
 func (a *app) installShares(mux *http.ServeMux) {
 	h := &shareHub{a: a, active: make(map[*deviceShare]context.CancelFunc)}
-	mux.HandleFunc("/device-share.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "/web/device-share.js") })
 	mux.HandleFunc("/api/v1/device-shares", h.admin)
 	if a.db == nil {
 		return

@@ -16,20 +16,21 @@ import (
 )
 
 type shareSpec struct {
-	Client, Subnet string
-	Gateway        string
-	Target         string
-	WebPort        int
-	WebTLS         bool
-	SSHPort        int
+	Client  string `json:"client"`
+	Subnet  string `json:"subnet"`
+	Gateway string `json:"gateway"`
+	Target  string `json:"target"`
+	WebPort int    `json:"webPort"`
+	WebTLS  bool   `json:"webTls"`
+	SSHPort int    `json:"sshPort"`
 }
 type deviceShare struct {
 	shareSpec
-	ID                   string
-	Note                 string
-	Creator              string
-	ActiveConnections    int
-	Expires              *time.Time
+	ID                   string     `json:"id"`
+	Note                 string     `json:"note"`
+	Creator              string     `json:"creator"`
+	ActiveConnections    int        `json:"activeConnections"`
+	Expires              *time.Time `json:"expires"`
 	owner, hash, webHash string
 	node, key            string
 }
@@ -103,11 +104,11 @@ const liveShare = "revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now(
 
 func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		http.Error(w, "origin", 403)
+		managementError(w, "origin", 403)
 		return
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host && origin != "http://"+r.Host {
-		http.Error(w, "origin", 403)
+		managementError(w, "origin", 403)
 		return
 	}
 	if !h.a.requireAdmin(w, r) {
@@ -115,7 +116,7 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if h.a.db == nil {
-		http.Error(w, "数据库不可用", 503)
+		managementError(w, "数据库不可用", 503)
 		return
 	}
 	ctx := r.Context()
@@ -128,7 +129,7 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, e := h.a.db.QueryContext(ctx, "SELECT id,target,web_port,web_tls,ssh_port,expires_at,note,COALESCE((SELECT username FROM users WHERE users.id=device_shares.owner_id),'') FROM device_shares WHERE ((gateway=$1 AND $2='') OR (client_id::text=$2 AND $1='')) AND "+liveShare+" ORDER BY created_at DESC", r.URL.Query().Get("gateway"), r.URL.Query().Get("client"))
 		if e != nil {
-			http.Error(w, "读取失败", 500)
+			managementError(w, "读取失败", 500)
 			return
 		}
 		defer rows.Close()
@@ -136,14 +137,14 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var s deviceShare
 			if rows.Scan(&s.ID, &s.Target, &s.WebPort, &s.WebTLS, &s.SSHPort, &s.Expires, &s.Note, &s.Creator) != nil {
-				http.Error(w, "读取失败", 500)
+				managementError(w, "读取失败", 500)
 				return
 			}
 			s.ActiveConnections = h.connectionCount(s.ID)
 			list = append(list, s)
 		}
 		if rows.Err() != nil {
-			http.Error(w, "读取失败", 500)
+			managementError(w, "读取失败", 500)
 			return
 		}
 		jsonOut(w, map[string]any{"web": len(h.web) > 0, "ssh": h.jump != "", "items": list})
@@ -158,12 +159,12 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Note = strings.TrimSpace(req.Note)
 		if utf8.RuneCountInString(req.Note) > 200 {
-			http.Error(w, "备注最多 200 字", 400)
+			managementError(w, "备注最多 200 字", 400)
 			return
 		}
 		s := deviceShare{shareSpec: req.shareSpec, owner: p.UserID, Note: req.Note}
 		if s.WebPort != 0 && len(h.web) == 0 || s.SSHPort != 0 && h.jump == "" {
-			http.Error(w, "未配置对应分享入口", 409)
+			managementError(w, "未配置对应分享入口", 409)
 			return
 		}
 		switch req.Minutes {
@@ -172,29 +173,29 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 			s.Expires = &t
 		case 0:
 		default:
-			http.Error(w, "有效期无效", 400)
+			managementError(w, "有效期无效", 400)
 			return
 		}
 		var department, publicKey any
 		if s.Client != "" {
 			if !h.a.prepareClientShare(ctx, &s) {
-				http.Error(w, "客户端或路由不可用，请检查目标地址和端口后刷新", 409)
+				managementError(w, "客户端或路由不可用，请检查目标地址和端口后刷新", 409)
 				return
 			}
 		} else {
 			if s.Subnet != "" {
-				http.Error(w, "分享目标无效", 400)
+				managementError(w, "分享目标无效", 400)
 				return
 			}
 			g, e := h.a.loadGateway(ctx, s.Gateway)
 			if e != nil || g.Status != "online" || !h.permitted(ctx, &s, g) {
-				http.Error(w, "请检查目标 IP、端口及网关授权，网关本机请直接选择网关", 400)
+				managementError(w, "请检查目标 IP、端口及网关授权，网关本机请直接选择网关", 400)
 				return
 			}
 			if s.Expires == nil && s.Target != "gateway" {
 				var fixed bool
 				if h.a.db.QueryRowContext(ctx, shareFixedSQL, s.Gateway, s.Target).Scan(&fixed) != nil || !fixed {
-					http.Error(w, "长期分享仅限网关或固定设备", 400)
+					managementError(w, "长期分享仅限网关或固定设备", 400)
 					return
 				}
 			}
@@ -202,18 +203,18 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		var id [8]byte
 		if _, e := rand.Read(id[:]); e != nil {
-			http.Error(w, "生成失败", 500)
+			managementError(w, "生成失败", 500)
 			return
 		}
 		s.ID = hex.EncodeToString(id[:])
 		secret, e := randomWebSecret()
 		if e != nil {
-			http.Error(w, "生成失败", 500)
+			managementError(w, "生成失败", 500)
 			return
 		}
 		webSecret, e := randomWebSecret()
 		if e != nil {
-			http.Error(w, "生成失败", 500)
+			managementError(w, "生成失败", 500)
 			return
 		}
 		var entry string
@@ -223,20 +224,20 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		defer h.createMu.Unlock()
 		if s.WebPort > 0 {
 			if _, e = h.a.db.ExecContext(ctx, `UPDATE device_shares SET revoked_at=now() WHERE web_addr IS NOT NULL AND revoked_at IS NULL AND expires_at<=now()`); e != nil {
-				http.Error(w, "回收分享端口失败", 500)
+				managementError(w, "回收分享端口失败", 500)
 				return
 			}
 			e = h.a.db.QueryRowContext(ctx, `SELECT address FROM unnest($1::text[]) AS t(address)
                 WHERE NOT EXISTS (SELECT 1 FROM device_shares WHERE web_addr=address AND revoked_at IS NULL)
                 LIMIT 1`, h.web).Scan(&entry)
 			if e != nil {
-				http.Error(w, "没有可用的 Web 分享端口，请先撤销不再使用的分享", 409)
+				managementError(w, "没有可用的 Web 分享端口，请先撤销不再使用的分享", 409)
 				return
 			}
 		}
 		_, e = h.a.db.ExecContext(ctx, `INSERT INTO device_shares(id,gateway,department,gateway_key,owner_id,owner_version,target,web_port,web_tls,ssh_port,secret_hash,web_hash,expires_at,web_addr,client_id,client_node,client_key,subnet,note) VALUES($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),NULLIF($15,'')::uuid,NULLIF($16,''),NULLIF($17,''),$18,$19)`, s.ID, s.Gateway, department, publicKey, p.UserID, p.Version, s.Target, s.WebPort, s.WebTLS, s.SSHPort, credentialHash(secret), credentialHash(webSecret), s.Expires, entry, s.Client, s.node, s.key, s.Subnet, s.Note)
 		if e != nil {
-			http.Error(w, "保存失败", 500)
+			managementError(w, "保存失败", 500)
 			return
 		}
 		if s.Client != "" {
@@ -249,7 +250,7 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 				defer stop()
 				_, _ = h.a.db.ExecContext(clean, "UPDATE device_shares SET revoked_at=now() WHERE id=$1", s.ID)
 				h.a.wakeHeadscaleClientPolicy()
-				http.Error(w, "分享策略未生效，请刷新路由后重试", 503)
+				managementError(w, "分享策略未生效，请刷新路由后重试", 503)
 				return
 			}
 		}
@@ -277,7 +278,7 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		defer h.mu.Unlock()
 		result, e := h.a.db.ExecContext(ctx, "UPDATE device_shares SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL", id)
 		if e != nil {
-			http.Error(w, "撤销失败", 500)
+			managementError(w, "撤销失败", 500)
 			return
 		}
 		for s, cancel := range h.active {
@@ -292,7 +293,7 @@ func (h *shareHub) admin(w http.ResponseWriter, r *http.Request) {
 		log.Printf("device share revoked id=%q by=%s", id, p.UserID)
 		jsonOut(w, true)
 	default:
-		http.Error(w, "method", 405)
+		managementError(w, "method", 405)
 	}
 }
 

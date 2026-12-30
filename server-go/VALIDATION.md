@@ -1,3 +1,5 @@
+> Historical validation log. The vanilla DOM tests below were retired with the React migration. For current checks see ../.github/workflows/pr-integration-checks.yml.
+
 # Validation Snapshot: 2026-09-08
 
 ## SSH credential repair verification: 2026-09-14

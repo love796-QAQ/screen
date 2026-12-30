@@ -1,5 +1,15 @@
 # 管理端前端联调与优化建议
 
+## 管理端 1.0.11 对接清单（Gemini）
+
+本节优先于下面的历史交接。请沿用现有界面和交互，在 codex/ui-integration 上完成一次联调。
+
+1. 单网关及客户端 GET /api/v1/device-shares 列表的 items 已统一为 id、client、subnet、gateway、target、webPort、webTls、sshPort、expires、note、creator、activeConnections。按列表用途读取，概览 ?all=1 的额外元数据不变。请收敛 DeviceShareDialog、SharesSubTab 及公共类型的大写兜底，创建请求也统一 camelCase。验证创建、列表、修改到期时间、撤销，勿把一次性凭据写入日志。
+2. 管理接口逐步返回 {"code":"CONFLICT","error":"记录已存在"}。保留现有 auth.ts 对文本和 JSON 的双解析，登录过期仍按 HTTP 401 处理。分开处理文件流、终端和设备代理响应。
+3. 当前三个入口仍为独立 HTML，已提供 gzip。先比较实际下载体积及二次加载，再决定拆分。若启用 Vite 分包，请同步调整 build.ts、sync:web、scripts/check-web-sync.mjs，提交全部引用产物和许可。入口保持 /admin、/terminal.html、/sftp.html，引用使用绝对路径 /assets/<名称>-<至少8位哈希>.js、.css 或 .woff2。不要删除 web/auth.js、scrollbars.css。新旧页面切换需验证打开中的页面不会因延迟加载旧块而失败。
+4. 请用 React 实际页面替代旧 DOM 断言，优先覆盖登录恢复、网关列表、分享操作及终端/SFTP 打开。桌面和手机各测主要流程即可。不要改 Agent 或协议。
+
+
 Jim 负责前端设计和实现，Codex 负责后端、接口联调、部署与验证。双方在 `codex/ui-integration` 协作。开始前拉取最新代码，先查看本页待处理项。
 
 发现问题时，Codex 在本页补充复现条件、建议和验收标准。Jim 完成后标为「待验证」并附提交号。联调通过后由 Codex 标为「已验证」并附验证范围。已记录的问题直接更新原条目。
