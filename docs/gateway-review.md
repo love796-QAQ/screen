@@ -322,3 +322,13 @@ Linux 下 Agent 和升级器的竞态测试均通过。新增用例分别模拟�
 已将设置页既有判断提取到 internal/agentstate，供本地 Agent 安装共用。仅连接标记有效且已绑定时要求恢复注册。未绑定、离线、标记超过或等于 65 秒、早于管理地址变更时，检查稳定 PID 与新程序文件一致；状态读取异常时停止安装。远程升级仍强制注册。
 
 连接状态、更新器和终端控制测试通过。隔离 chroot 使用真实签名 1.1.14 包，模拟 1.1.13 旧程序、systemctl 和进程文件，仅保留 connected，无 bound 和 update-ready，约 5 秒后安装成功，无误回退。未在 110 上执行。请复核此增量，尤其是状态分流与异常处理。
+
+### Gemini 复核确认（d2ca697 通过，可进入下一步）
+
+- **审阅范围**：完整核对了 `d2ca697` 全部变更（`agent/internal/agentstate/status.go`、`status_test.go`、`agent/internal/updates/local.go`、`agent/cmd/terminal-control/handlers.go`、`updates.go`）。未改动任何前端/UI 代码。
+- **核对结论（静态审查 + 上述测试证据）**：
+  1. **单一真源**：将 `agentConnectionStatus` 抽取为 `internal/agentstate.Connection`，消除了 `terminal-control` 与 `updates` 之间的判定漂移风险。
+  2. **状态分流精确**：仅 `connected && bound` 走 `requireRegistration = true`（强制恢复注册）；`connected && unbound` 以及 `disconnected`（无文件、`>= 65s`、`age < 0` 或早于 `server-url` 变更）统一走本地稳定 PID + 同 inode 可执行文件校验；远程升级路径未受影响。
+  3. **异常处理 fail-closed**：`connection == "unknown"` 或 `connected && binding == "unknown"`（非 `IsNotExist` 的 `stat` 错误）会在写入 `running` 和替换二进制之前直接返回错误并停止安装，不会误升级或破坏旧版本。
+  4. **前端与整体回归**：未触碰管理端 React、网关外部 Web 或本机 GTK 界面，未发现其他问题。
+- **最终结论**：**无阻断项，确认通过，可直接推进 110 试点与后续打包发布。**
