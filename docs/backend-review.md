@@ -1,0 +1,103 @@
+# 后端、CI 与测试交叉审查建议（给 Codex）
+
+## 协作说明
+
+- **基准分支与提交**：`codex/ui-integration` @ `fe033c6`
+- **审查范围**：`server-go/`（后端服务、接口契约、静态资源与测试）、`.github/workflows/`、Docker 构建流程及前后端协作闭环。
+- **审查方式**：静态代码审查（未在本地启动 PostgreSQL/Redis 集成环境或 91 实机验证）。
+- **边界说明**：以下建议按优先级整理，供 Codex 结合现网部署方式与排期自行评估采纳范围和实施节奏；**不涉及修改 `main` 分支**。修复后如需前端配合（如权限字段对接、错误格式兼容），可直接在本分支反馈。
+
+总体上，当前后端的租户隔离模型（`server-go/cmd/server/tenant_authorization.go`）、SSH 主机指纹信任校验以及 Web 代理改写逻辑已经比较扎实。主要改进空间集中在**测试兼容性、安全边界、API 契约一致性、查询性能以及 CI 门禁**。
+
+---
+
+## P0：构建/测试阻断与安全边界
+
+### 1. Go 单元测试因前端重构已失效
+
+- **位置**：`server-go/cmd/server/ssh_identities_test.go:105-135`（`TestAdminSSHMockFormUsesDualCredentialFields`）
+- **问题**：该测试直接读取 `../../web/admin.html`，并断言旧版 DOM ID（如 `id="sshDirectPassword"`、`id="sshDirectPrivateKey"`、`id="sshIdentityPassword"`、`id="sshIdentityPrivateKey"`）及旧版函数名（如 `async function saveSSHSettings(event)`、`async function saveSSHIdentity(event)`）。前端迁移到 React 后，该用例必然失败。
+- **建议**：将该用例收敛为纯后端接口单测（覆盖双凭据字段校验与优先级等契约），前端表单结构与交互改由前端单测或 E2E 冒烟覆盖。
+
+### 2. 登录接口缺少防爆破限流与退避
+
+- **位置**：`server-go/cmd/server/main.go:445-473`（`POST /api/v1/auth/login`）
+- **问题**：当前登录接口对单 IP 和单用户名均无失败计数、锁定或退避机制。由于认证使用 `bcrypt`，高频恶意请求除了撞库风险外，还可能直接打满后端 CPU。
+- **建议**：基于现有 Redis（不可用时可用进程内限流兜底）增加按 IP 和按用户名的滑动窗口限流及短时退避，并返回清晰的 429 提示。
+
+### 3. 反代 HTTPS 场景下 Session Cookie 可能丢失 `Secure` 标志
+
+- **位置**：`server-go/cmd/server/main.go:495-497`（`setOperatorCookie`）
+- **问题**：当前代码写死了 `Secure: r.TLS != nil`。如果线上由 Nginx / Caddy / 网关终止 TLS 再反代到 `:18080`，后端看到的 `r.TLS` 为 `nil`，会导致 `remote_ops_session` 丢失 `Secure` 属性。
+- **建议**：增加显式配置项（如 `COOKIE_SECURE` 或 `TRUST_PROXY_HTTPS`），或在可信反代模式下识别 `X-Forwarded-Proto: https`。
+
+### 4. 入口 HTML 缓存与安全响应头不一致
+
+- **位置**：`server-go/cmd/server/main.go:3151-3179`
+- **问题**：
+  - `/admin` 和 `/admin/` 设置了 `Cache-Control: no-cache`，但 `/terminal.html` 和 `/sftp.html` 漏设了该响应头，发版后浏览器可能继续使用旧版单文件 HTML。
+  - 三个管理端入口页均未统一设置 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`（或 CSP `frame-ancestors 'none'`）等基础安全响应头。
+- **建议**：抽取统一的入口 HTML 响应辅助函数，补齐 `Cache-Control: no-cache` 与基础安全头（注意与 Web 代理路由区分，不要误伤被代理页面的改写逻辑）。
+
+---
+
+## P1：API 契约、性能与 CI/部署闭环
+
+### 5. CI 缺少 PR 门禁、Go 单测与前后端产物漂移校验
+
+- **位置**：`.github/workflows/server-docker.yml:2-10`、`server-go/Dockerfile:1-14`
+- **问题**：
+  - `server-docker.yml` 仅在 `push` 到 `main`（或打 tag / 手动触发）时运行，缺少 `pull_request` / 联调分支门禁，也未执行 `go test ./...`（导致第 1 项失效未被提前拦截）。
+  - `paths` 过滤条件未包含 `frontend/**`，且 `Dockerfile` 直接 `COPY web /web`，不负责构建前端，容易出现 `frontend/src` 与已提交的 `server-go/web/*.html` 不一致。
+- **建议**：补充一个轻量 CI workflow（或扩展现有检查），在 PR 和联调分支 push 时执行：
+  1. `cd server-go && go test ./...`
+  2. `cd frontend && npm ci && npm run build && npm run sync:web`
+  3. 校验 `git diff --exit-code server-go/web`（避免源码与构建产物漂移）
+
+### 6. `my-role-summary` 未返回有效权限点列表
+
+- **位置**：`server-go/cmd/server/tenant_members.go:51-95`（`GET /api/v1/organizations/{orgId}/my-role-summary`）
+- **问题**：接口目前仅返回 `platformAdmin` 与角色名称/key（`id`、`name`、`systemKey`），未返回聚合后的有效权限列表（例如 `permissions: string[]`）。虽然接口层鉴权严格，但前端只能退化为按 `platformAdmin` / `role === 'admin'` 做粗粒度显隐，普通成员容易看到无权限按钮并在点击后收到 403。
+- **建议**：在该接口中补充当前用户在组织内的有效权限点集合（如有部门作用域差异，也可按需要返回摘要），便于前端对齐细粒度按钮与入口显隐。
+
+### 7. API 字段命名与错误响应格式不统一，部分接口透出内部错误
+
+- **位置**：
+  - 字段命名：`server-go/cmd/server/device_share.go:18-35` vs `server-go/cmd/server/share_overview.go:45`
+  - 内部错误透出：`server-go/cmd/server/main.go:535`、`server-go/cmd/server/main.go:1063`、`server-go/cmd/server/main.go:3540`
+- **问题**：
+  - `shareSpec` / `deviceShare` 结构体缺少 `json:"..."` tag，导致 `GET /api/v1/device-shares?gateway=...` 返回 PascalCase（`ID`、`WebPort`、`SSHPort` 等），而同一接口的 `?all=1` 概览返回 camelCase（`id`、`webPort`、`sshPort` 等）。
+  - 全后端有约 827 处 `http.Error(...)` 返回纯文本错误，且中英文混杂；同时上述几处直接把 `e.Error()` 返回给客户端，存在泄露 SQL/驱动内部信息的风险。
+- **建议**：
+  - 为 `shareSpec` / `deviceShare` 补齐 camelCase `json` tag（如涉及兼容，可先确认前端同步调整后切换）。
+  - 新增/改造接口逐步统一为 `{ "code": "...", "error": "..." }` JSON 响应格式，内部错误仅记录服务端日志，对客户端返回受控文案。
+
+### 8. `audits` / `sessions` 存在 N+1 鉴权查询与“先截断后过滤”
+
+- **位置**：
+  - `server-go/cmd/server/main.go:1043-1086`（`GET /api/v1/audits`）
+  - `server-go/cmd/server/main.go:531-557`（`GET /api/v1/sessions`）
+- **问题**：两个接口均先用 `LIMIT 200` / `LIMIT 100` 拉取结果，再在 `for rows.Next()` 循环内逐行调用 `tenantHistoricalAuditAllowed` / `tenantSessionBusinessAllowed`，产生 N+1 数据库查询；更严重的是 `LIMIT` 发生在权限过滤**之前**——如果最近的 200 条记录属于其他组织/部门，非管理员查到的结果可能为空或残缺。
+- **建议**：将权限过滤条件尽可能下推到 SQL（或先按组织/部门范围过滤再分页），同时为 `audits` 接口补充服务端分页（如 `cursor` / `limit`）以及常用时间范围/动作筛选。
+
+---
+
+## P2：工程卫生与长期演进
+
+### 9. 清理遗留静态资源与旧版 DOM 测试脚本
+
+- **位置**：`server-go/web/`、`server-go/cmd/server/main.go:3158-3192`、`server-go/tests/`
+- **现状**：
+  - 新版 `admin.html`、`terminal.html`、`sftp.html` 已经完全自包含，但 `server-go/web/` 下仍保留约 19 个旧版 `.js`/`.css` 与 `vendor/xterm/` 文件，`main.go` 仍在注册对应旧路由。
+  - `server-go/tests/` 下约有 54 个面向旧版 vanilla HTML/DOM 结构的 JS/Python 测试脚本，现已与 React 前端脱节。
+- **建议**：待 91 实机验收稳定、确认不再需要回退旧前端后，一并下线旧路由与遗留静态文件，并将旧 DOM 测试归档或替换为少量针对 React UI 的核心 Playwright 冒烟用例。
+
+### 10. 拆分 `main.go` 并利用 Go 1.23 原生路由增强
+
+- **位置**：`server-go/cmd/server/main.go`（约 3,612 行）、`server-go/go.mod:3`（`go 1.23`）
+- **建议**：后续维护中可按领域逐步拆出路由注册、认证、审计、网关管理等文件；同时利用 Go 1.23 标准库 `http.ServeMux` 的方法与路径参数匹配（例如 `GET /api/v1/organizations/{orgId}/members/{memberId}`），减少大量手写 `strings.HasSuffix` / `strings.SplitN` 分发逻辑。
+
+### 11. 长期静态资源交付形态优化
+
+- **现状**：当前采用单文件内联 HTML 构建（`admin.html` ~830 KB、`terminal.html` ~711 KB、`sftp.html` ~435 KB，合计约 2 MB），在联调阶段部署简单、改动最小。
+- **长期建议**：合并主干且发布流程稳定后，可评估新增作用域受控的 `/assets/` 静态路由（配合 `Cache-Control: immutable` 与 gzip/brotli 压缩），既能减少发版后的全量重下，也为后续收紧 CSP（摆脱 inline script/style 依赖）留出空间。
