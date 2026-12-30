@@ -41,6 +41,29 @@ class OpsWorkspaceBrowserTest(unittest.TestCase):
  def setUpClass(cls): cls.server=ThreadingHTTPServer(('127.0.0.1',0),Fixture); cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True); cls.thread.start(); cls.url=f'http://127.0.0.1:{cls.server.server_port}'
  @classmethod
  def tearDownClass(cls): cls.server.shutdown(); cls.thread.join(timeout=3); cls.server.server_close()
+ def test_appearance_follows_system_and_persists_override(self):
+  with sync_playwright() as p:
+   browser=p.chromium.launch(headless=True)
+   page=browser.new_page(viewport={'width':390,'height':844},color_scheme='light')
+   page.set_default_timeout(5000)
+   page.goto(self.url+'/admin')
+   page.locator('body.authenticated').wait_for()
+   background=lambda: page.evaluate("getComputedStyle(document.body).backgroundColor")
+   light=background()
+   page.emulate_media(color_scheme='dark')
+   dark=background()
+   self.assertNotEqual(light,dark)
+   self.assertFalse(page.locator('.appearance [data-mode="light"]').is_visible())
+   page.locator('#profileMenu summary').click()
+   page.locator('[data-mode="light"]').click()
+   page.reload()
+   page.locator('body.authenticated').wait_for()
+   self.assertEqual(background(),light)
+   page.locator('#profileMenu summary').click()
+   page.locator('[data-mode="auto"]').click()
+   self.assertEqual(background(),dark)
+   self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),390)
+   browser.close()
  def test_multi_gateway_screenshot_and_single_detail(self):
   with sync_playwright() as p:
    Fixture.scan_status='running'

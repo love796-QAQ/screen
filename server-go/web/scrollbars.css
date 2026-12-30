@@ -7,3 +7,29 @@ html,body,*{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) var(--sc
 ::-webkit-scrollbar-thumb:hover{background:var(--scrollbar-thumb-hover);background-clip:padding-box}
 ::-webkit-scrollbar-button{display:none}
 @media(forced-colors:active){html,body,*{scrollbar-color:auto}::-webkit-scrollbar-thumb{background:CanvasText}}
+
+/* Shared semantic colors. Native controls and menus use the same color scheme. */
+:root {
+ color-scheme:light dark;
+ --ui-bg:light-dark(#f7f8fa,#15171c);
+ --ui-paper:light-dark(#fff,#20232b);
+ --ui-raised:light-dark(#fff,#282c36);
+ --ui-fill:light-dark(#f3f5f8,#292d37);
+ --ui-line:light-dark(#e0e4eb,#353a46);
+ --ui-text:light-dark(#20242d,#edf0f6);
+ --ui-muted:light-dark(#606a7c,#aab4c6);
+ --ui-primary:light-dark(#315bd8,#4165d5);
+ --ui-deep:light-dark(#2146b7,#3355bd);
+ --ui-link:light-dark(#284fc5,#a1b8ff);
+ --ui-soft:light-dark(#ebf0ff,#293758);
+ --ui-ok:light-dark(#087653,#65dcab);
+ --ui-ok-bg:light-dark(#e3f6ec,#193c34);
+ --ui-bad:light-dark(#b53232,#ff9a97);
+ --ui-bad-bg:light-dark(#ffefee,#482b32);
+ --ui-warn:light-dark(#8f5508,#ffcb81);
+ --ui-warn-bg:light-dark(#fff4db,#433721);
+ --scrollbar-thumb:light-dark(#c3cad6,#50596b);
+ --scrollbar-thumb-hover:light-dark(#8791a4,#79869c);
+}
+:root[data-appearance="light"] {color-scheme:light}
+:root[data-appearance="dark"] {color-scheme:dark}
