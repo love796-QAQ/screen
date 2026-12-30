@@ -98,9 +98,9 @@ func writeJSON(p string, v any) error {
 
 var lastStatusLog string
 
-func (s *Status) save() {
+func (s *Status) save() error {
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	_ = writeJSON(PrivateDir+"/status.json", s)
+	err := writeJSON(PrivateDir+"/status.json", s)
 	k := s.ID + "/" + s.Status + "/" + s.Phase
 	if k != lastStatusLog {
 		lastStatusLog = k
@@ -111,6 +111,7 @@ func (s *Status) save() {
 			f.Close()
 		}
 	}
+	return err
 }
 func command(args ...string) error {
 	if commandHook != nil {
@@ -434,11 +435,16 @@ func recoverIncompleteStatus() error {
 		}
 	case "running", "queued", "checking", "downloading", "installing", "verifying", "recovering", "applying", "rolling_back":
 		s.Status, s.Phase = "failed", "complete"
-		s.CurrentVersion = installed()
 		s.Available, s.Downloaded = false, false
 		s.AvailableVersion = ""
-		s.Message = "上次更新任务已中断，请重新检查更新；已下载的部分内容将尝试续传"
-		s.save()
+		if s.Component == "agent" {
+			s.CurrentVersion = binaryAgentVersion(rootPath(agentPath))
+			s.Message = "上次 Agent 更新已中断，请核对当前版本和网关连接"
+		} else {
+			s.CurrentVersion = installed()
+			s.Message = "上次更新任务已中断，请重新检查更新；已下载的部分内容将尝试续传"
+		}
+		return s.save()
 	}
 	return nil
 }

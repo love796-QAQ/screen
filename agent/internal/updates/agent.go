@@ -306,7 +306,14 @@ func RecoverAgent() error {
 		return e
 	}
 	defer unlock()
-	return recoverAgentLocked(true)
+	if err := recoverAgentLocked(true); err != nil {
+		return err
+	}
+	// A pending system transaction must stay busy until its own recovery runs.
+	if _, err := os.Stat(filepath.Join(PrivateDir, "transaction.json")); !os.IsNotExist(err) {
+		return err
+	}
+	return recoverIncompleteStatus()
 }
 
 // Keep .previous available for ExecStopPost and another interrupted recovery.

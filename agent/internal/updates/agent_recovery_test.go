@@ -3,6 +3,7 @@
 package updates
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,5 +164,64 @@ func TestBackupAgentSpacePreflight(t *testing.T) {
 	}
 	if b, err := os.ReadFile(dest + ".previous"); err != nil || string(b) != "current" {
 		t.Fatal("backup not refreshed", err)
+	}
+}
+
+func TestInterruptedAgentStatus(t *testing.T) {
+	oldRoot, oldDir := targetRoot, PrivateDir
+	targetRoot, PrivateDir = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { targetRoot, PrivateDir = oldRoot, oldDir })
+	dest := rootPath(agentPath)
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(PrivateDir, "status.json")
+	for _, version := range []string{"1.1.13", "1.1.14", ""} {
+		if err := os.WriteFile(dest, []byte("#!/bin/sh\necho "+version+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		s := Status{ID: "local-agent", Component: "agent", Source: "local", Action: "install", Status: "running", Phase: "installing", CurrentVersion: "1.1.13", AvailableVersion: "1.1.14", Available: true, Downloaded: true}
+		if err := s.save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := recoverIncompleteStatus(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Status
+		if err = json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != s.ID || got.Component != "agent" || got.CurrentVersion != version || got.Status != "failed" || got.Phase != "complete" || got.Available || got.Downloaded || got.AvailableVersion != "" {
+			t.Fatalf("unexpected recovered state: %+v", got)
+		}
+	}
+}
+
+func TestAgentStopReleasesBusyStatus(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("recovery requires a root-owned state directory")
+	}
+	oldRoot, oldDir := targetRoot, PrivateDir
+	targetRoot, PrivateDir = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { targetRoot, PrivateDir = oldRoot, oldDir })
+	s := Status{Component: "agent", Status: "running", Phase: "installing"}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := RecoverAgent(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(PrivateDir, "status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &s); err != nil || s.Status != "failed" || s.Phase != "complete" {
+		t.Fatalf("stop left stale state: %+v, %v", s, err)
 	}
 }
