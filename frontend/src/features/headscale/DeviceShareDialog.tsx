@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Eye, EyeOff, Share2, Trash2 } from 'lucide-react';
 import { apiJSON, getErrorMessage } from '@/lib/api';
+import { buildDeviceSharePayload } from '@/lib/device-share';
 import { formatDateTime } from '@/lib/time';
 import { copyToClipboard } from '@/lib/copy';
 import { useToast } from '@/context/ToastContext';
@@ -110,28 +111,28 @@ export function DeviceShareDialog({
     }
     setSaving(true);
     try {
-      const isGwLocal = !isClientMode && kind === 'gateway';
-      const body: Record<string, unknown> = {
-        Gateway: gateway || '',
-        Target: isGwLocal ? 'gateway' : targetIp.trim(),
-        WebPort: enableWeb ? (isGwLocal ? 80 : Number(webPort) || 80) : 0,
-        WebTLS: enableWeb && !isGwLocal && scheme === 'https',
-        SSHPort: enableSsh ? (isGwLocal ? 22 : Number(sshPort) || 22) : 0,
-        Minutes: Number(minutes),
-        Note: note.trim(),
-      };
-      if (isClientMode) {
-        body.Client = client;
-        if (subnet) body.Subnet = subnet;
-      }
-      // Note: PascalCase payload preserved for Go backend contract
+      const body = buildDeviceSharePayload({
+        isClientMode,
+        gateway,
+        client,
+        subnet,
+        kind,
+        targetIp,
+        enableWeb,
+        scheme,
+        webPort,
+        enableSsh,
+        sshPort,
+        minutes,
+        note,
+      });
       const info = await apiJSON<DeviceShareCreateResponse>('/api/v1/device-shares', {
         method: 'POST',
         json: body,
       });
       setCreated({
         info,
-        sshPort: Number(body.SSHPort) || 22,
+        sshPort: Number(body.sshPort) || 22,
         sshUser: sshUser.trim(),
       });
       toast.success('分享已创建（凭据仅显示一次）');
@@ -144,7 +145,7 @@ export function DeviceShareDialog({
   };
 
   const handleRevoke = async (item: DeviceShareItem) => {
-    const id = item.id || item.ID || '';
+    const id = item.id;
     const ok = await confirm({
       title: '撤销分享',
       message: '撤销后访问链接和 SSH 跳板立即失效，确定继续？',
@@ -399,17 +400,17 @@ export function DeviceShareDialog({
               <div className="text-xs font-semibold text-[var(--text-secondary)]">当前有效分享 ({items.length})</div>
               <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] text-xs">
                 {items.map((s) => {
-                  const id = s.id || s.ID || '';
-                  const exp = s.expires || s.Expires;
+                  const id = s.id;
+                  const exp = s.expires;
                   return (
                     <div key={id} className="flex items-center justify-between gap-2 px-3 py-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="tabular-mono font-medium">
-                            {s.target || s.Target || '本机'}
+                            {s.target || '本机'}
                           </span>
-                          {(s.webPort || s.WebPort) ? <Badge tone="info">Web</Badge> : null}
-                          {(s.sshPort || s.SSHPort) ? <Badge tone="purple">SSH</Badge> : null}
+                          {s.webPort ? <Badge tone="info">Web</Badge> : null}
+                          {s.sshPort ? <Badge tone="purple">SSH</Badge> : null}
                         </div>
                         <div className="text-[11px] text-[var(--text-muted)]">
                           有效期：{exp ? formatDateTime(exp) : '长期'}

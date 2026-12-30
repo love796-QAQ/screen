@@ -394,28 +394,30 @@ export interface DerpState {
   checkedId?: number;
 }
 
+export interface MyRoleSummary {
+  platformAdmin?: boolean;
+  roles?: Array<{ id?: string; name?: string; systemKey?: string }>;
+  permissionGrants?: RolePermission[];
+  departmentId?: string;
+  accessDepartmentIds?: string[] | null;
+}
+
 export interface DeviceShareItem {
-  id?: string;
-  ID?: string;
+  id: string;
   name?: string;
   client?: string;
+  subnet?: string;
   gateway?: string;
   target?: string;
-  Target?: string;
   webPort?: number;
-  WebPort?: number;
+  webTls?: boolean;
   sshPort?: number;
-  SSHPort?: number;
   creator?: string;
-  Creator?: string;
   note?: string;
-  Note?: string;
   created?: string;
   lastUsed?: string;
   activeConnections?: number;
-  ActiveConnections?: number;
   expires?: string;
-  Expires?: string;
 }
 
 export interface DeviceShareEvent {

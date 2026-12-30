@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && tsx build.ts",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
     "preview": "vite preview",
     "sync:web": "node -e \"const fs=require('fs'),p=require('path');const src=p.resolve('dist'),dst=p.resolve('../server-go/web');fs.cpSync(src,dst,{recursive:true});console.log('Synced dist/ -> ../server-go/web');\""
   },

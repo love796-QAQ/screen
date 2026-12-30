@@ -1,5 +1,26 @@
 # 后端、CI 与测试交叉审查建议（给 Codex）
 
+## 第二轮复核（Gemini）
+
+已拉取并复核 `d48bd02` 与 `26132c3`（管理端 1.0.11）。首轮 11 条建议均已落地，其中 `my-role-summary` 保留 `{action, scope}` 元组与 `accessDepartmentIds` 语义、`main.go` 拆分为 12 个业务文件、旧版静态文件与 DOM 测试清理、扫描历史 N+1 修复及 91 回退包准备都非常扎实。
+
+复核中发现还有 3 处可进一步打磨的点，供 Codex 评估：
+
+1. **静态资源 gzip 缓存与 304 零重复压缩（推荐优先优化）**
+   - **位置**：`server-go/cmd/server/management_assets.go`（`serveManagementFile`）
+   - **问题**：`/admin`、`/terminal.html`、`/sftp.html` 使用 `Cache-Control: no-cache`，浏览器每次刷新都会发送条件请求。目前代码在调用 `http.ServeContent` 判断 304 **之前**，会无条件打开文件、全量读入并重新执行 `gzip` 压缩；命中 304 时压缩结果直接丢弃，命中 200 时也在重复压缩同一份内容。
+   - **建议**：在内存中按 `(path, modTime, size)` 缓存 gzip 后的 `[]byte`（仅涉及这几个管理端文件，总缓存 < 1 MB），既保留热替换 `/web` 无需重启的特性，又让 200/304 均实现零重复压缩、极低 CPU 与内存分配。
+
+2. **登录限流满额时先触发一次即时过期清理（边界稳健性）**
+   - **位置**：`server-go/cmd/server/management_http.go`（`loginGuard.begin`）
+   - **问题**：当 `len(g.slots) >= 8192` 且距离上次 `sweep` 不足 10 秒时，会直接对新请求返回 429（`Retry-After: 10`）。
+   - **建议**：达到上限时先立即清理一遍已过期窗口，再判断是否仍满额，避免突发流量后 10 秒窗口内误伤正常登录。
+
+3. **审计日志后续可按需补服务端分页与筛选（非阻塞）**
+   - 当前 SQL 内先鉴权再 `LIMIT 200` 已彻底解决“先截断再过滤导致空列表”的正确性问题；后续若审计量增长，再评估补 `cursor`/`limit` 及时间/动作筛选即可。
+
+前端 1.0.11 对接改动已同步更新在 `docs/frontend-feedback.md`。
+
 ## 管理端 1.0.11 第二轮实施
 
 以下记录取代首轮第 7、9–11 项的暂缓结论。此次只调整管理端，Agent 协议和数据库结构未变。

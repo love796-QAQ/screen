@@ -28,11 +28,13 @@ type Listener = (state: AuthState) => void;
 class AuthError extends Error {
   status?: number;
   code?: string;
-  constructor(message: string, status?: number, code?: string) {
+  retryAfter?: number;
+  constructor(message: string, status?: number, code?: string, retryAfter?: number) {
     super(message);
     this.name = 'AuthError';
     this.status = status;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -47,7 +49,7 @@ class AuthManager {
   private activityInstalled = false;
 
   constructor() {
-    if (typeof BroadcastChannel !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
       try {
         this.channel = new BroadcastChannel('remote-ops-auth');
         this.channel.onmessage = (e) => {
@@ -228,10 +230,12 @@ class AuthManager {
       } catch {
         text = '';
       }
-      // Try parsing JSON { error } if backend responds with JSON
+      let errorCode: string | undefined;
+      // Parse JSON { code, error } while preserving plain-text error fallback
       if (text.startsWith('{')) {
         try {
-          const parsed = JSON.parse(text) as { error?: string; message?: string };
+          const parsed = JSON.parse(text) as { code?: string; error?: string; message?: string };
+          if (parsed.code) errorCode = String(parsed.code);
           if (parsed.error || parsed.message) {
             text = String(parsed.error || parsed.message);
           }
@@ -239,10 +243,17 @@ class AuthManager {
           // keep raw text
         }
       }
+      let retryAfter: number | undefined;
+      if (res.status === 429) {
+        const rawHeader = res.headers.get('Retry-After')?.trim();
+        if (rawHeader && /^\d+$/.test(rawHeader)) {
+          retryAfter = Math.max(1, Number.parseInt(rawHeader, 10));
+        }
+      }
       if (res.status === 401) {
         this.clearLocal('unauthorized');
       }
-      throw new AuthError(text || `请求失败 (${res.status})`, res.status);
+      throw new AuthError(text || `请求失败 (${res.status})`, res.status, errorCode, retryAfter);
     }
     return res;
   }

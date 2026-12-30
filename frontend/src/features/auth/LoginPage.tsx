@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Monitor, Moon, MonitorSmartphone, Sun } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { getErrorMessage } from '@/lib/api';
+import { AuthError } from '@/lib/auth';
 import { getAppearance, setAppearance, subscribeAppearance, type AppearanceMode } from '@/lib/appearance';
 import { Button } from '@/components/ui/Button';
 import { Field, Input } from '@/components/ui/FormControls';
@@ -13,15 +14,25 @@ export function LoginPage() {
   const [password, setPassword] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [retryAfterSeconds, setRetryAfterSeconds] = React.useState(0);
   const [mode, setMode] = React.useState<AppearanceMode>(() => getAppearance());
   const composingRef = React.useRef(false);
   const inFlightRef = React.useRef(false);
 
   React.useEffect(() => subscribeAppearance(setMode), []);
 
+  const isRateLimited = retryAfterSeconds > 0;
+  React.useEffect(() => {
+    if (!isRateLimited) return;
+    const timer = window.setInterval(() => {
+      setRetryAfterSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRateLimited]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (composingRef.current || inFlightRef.current) return;
+    if (composingRef.current || inFlightRef.current || retryAfterSeconds > 0) return;
     const u = username.trim();
     if (!u || !password) {
       setError('请输入账号和密码');
@@ -33,8 +44,15 @@ export function LoginPage() {
     try {
       await login(u, password);
       setPassword('');
+      setRetryAfterSeconds(0);
     } catch (err) {
-      setError(getErrorMessage(err, '登录失败，请检查账号或密码'));
+      if (err instanceof AuthError && err.status === 429) {
+        const waitSec = err.retryAfter && err.retryAfter > 0 ? err.retryAfter : 0;
+        setRetryAfterSeconds(waitSec);
+        setError(getErrorMessage(err, '登录尝试过于频繁，请稍后重试'));
+      } else {
+        setError(getErrorMessage(err, '登录失败，请检查账号或密码'));
+      }
     } finally {
       inFlightRef.current = false;
       setSubmitting(false);
@@ -121,7 +139,11 @@ export function LoginPage() {
                 : 'border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-200',
             )}
           >
-            {error || authState.message}
+            {error
+              ? retryAfterSeconds > 0
+                ? `${error}（请等待 ${retryAfterSeconds} 秒后重试）`
+                : error
+              : authState.message}
           </div>
         )}
 
@@ -164,8 +186,18 @@ export function LoginPage() {
               className="h-11"
             />
           </Field>
-          <Button type="submit" variant="primary" loading={submitting} className="h-11 w-full text-sm">
-            {submitting ? '正在验证...' : '登录'}
+          <Button
+            type="submit"
+            variant="primary"
+            loading={submitting}
+            disabled={retryAfterSeconds > 0}
+            className="h-11 w-full text-sm"
+          >
+            {submitting
+              ? '正在验证...'
+              : retryAfterSeconds > 0
+                ? `请等待 ${retryAfterSeconds} 秒后重试`
+                : '登录'}
           </Button>
         </form>
 

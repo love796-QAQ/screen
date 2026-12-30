@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
-import type { Department, Device, Gateway, HeadscaleClient, Organization } from '@/types/api';
+import { hasPermissionGrant } from '@/lib/permissions';
+import type { Department, Device, Gateway, HeadscaleClient, MyRoleSummary, Organization } from '@/types/api';
 import { useAuth } from './AuthContext';
 import { ROLE_LABELS } from '@/lib/labels';
 
@@ -20,6 +21,8 @@ interface OrgContextValue {
   gateways: Gateway[];
   devices: Device[];
   meshClients: HeadscaleClient[];
+  roleSummary: MyRoleSummary | null;
+  canGrant: (action: string) => boolean;
   myRoleLabel: string;
   orgSwitchNonce: number;
   loading: boolean;
@@ -136,11 +139,10 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     queryKey: ['org', userKey, activeOrgId, 'my-role'],
     enabled: enabled && Boolean(activeOrgId) && !isPlatformAdmin,
     queryFn: async ({ signal }) => {
-      const data = await apiJSON<{ roles?: Array<{ systemKey?: string; name?: string }> }>(
+      return await apiJSON<MyRoleSummary>(
         `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/my-role-summary`,
         { signal },
       );
-      return data?.roles ?? [];
     },
   });
 
@@ -184,9 +186,16 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const devices = devicesQuery.data ?? EMPTY_DEVS;
   const meshClients = meshClientsQuery.data ?? EMPTY_CLIENTS;
 
+  const roleSummary: MyRoleSummary | null = roleQuery.data ?? null;
+
+  const canGrant = React.useCallback(
+    (action: string) => hasPermissionGrant(roleSummary, action, isPlatformAdmin),
+    [roleSummary, isPlatformAdmin],
+  );
+
   const myRoleLabel = React.useMemo(() => {
     if (isPlatformAdmin) return '管理员';
-    const roles = roleQuery.data;
+    const roles = roleSummary?.roles;
     if (roles && roles.length > 0) {
       const joined = roles
         .map((r) => (r.systemKey && ROLE_LABELS[r.systemKey]) || r.name || '')
@@ -195,7 +204,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       if (joined) return joined;
     }
     return identity?.role === 'admin' ? '管理员' : '运维人员';
-  }, [isPlatformAdmin, roleQuery.data, identity?.role]);
+  }, [isPlatformAdmin, roleSummary, identity?.role]);
 
   const setActiveOrgId = React.useCallback(
     (nextId: string) => {
@@ -273,6 +282,8 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       gateways,
       devices,
       meshClients,
+      roleSummary,
+      canGrant,
       myRoleLabel,
       orgSwitchNonce,
       loading,
@@ -293,6 +304,8 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       gateways,
       devices,
       meshClients,
+      roleSummary,
+      canGrant,
       myRoleLabel,
       orgSwitchNonce,
       loading,

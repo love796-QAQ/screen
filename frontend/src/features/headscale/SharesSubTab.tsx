@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Clock, Search, Trash2 } from 'lucide-react';
 import { apiJSON, getErrorMessage } from '@/lib/api';
+import { buildDeviceShareExpiryPayload } from '@/lib/device-share';
 import { formatDateTime } from '@/lib/time';
 import { useToast } from '@/context/ToastContext';
 import { useConfirm } from '@/context/ConfirmContext';
@@ -76,8 +77,8 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
         const key = s.client ? `client:${s.client}` : `gateway:${s.gateway}`;
         if (key !== sourceFilter) return false;
       }
-      if (serviceFilter === 'web' && !s.webPort && !s.WebPort) return false;
-      if (serviceFilter === 'ssh' && !s.sshPort && !s.SSHPort) return false;
+      if (serviceFilter === 'web' && !s.webPort) return false;
+      if (serviceFilter === 'ssh' && !s.sshPort) return false;
       if (q) {
         const hay = [s.name, s.target, s.id, s.client, s.gateway].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(q)) return false;
@@ -101,12 +102,12 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
   const handleSaveDuration = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
-    const id = editTarget.id || editTarget.ID || '';
+    const id = editTarget.id;
     setSaving(true);
     try {
       const res = await apiJSON<{ verified?: boolean }>('/api/v1/device-shares', {
         method: 'PATCH',
-        json: { id, minutes: Number(minutes) },
+        json: buildDeviceShareExpiryPayload(id, Number(minutes)),
       });
       toast.success(res?.verified === false ? '有效期已保存，策略同步待确认。' : '有效期已更新');
       setEditTarget(null);
@@ -119,7 +120,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
   };
 
   const handleRevoke = async (item: DeviceShareItem) => {
-    const id = item.id || item.ID || '';
+    const id = item.id;
     const ok = await confirm({
       title: '撤销设备分享',
       message: `确定撤销分享「${item.name || id}」？撤销后链接和 SSH 跳板凭据将立即失效。`,
@@ -209,17 +210,17 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
               {/* Mobile cards */}
               <div className="divide-y divide-[var(--border-subtle)] md:hidden">
                 {filteredItems.map((s) => {
-                  const id = s.id || s.ID || '';
-                  const wp = s.webPort || s.WebPort;
-                  const sp = s.sshPort || s.SSHPort;
-                  const exp = s.expires || s.Expires;
+                  const id = s.id;
+                  const wp = s.webPort;
+                  const sp = s.sshPort;
+                  const exp = s.expires;
                   return (
                     <div key={`ms-${id}`} className="p-4 space-y-2.5 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-[var(--text-primary)] break-words">{s.name || id}</div>
                           <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)] break-all">
-                            {s.target === 'gateway' ? '网关本机' : s.target || s.Target || '客户端本机'}
+                            {s.target === 'gateway' ? '网关本机' : s.target || '客户端本机'}
                           </div>
                         </div>
                         <div className="flex shrink-0 gap-1">
@@ -229,14 +230,14 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                         <span>有效期：<span className="tabular-mono">{exp ? formatDateTime(exp) : '长期'}</span></span>
-                        <span className="tabular-mono">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</span>
+                        <span className="tabular-mono">活跃连接 {s.activeConnections ?? 0}</span>
                       </div>
                       <details className="text-[11px] text-[var(--text-muted)]">
                         <summary className="cursor-pointer select-none text-blue-600 dark:text-blue-400">更多信息</summary>
                         <div className="mt-1.5 space-y-1 rounded-lg bg-[var(--bg-surface-subtle)]/60 p-2.5">
                           <div>来源类型：{s.client ? '客户端' : '网关'}</div>
-                          {(s.creator || s.Creator) && <div>创建者：{s.creator || s.Creator}</div>}
-                          {(s.note || s.Note) && <div>备注：{s.note || s.Note}</div>}
+                          {s.creator && <div>创建者：{s.creator}</div>}
+                          {s.note && <div>备注：{s.note}</div>}
                           <div>最后使用：{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
                         </div>
                       </details>
@@ -276,23 +277,23 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {filteredItems.map((s) => {
-                      const id = s.id || s.ID || '';
-                      const wp = s.webPort || s.WebPort;
-                      const sp = s.sshPort || s.SSHPort;
-                      const exp = s.expires || s.Expires;
+                      const id = s.id;
+                      const wp = s.webPort;
+                      const sp = s.sshPort;
+                      const exp = s.expires;
                       return (
                         <tr key={id} className="hover:bg-[var(--bg-hover)]/40">
                           <td className="px-4 py-3">
                             <div className="font-medium text-[var(--text-primary)]">{s.name || id}</div>
                             <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                               {s.client ? '客户端' : '网关'}
-                              {(s.creator || s.Creator) && ` · ${s.creator || s.Creator}`}
+                              {s.creator && ` · ${s.creator}`}
                             </div>
-                            {(s.note || s.Note) && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{s.note || s.Note}</div>}
+                            {s.note && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{s.note}</div>}
                           </td>
                           <td className="px-4 py-3">
                             <div className="tabular-mono">
-                              {s.target === 'gateway' ? '网关本机' : s.target || s.Target || '客户端本机'}
+                              {s.target === 'gateway' ? '网关本机' : s.target || '客户端本机'}
                             </div>
                             <div className="mt-1 flex gap-1">
                               {wp ? <Badge tone="info" className="tabular-mono">Web {wp}</Badge> : null}
@@ -301,7 +302,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                           </td>
                           <td className="px-4 py-3 text-[var(--text-muted)]">
                             <div>{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
-                            <div className="mt-0.5 tabular-mono text-[11px]">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</div>
+                            <div className="mt-0.5 tabular-mono text-[11px]">活跃连接 {s.activeConnections ?? 0}</div>
                           </td>
                           <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
                             {exp ? formatDateTime(exp) : '长期'}

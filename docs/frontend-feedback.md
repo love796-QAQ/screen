@@ -2,12 +2,25 @@
 
 ## 管理端 1.0.11 对接清单（Gemini）
 
-本节优先于下面的历史交接。请沿用现有界面和交互，在 codex/ui-integration 上完成一次联调。
+本节优先于下面的历史交接。已在 `codex/ui-integration` 完成本地实现与自检，全部标记为「待验证」，待 Codex 复核与 91 实机联调：
 
-1. 单网关及客户端 GET /api/v1/device-shares 列表的 items 已统一为 id、client、subnet、gateway、target、webPort、webTls、sshPort、expires、note、creator、activeConnections。按列表用途读取，概览 ?all=1 的额外元数据不变。请收敛 DeviceShareDialog、SharesSubTab 及公共类型的大写兜底，创建请求也统一 camelCase。验证创建、列表、修改到期时间、撤销，勿把一次性凭据写入日志。
-2. 管理接口逐步返回 {"code":"CONFLICT","error":"记录已存在"}。保留现有 auth.ts 对文本和 JSON 的双解析，登录过期仍按 HTTP 401 处理。分开处理文件流、终端和设备代理响应。
-3. 当前三个入口仍为独立 HTML，已提供 gzip。先比较实际下载体积及二次加载，再决定拆分。若启用 Vite 分包，请同步调整 build.ts、sync:web、scripts/check-web-sync.mjs，提交全部引用产物和许可。入口保持 /admin、/terminal.html、/sftp.html，引用使用绝对路径 /assets/<名称>-<至少8位哈希>.js、.css 或 .woff2。不要删除 web/auth.js、scrollbars.css。新旧页面切换需验证打开中的页面不会因延迟加载旧块而失败。
-4. 请用 React 实际页面替代旧 DOM 断言，优先覆盖登录恢复、网关列表、分享操作及终端/SFTP 打开。桌面和手机各测主要流程即可。不要改 Agent 或协议。
+1. **「待验证」device-shares 统一 camelCase**
+   - 在 `frontend/src/types/api.ts` 移除 `DeviceShareItem` 全部 PascalCase 兜底字段（`ID`、`Target`、`WebPort`、`SSHPort`、`Creator`、`Note`、`ActiveConnections`、`Expires`），补齐 `subnet` 与 `webTls`。
+   - 新增 `frontend/src/lib/device-share.ts`（`buildDeviceSharePayload`、`buildDeviceShareExpiryPayload`），`DeviceShareDialog.tsx` 与 `SharesSubTab.tsx` 统一发送和读取 camelCase。
+   - 已核查 `frontend/src` 无任何 `console.*` 输出，一次性凭据仅在弹窗内展示与复制，不会写入日志。
+2. **「待验证」错误双解析、登录 429 `Retry-After` 与 `permissionGrants` 接入**
+   - `frontend/src/lib/auth.ts` 保留纯文本与 JSON 双解析，新增提取 `code` 和 429 `Retry-After` 秒数，保持 401 清理会话语义。
+   - `frontend/src/features/auth/LoginPage.tsx` 在遇到 HTTP 429 时展示服务端提示与等待秒数倒计时，倒计时期间禁用提交按钮，**绝不自动重试**。
+   - 新增 `frontend/src/lib/permissions.ts`（`hasPermissionGrant`）并在 `OrgContext.tsx` 接入完整 `MyRoleSummary`（`permissionGrants`、`departmentId`、`accessDepartmentIds`），暴露 `roleSummary` 与 `canGrant(action)`；严格按单条 `{action, scope}` 元组判断，且 `accessDepartmentIds: []` 时部门作用域不放行，最终鉴权仍以服务端为准。
+3. **「待验证」入口形态与 gzip 体积实测结论**
+   - 实测本轮构建产物（Vite 输出，含 `gzip` 估算）如下：
+     - `admin.html`：`831.16 kB` → `gzip` `226.98 kB`（基准提交 `26132c3` 的 Python zlib L1 为 `261.7 KB`、L6 为 `220.2 KB`）
+     - `terminal.html`：`711.57 kB` → `gzip` `197.35 kB`（基准提交 `26132c3` 的 Python zlib L1 为 `226.3 KB`、L6 为 `191.6 KB`）
+     - `sftp.html`：`434.78 kB` → `gzip` `127.08 kB`（基准提交 `26132c3` 的 Python zlib L1 为 `144.4 KB`、L6 为 `123.7 KB`）
+   - 结论：**1.0.11 阶段保留三个独立 HTML 入口**（`/admin`、`terminal.html`、`sftp.html`），暂不切 Vite `/assets/` 分包，既避免发版后旧页懒加载分包 404，又配合后端 gzip 缓存（见 `docs/backend-review.md`）即可获得极佳的首开与二次校验性能。未改动 `server-go/web/auth.js` 与 `scrollbars.css`。
+4. **「待验证」React 前端集成测试**
+   - 在 `frontend/package.json` 新增 `test` 脚本（`tsx --test tests/*.test.ts`，零新增依赖），新增 `frontend/tests/frontend-integration.test.ts`，覆盖：登录态恢复/401 清理/双格式错误/429 `Retry-After` 不自动重试、`permissionGrants` 与 `accessDepartmentIds` 三态语义、设备分享 camelCase 载荷构造、终端/SFTP 打开与 `ws`/`wss` 校验、以及 `LoginPage` / `Badge`（在线/离线状态）React SSR 冒烟渲染。
+   - 验证边界：本地已通过前端单测、类型检查、构建、产物同步与 `check-web-sync.mjs`；**尚未执行 91 真实账号下的创建/改期/撤销分享及真实终端/SFTP 实机联调**。
 
 
 Jim 负责前端设计和实现，Codex 负责后端、接口联调、部署与验证。双方在 `codex/ui-integration` 协作。开始前拉取最新代码，先查看本页待处理项。
