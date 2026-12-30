@@ -70,7 +70,11 @@ func TestMeshFlows(t *testing.T) {
 		t.Log("gateway ready")
 		for ctx.Err() == nil {
 			if _, err := os.Stat("peer.done"); err == nil {
-				lease := e.via.meshCtx
+				lease, release := e.via.startFlow(e.via.ctx, &viaFlow{source: sources[0], dest: e.via.local4, local: true, mesh: true})
+				if lease == nil {
+					t.Fatal("mesh lease unavailable")
+				}
+				defer release()
 				if !e.setVia(ctx, ctx, routes, nil, nil, nil) || lease.Err() == nil {
 					t.Fatal("mesh revocation failed")
 				}

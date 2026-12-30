@@ -151,7 +151,7 @@ func TestAgentUpdateContractAndPublicationIsolation(t *testing.T) {
 	}
 	for _, tc := range []struct{ query, id string }{{"", ids[0]}, {"&profile=agent", ids[1]}} {
 		w := httptest.NewRecorder()
-		a.publicTerminalUpdates(w, httptest.NewRequest("GET", "/api/v1/terminal-updates/latest?arch=amd64&version=1.0.0"+tc.query, nil))
+		a.publicTerminalUpdates(w, httptest.NewRequest("GET", "/api/v1/terminal-updates/latest?arch=amd64&version=1.2.2"+tc.query, nil))
 		var release updateRelease
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &release) != nil || release.ID != tc.id {
 			t.Fatalf("latest %s: %d %s", tc.query, w.Code, w.Body.String())
@@ -547,5 +547,18 @@ func TestTerminalUpdateManagementLifecycle(t *testing.T) {
 	a.publicTerminalUpdates(w, httptest.NewRequest("GET", "/api/v1/terminal-updates/latest?arch=amd64&version=1.0.0", nil))
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"available":false`)) {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestTerminalUpdateSourceVersions(t *testing.T) {
+	m := updateManifest{Version: "1.1.14", MinVersion: "1.1.10"}
+	for current, want := range map[string]bool{"": false, "1.1.9": false, "1.1.10": true, "1.1.13": true, "1.1.14": false, "1.1.15": false} {
+		if m.supportsSource(current) != want {
+			t.Errorf("unexpected eligibility for %q", current)
+		}
+	}
+	m.Bases = []updateBase{{Version: "1.1.10"}, {Version: "1.1.13"}}
+	if m.supportsSource("1.1.12") || !m.supportsSource("1.1.13") {
+		t.Fatal("delta must match a listed source")
 	}
 }

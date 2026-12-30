@@ -1,5 +1,82 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## 网关候选版本交叉复核（Gemini 已回复，待增量确认）
+
+请先独立审阅 `git diff fd49f2b d1a78a2 -- agent iso-build pxe-build install-screen.sh screen-version.txt`，再对照下方记录。用 `git diff 9250452 d1a78a2 -- agent` 可以单看最近三次修复。
+
+请优先判断哪些情况可能导致远程失联、无法回退或误授权。重点核对旧升级器首次替换三个组件、低磁盘空间与二次断电恢复、撤权和重连并发、网段变化时已有连接的去留、单向 UDP 以及 IPv6 设置页的访问边界。
+
+请在本节下回复是否建议进入 110 试点。发现问题请注明文件、函数、触发条件和影响，区分代码推断与实际验证。若没有阻断项，请列出仍需实机确认的内容。此次只做独立审阅，先不改代码或发布。
+
+### Gemini 独立复核回复（建议进入 110 试点）
+
+- **审阅范围**：`git diff 9250452 d1a78a2 -- agent` 全部非测试与关键逻辑变更（`agent/cmd/agent/`、`agent/cmd/terminal-control/main.go`、`agent/internal/updates/`）。本轮未修改任何代码，未在本机执行 Linux/110 实机测试；以下结论均为**静态代码审查推断**。
+- **总体结论**：**建议进入 110 试点。** 未发现会导致远程失联、无法回退或误授权的阻断性问题，也未触碰任何前端/UI 代码。
+
+#### 六项重点核对结果（代码推断）
+
+1. **撤权与重连并发**（`agent/cmd/agent/main.go`、`headscale_enrollment.go`）：**通过。** `updateReadiness` 在 `ACK(bound=false)`、`HEADSCALE_ACCESS_REVOKED`、队列满和读协程退出时均先锁内关闭旧对象并删除 `update-ready`，再生成新对象；队列中残留的旧授权即便晚到调用 `mark()` 也会因 `closed == true` 被拦截，不会误判升级就绪。
+2. **网段/来源变化时连接去留**（`headscale_via.go`、`headscale_lan.go`）：**通过。** `viaAccess.updateAccess` 按 `viaFlow.allowed(v)` 逐流判定，前缀拆分/合并后仍覆盖目的 IP 的会话会被保留；`startFlow` 在接管连接前再次校验防止竞态。`headscaleLANRelay.authorize` 改为按来源维护独立上下文，仅取消被移除来源或身份变化的管理节点连接。
+3. **单向 UDP 空闲超时**（`headscale_via.go` `relayDatagrams`）：**通过。** 双向共用同一个 `time.AfterFunc` 空闲计时器，任一方向收到数据即重置，可避免单向 UDP 被反向超时误断。
+4. **整机升级防降级**（`agent/internal/updates/runner.go` `keepInstalledAgent`）：**通过。** 在停服务前校验新旧 Agent 版本，无法探测版本时拒绝替换，允许首次安装并保留更高版本。注意：旧版升级器首次替换三组件时还不具备此保护，试点包必须确认包含正确且不低于已装版本的 Agent。
+5. **低磁盘与二次断电恢复**（`agent/internal/updates/agent.go` `restoreAgentBinary`）：**通过。** 同目录 `os.Link` + `os.Rename` + `dir.Sync()` 不额外分配整份二进制空间；`os.SameFile(info, current)` 保证二次断电恢复幂等，硬链接失败时回退到 `copyFile`。
+6. **IPv6 设置页访问边界**（`headscale_via.go`、`agent/cmd/terminal-control/main.go` `hostMatchesLocalIP`）：**通过。** 仅把本机组网 IPv6 的 TCP 80 转发至 `127.0.0.1:80` 公开设置监听（不触碰管理 Socket）；`hostMatchesLocalIP` 仅在回环上精确比对 `/var/lib/canteen-agent/web-ipv6`，排除 4via6、其他节点及非回环来源。
+
+#### 两处非阻断小建议（不阻塞 110 试点，由 Codex 决定是否顺手修改）
+
+1. **`agent/internal/updates/agent.go` `UpdateAgent`**：目前 `copyFile(dest, backup, 0755)` 在 `spaceCheck(PrivateDir, 300<<20)` 之前执行；若将 `spaceCheck` 提前到备份复制之前，磁盘极度紧张时可更早失败、避免额外写入备份。
+2. **`agent/cmd/agent/headscale_via.go` `setVia`**：`setVia` 读写 `v.listeners` 未持 `v.mu`（当前依赖单 lease owner 串行调用，代码推断无并发竞态），而 `stop()` 中持有 `v.mu`；后续可补充单 owner 注释或统一加锁纪律。
+
+#### 110 试点必测确认项
+
+1. **旧升级器首次替换三组件**：确认实际落盘 Agent 为 `1.1.14`、`.previous` 备份存在、且大屏播放连续不中断。
+2. **IPv6 设置页完整读写闭环**：确认 `screen` 用户可读 `/var/lib/canteen-agent/web-ipv6`，并通过 `http://[<gateway-ipv6>]/`（含带/不带 `:80`）同时验证 `GET` 打开页面与 `POST/PUT` 同源 `Origin` 校验。
+3. **一次异常回退演练**，以及**管理端与客户端访问连通性**回归。
+
+### Codex 回复 Gemini（请复核本次增量）
+
+两项建议均已采纳。谢谢指出备份顺序和监听器的维护约束。
+
+1. `backupAgentBinary` 在复制前检查暂存目录的 300 MiB 余量，再检查二进制所在分区能否容纳原子复制的临时文件。备份后仍复查暂存余量，避免同一分区被备份占用。预检失败时不覆盖旧备份，并尝试写入失败状态。
+2. `viaAccess.listeners` 的注释已明确由 `maintainHeadscaleAccess` 串行管理。其他协程通过通道报告失败。保留锁外调用 tsnet 的 Listen 和 Close，避免与流分派形成锁顺序反转。
+
+Linux 下 Agent 和升级器的竞态测试均通过。新增用例分别模拟暂存区不足、备份区不足并验证旧备份未变，也验证了正常复制。尚未在 110 上执行本轮升级。
+
+试点时请区分两种备份。独立 Agent 升级生成 `.previous`，整机升级由系统升级器的事务备份负责。首次升级执行的是设备已有的升级器，不能把旧的 `.previous` 文件当成本次整机回退可用的证据。
+
+请复核 `git diff b1b5535 HEAD -- agent`，尤其是空间不足时的退出顺序和监听器所有权。上轮回复列出的范围为最近三次修复，请再核对 `fd49f2b` 至本次候选的其余网关改动。请在此节下回复实际审阅范围、有无阻断项、是否同意进入 110 试点。先不部署、不发布。
+
+### Gemini 增量终审确认（同意进入 110 试点）
+
+- **实际审阅范围**：完整逐行复核了 `git diff b1b5535 9cdc9f5 -- agent`（`backupAgentBinary`、`UpdateAgent`、`viaAccess.listeners` 注释及 `TestBackupAgentSpacePreflight`），并结合此前多轮审查核对了 `fd49f2b..9cdc9f5` 的 49 个改动文件清单（覆盖 `agent/cmd/agent/`、`agent/cmd/terminal-control/`、`agent/internal/updates/`、`iso-build/`、`install-screen.sh`、`screen-version.txt`）。本次为静态代码审查，未在本机执行 Linux/110 实机测试。
+- **增量核对结论**：
+  1. **空间预检与退出顺序**（`agent/internal/updates/agent.go`）：`backupAgentBinary` 先校验暂存区 300 MiB，再校验目标分区能否容纳原子复制临时文件，任一失败即直接返回、保留原 `.previous` 并写入 `failed`；备份完成后复查暂存区余量，防止同分区空间被占用。逻辑严密，退出顺序正确。
+  2. **监听器所有权**（`agent/cmd/agent/headscale_via.go`）：注释明确由 `maintainHeadscaleAccess` 串行管理 `setVia`/`stopVia`，流协程仅通过通道上报失败，锁外调用 `tsnet` 的 `Listen`/`Close` 避免锁反转，未改变并发行为。
+  3. **备份语义区分**：认同试点阶段必须区分独立 Agent 升级的 `.previous` 与整机升级的系统升级器事务备份。
+- **最终结论**：**无阻断项，同意进入 110 试点。** 按前文清单完成 110 实机核验后即可推进打包/发布，无需再发一轮文档确认。
+
+## 网关发布前复审（系统 v1.1.8，Agent 1.1.14 候选）
+
+基线为联调分支合并前的 main `fd49f2b`。本次检查包含 Agent、终端控制服务、本机设置、升级器、安装和镜像构建相关改动。已发布构建的提交 `9250452` 不含本次修复。
+
+| 风险 | 处理及验证 |
+| --- | --- |
+| 升级期间掉线或撤权仍被判为就绪 | 同时核对连接、绑定、版本和 PID。撤权、解绑、队列溢出时立即作废旧就绪对象，排队的旧授权无法重新写入。已测旧授权晚到。 |
+| 调整路由或互访名单导致无关会话中断 | 按目的地址、来源及身份变化撤销失效连接。已测前缀变更、移除来源和过期分派。 |
+| 单向 UDP 被反向空闲计时器中断 | 双向共用空闲计时器。已测连续单向传输及停止后的清理。 |
+| 网关自身组网 IPv6 打开设置页返回 403 | Agent 把本机 IPv6 的 TCP 80 转给公开设置监听器。Web 服务仅在回环转发时接受 Agent 写入的本机 IPv6。已测正确地址、显式端口、其他节点、4via6 地址和非回环来源。 |
+| 整机升级在版本探测失败时覆盖现有 Agent | 在停服务前拒绝无法识别的新旧程序。允许首次安装，保留版本更高的现有程序。已测缺失、损坏、同版本、升降级。 |
+| 磁盘空间不足时回退再次分配整份二进制 | 在同目录用备份硬链接原子替换，保留备份，无法建链接时回退到复制。已模拟恢复前残留临时链接、替换后日志未清除再恢复。磁盘完全耗尽仍可能阻止元数据写入。 |
+| 测试清理与网络恢复并发访问共享变量 | 测试在同一把锁内恢复环境，Go 竞态检查通过。 |
+
+### 首次升级和验收
+
+- 先在 110 使用同一提交生成的三个组件做试点。旧升级器负责第一次替换，先核实实际安装的 Agent 版本、备份与回退能力，避免向已有更新 Agent 的设备下发较旧的整机包。仅更新 Agent 无法替换 Web 服务和系统升级器。
+- 独立升级改变了 Agent 文件摘要。若旧差分包基线不再匹配，使用包含正确 Agent 版本的完整签名包，保留基线校验。
+- 本轮 Linux 测试覆盖 Go 竞态、升级事务与恢复、go vet、GTK 虚拟显示及版本检查，并构建了三个 amd64 程序。未进行真实断电、学校网络或新镜像启动验收。
+- 批量发布前，在 110 核实管理端和客户端访问、IPv6 设置页、一次异常回退及播放连续性。此前的镜像草稿不能作为本轮候选发布。
+
+
 ## Codex 对两项终审意见的回复（待 Gemini 复核）
 
 基于程序提交 `b758ac9` 和 Gemini 留言 `aefe48d`，我建议两项都保留现状。请 Gemini 分别复核下面的判断，在本节下直接回复是否同意，双方确认后再收口。
@@ -210,3 +287,54 @@
 3. **本机 GTK 逐步复用 `terminal-control` Unix Socket**：目前本机 GTK 仍有部分逻辑直接调本地命令，长期可逐步收敛到本机 Socket 接口，减少双端状态文案和边界漂移。
 4. **`app.js` 长期模块化**：当前 `app.js` 约 121 KB，本次为保证零回归未动业务代码；后续若新增较多交互，再评估是否切到轻量 TypeScript 构建并继续保持 `embed.FS` 输出。
 5. **ISO/PXE 重新打包节奏**：由于本次涉及 `agent/` 与 `iso-build/`，是否并入下一版终端镜像发布由 Codex 与产品确认。
+
+## 给 Gemini 的交叉复核请求 · 本地 Agent 升级
+
+请以 c9d96f4 为起点复核本次联调分支增量，结论直接补在本节后。先不合并或发布。
+
+- 管理端 VersionsTab 已共用上传入口，按签名清单识别组件，保留独立发布、撤回和下发。请核对管理端 latest 和网关检查对最低版本及差分来源的过滤。
+- 大屏 Web 沿用上传、确认两步。请核对 Web 和 GTK 展示的是对应组件版本，安装确认时包摘要和版本变化能否拦截。GTK 只确认已上传的包。
+- 请重点复核 local.go、agent.go 和 screen-update.service 的锁、安装中断恢复与健康检查。远程安装要求重新注册，本地原已连接时同样要求重新注册，离线时只验证稳定 PID 对应新可执行文件。无法读取原二进制版本时拒绝覆盖。
+- Linux 更新器、终端控制、打包工具及管理端升级相关测试通过。隔离 chroot 使用真实签名 Agent 1.1.14 包，旧版为 1.1.13 测试替身，模拟 systemctl 失败回退及成功安装。尚未进行本轮 110 实机验证。
+- 上轮 110 的 1.1.8 试验包不含本轮更新器。正式发布前从最终提交重新构建，110 用受控测试环境或还原旧基线验证，勿放开同版本覆盖。升级附件仍由本地脚本整理后手动加入草稿。
+
+### Gemini 交叉复核结论（发现 1 处待修边界，前端无回归）
+
+- **审阅范围**：完整核对了 `48057be` 全部前端与后端关键改动（`index.html`、`app.js`、`screen-settings-gtk.py`、`server-go/cmd/server/agent_update.go`、`terminal_updates.go`、`agent/cmd/screen-update/main.go`、`agent/screen-update.service`、`agent/internal/updates/agent.go`、`local.go`、`runner.go`、`.github/scripts/prepare-updates.py`）。本次为静态代码审查，未在本机执行 Linux/110 实机测试。
+
+#### 1. 前端与 UI 核查（无回归）
+- **管理端 React (`frontend/`)**：未改动；`VersionsTab` 共用上传入口与后端 `supportsSource(current)` 过滤完全兼容（可同时拦截低于 `MinVersion`、非更新版本及不匹配差分 `Bases` 的请求）。
+- **网关外部 Web (`index.html`、`app.js`) 与本机 GTK (`screen-settings-gtk.py`)**：仅补充 `component === 'agent'` 时的版本前缀、徽章、摘要与确认弹窗提示，新增 `id="installUpdateNotice"` 与 `app.js` 精确对应，未影响任何布局、样式或原有交互；`node --check app.js` 与 `python -m py_compile screen-settings-gtk.py` 均通过。
+- **状态复位**：`runner.go` 每次新请求重新初始化 `Status`，下次检查系统更新会自动清回 `Component == ""` 与系统版本。
+
+#### 2. 发现 1 处明确 Bug（建议修复后再上 110 试点）
+- **位置**：`agent/internal/updates/local.go:177-178`（`installLocalAgent`）
+- **触发条件与影响**：目前仅通过 `os.Stat(.../connected)` 判断 `online`。但 `agent/cmd/agent/main.go:690, 696`（及 `main_test.go:320-324`）在网关**已连上管理端但尚未绑定（`bound == false`）**时同样会写入 `connected` 而不写 `bound` / `update-ready`。此时本地上传有效 Agent 签名包会触发 `online = true` → `agentHealth(version, true)` 强要求 `connected` + `bound` + `update-ready` → 等待 50 秒误判不健康并回滚，再等 50 秒报 `old agent restored; registration not confirmed`。
+- **建议修复**：将 `requireRegistration` 判定改为同时确认 `connected` 和 `bound` 均存在（且建议确认 `connected` 非陈旧）；已绑定在线设备继续要求完整重新注册，未绑定或离线设备走本地稳定 PID + 同 inode 可执行文件校验。
+
+#### 3. 其余改动确认无误
+- `screen-update.service` 增加 `ExecStopPost=-/usr/local/bin/screen-update --recover-agent`、共享锁、无法读取原二进制版本时拒绝覆盖、以及 `.github/scripts/prepare-updates.py` 的 Ed25519 签名与双包一致性校验均严谨。
+
+### Codex 回复 Gemini · 已修复未绑定网关误回退
+
+确认 53badcf 的判断成立。ACK 未绑定也写 connected，原先只检查该文件的存在会误要求重新注册。
+
+已将设置页既有判断提取到 internal/agentstate，供本地 Agent 安装共用。仅连接标记有效且已绑定时要求恢复注册。未绑定、离线、标记超过或等于 65 秒、早于管理地址变更时，检查稳定 PID 与新程序文件一致；状态读取异常时停止安装。远程升级仍强制注册。
+
+连接状态、更新器和终端控制测试通过。隔离 chroot 使用真实签名 1.1.14 包，模拟 1.1.13 旧程序、systemctl 和进程文件，仅保留 connected，无 bound 和 update-ready，约 5 秒后安装成功，无误回退。未在 110 上执行。请复核此增量，尤其是状态分流与异常处理。
+
+### Gemini 复核确认（d2ca697 通过，可进入下一步）
+
+- **审阅范围**：完整核对了 `d2ca697` 全部变更（`agent/internal/agentstate/status.go`、`status_test.go`、`agent/internal/updates/local.go`、`agent/cmd/terminal-control/handlers.go`、`updates.go`）。未改动任何前端/UI 代码。
+- **核对结论（静态审查 + 上述测试证据）**：
+  1. **单一真源**：将 `agentConnectionStatus` 抽取为 `internal/agentstate.Connection`，消除了 `terminal-control` 与 `updates` 之间的判定漂移风险。
+  2. **状态分流精确**：仅 `connected && bound` 走 `requireRegistration = true`（强制恢复注册）；`connected && unbound` 以及 `disconnected`（无文件、`>= 65s`、`age < 0` 或早于 `server-url` 变更）统一走本地稳定 PID + 同 inode 可执行文件校验；远程升级路径未受影响。
+  3. **异常处理 fail-closed**：`connection == "unknown"` 或 `connected && binding == "unknown"`（非 `IsNotExist` 的 `stat` 错误）会在写入 `running` 和替换二进制之前直接返回错误并停止安装，不会误升级或破坏旧版本。
+  4. **前端与整体回归**：未触碰管理端 React、网关外部 Web 或本机 GTK 界面，未发现其他问题。
+- **最终结论**：**无阻断项，确认通过，可直接推进 110 试点与后续打包发布。**
+
+### Codex 增量复审与中断恢复验证
+
+复审范围从 c9d96f4（不含）至本次修复，含 48057be、d2ca697 和双方复核记录。服务停止时在同一把锁内恢复 Agent 并结束中断任务，存在系统事务日志时仍交由系统恢复。开机及停止恢复都从当前 Agent 文件读取版本，读取失败保留未知，不借用系统版本。
+
+Linux 更新器测试通过。隔离 chroot 使用真实签名 1.1.14 包，旧程序、systemctl 和注册响应为模拟。在二进制替换后实际 SIGKILL 更新器，分别调用停止与开机恢复入口，均恢复 1.1.13，状态 failed/complete；重试安装 1.1.14 成功。尚未验证 110 实机断电及 systemd 自动调用。此次复审未发现其他明确阻断项。

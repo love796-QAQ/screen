@@ -25,16 +25,17 @@ type headscaleLocalTCPForward struct {
 }
 
 type embeddedHeadscale struct {
-	via     viaAccess
-	node    tsnet.Server
-	mu      sync.Mutex
-	closed  bool
-	started bool
+	via         viaAccess
+	webIPv6Path string
+	node        tsnet.Server
+	mu          sync.Mutex
+	closed      bool
+	started     bool
 }
 
 func newEmbeddedHeadscale(stateDir, origin string) *embeddedHeadscale {
 	hash := sha256.Sum256([]byte(origin))
-	return &embeddedHeadscale{node: tsnet.Server{
+	return &embeddedHeadscale{webIPv6Path: filepath.Join(stateDir, "web-ipv6"), node: tsnet.Server{
 		Dir:        filepath.Join(stateDir, fmt.Sprintf("headscale-tsnet-%x", hash[:12])),
 		ControlURL: origin,
 		UserLogf:   func(string, ...any) {},

@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -24,10 +25,12 @@ type viaAccess struct {
 	cancel         context.CancelFunc
 	mesh           []netip.Addr
 	local4, local6 netip.Addr
-	meshCtx        context.Context
-	meshCancel     context.CancelFunc
+	flows          map[*viaFlow]context.CancelFunc
 	slots          chan struct{}
-	listeners      map[netip.AddrPort]func()
+	// Only maintainHeadscaleAccess owns listeners. It serializes setVia and
+	// stopVia. Flow goroutines signal failures through the channel and never
+	// touch this map. Keep tsnet Listen/Close outside mu to avoid lock inversion.
+	listeners map[netip.AddrPort]func()
 }
 
 func (v *viaAccess) active() bool {
@@ -45,8 +48,7 @@ func (v *viaAccess) stop() {
 	v.listeners = nil
 	v.routes = nil
 	v.mesh = nil
-	v.meshCtx = nil
-	v.meshCancel = nil
+	v.flows = nil
 	v.mu.Unlock()
 	// Closing tsnet listeners acquires the same lock as TCP flow dispatch.
 	for _, closeListener := range listeners {
@@ -57,6 +59,7 @@ func (v *viaAccess) stop() {
 // Called by the lease owner on revocation, failure and shutdown.
 func (e *embeddedHeadscale) stopVia() {
 	e.via.stop()
+	_ = os.Remove(e.webIPv6Path)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	lc, err := e.client()
@@ -91,24 +94,19 @@ func (e *embeddedHeadscale) setVia(parent, ctx context.Context, routes []netip.P
 		if _, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{AdvertiseRoutesSet: true, Prefs: ipn.Prefs{AdvertiseRoutes: routes}}); err != nil {
 			return false
 		}
-		v.stop()
-		v.mu.Lock()
-		v.routes = slices.Clone(routes)
-		v.ctx, v.cancel = context.WithCancel(parent)
-		v.listeners = make(map[netip.AddrPort]func())
-		v.mu.Unlock()
 	}
 	local4, local6 := e.node.TailscaleIPs()
-	v.mu.Lock()
-	if !slices.Equal(v.mesh, mesh) || v.local4 != local4 || v.local6 != local6 {
-		if v.meshCancel != nil {
-			v.meshCancel()
+	// The public settings handler accepts this exact Host only over loopback.
+	if local6.Is6() {
+		if b, err := os.ReadFile(e.webIPv6Path); err != nil || string(b) != local6.String() {
+			if err := writeFileAtomic(e.webIPv6Path, []byte(local6.String()), 0644); err != nil {
+				log.Printf("cannot publish gateway IPv6 for Web settings: %v", err)
+			}
 		}
-		v.local4, v.local6 = local4, local6
-		v.mesh = slices.Clone(mesh)
-		v.meshCtx, v.meshCancel = context.WithCancel(v.ctx)
+	} else {
+		_ = os.Remove(e.webIPv6Path)
 	}
-	v.mu.Unlock()
+	v.updateAccess(parent, routes, mesh, local4, local6)
 	// Updating one UDP grant must not interrupt TCP sessions or other UDP endpoints.
 	for dst, stop := range v.listeners {
 		if !slices.Contains(udp, dst) {
@@ -152,21 +150,67 @@ func (v *viaAccess) handle(src, dst netip.AddrPort) (func(net.Conn), bool) {
 	return v.flow(src, dst, false)
 }
 
+type viaFlow struct {
+	source, dest netip.Addr
+	local, mesh  bool
+}
+
+func (f *viaFlow) allowed(v *viaAccess) bool {
+	if f.mesh && !slices.Contains(v.mesh, f.source) {
+		return false
+	}
+	if f.local {
+		return f.mesh && (f.dest == v.local4 || f.dest == v.local6)
+	}
+	return slices.ContainsFunc(v.routes, func(p netip.Prefix) bool { return p.Contains(f.dest) })
+}
+
+// Preserve sessions covered by the new lease, even if a prefix was split or merged.
+func (v *viaAccess) updateAccess(parent context.Context, routes []netip.Prefix, mesh []netip.Addr, local4, local6 netip.Addr) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ctx == nil {
+		v.ctx, v.cancel = context.WithCancel(parent)
+		v.listeners = make(map[netip.AddrPort]func())
+		v.flows = make(map[*viaFlow]context.CancelFunc)
+	}
+	v.routes, v.mesh = slices.Clone(routes), slices.Clone(mesh)
+	v.local4, v.local6 = local4, local6
+	for f, cancel := range v.flows {
+		if !f.allowed(v) {
+			cancel()
+		}
+	}
+}
+
+// The lease may have changed between tsnet dispatch and accepting the connection.
+func (v *viaAccess) startFlow(parent context.Context, f *viaFlow) (context.Context, func()) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.ctx != parent || parent.Err() != nil || !f.allowed(v) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	v.flows[f] = cancel
+	return ctx, func() {
+		cancel()
+		v.mu.Lock()
+		delete(v.flows, f)
+		v.mu.Unlock()
+	}
+}
+
 func (v *viaAccess) flow(src, dst netip.AddrPort, udp bool) (func(net.Conn), bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	ctx := v.ctx
-	if ctx == nil || ctx.Err() != nil || dst.Port() == 0 || !dst.IsValid() {
+	parent := v.ctx
+	if parent == nil || parent.Err() != nil || dst.Port() == 0 || !dst.IsValid() {
 		return nil, false
 	}
 	local := dst.Addr() == v.local4 || dst.Addr() == v.local6
-	if slices.Contains(v.mesh, src.Addr()) && v.meshCtx != nil {
-		ctx = v.meshCtx
-	} else if local || udp {
-		return nil, false
-	}
+	f := viaFlow{src.Addr(), dst.Addr(), local, slices.Contains(v.mesh, src.Addr())}
 	ip := tsaddr.UnmapVia(dst.Addr())
-	if !local && (!ip.Is4() || !ip.IsPrivate() || !slices.ContainsFunc(v.routes, func(p netip.Prefix) bool { return p.Contains(dst.Addr()) })) {
+	if (udp && !f.mesh) || !f.allowed(v) || (!local && (!ip.Is4() || !ip.IsPrivate())) {
 		return nil, false
 	}
 	return func(c net.Conn) {
@@ -177,6 +221,12 @@ func (v *viaAccess) flow(src, dst netip.AddrPort, udp bool) (func(net.Conn), boo
 		default:
 			return
 		}
+		session := f
+		ctx, release := v.startFlow(parent, &session)
+		if ctx == nil {
+			return
+		}
+		defer release()
 		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		network := "tcp4"
@@ -185,8 +235,11 @@ func (v *viaAccess) flow(src, dst netip.AddrPort, udp bool) (func(net.Conn), boo
 		}
 		var target net.Conn
 		var err error
-		if local {
-			// Use the LAN-facing address, never expose loopback-only services.
+		if local && !udp && dst.Port() == 80 && dst.Addr().Is6() {
+			// Same public settings listener as IPv4. Never use the management socket.
+			target, err = (&net.Dialer{}).DialContext(dialCtx, network, "127.0.0.1:80")
+		} else if local {
+			// Other services must be LAN-facing.
 			addr, parseErr := netip.ParseAddr(lanIP())
 			if parseErr != nil || !addr.Is4() || addr.IsLoopback() || !addr.IsGlobalUnicast() {
 				return
@@ -248,15 +301,21 @@ func (v *viaAccess) serveUDP(ctx context.Context, ln net.Listener, dst netip.Add
 }
 
 func copyHeadscaleDatagrams(c, target net.Conn) {
+	relayDatagrams(c, target, time.Minute)
+}
+
+func relayDatagrams(c, target net.Conn, idle time.Duration) {
+	timer := time.AfterFunc(idle, func() { c.Close(); target.Close() })
+	defer timer.Stop()
 	done := make(chan struct{})
 	copyPackets := func(to, from net.Conn) {
 		buf := make([]byte, 65535)
 		for {
-			_ = from.SetReadDeadline(time.Now().Add(60 * time.Second))
 			n, err := from.Read(buf)
 			if err != nil {
 				break
 			}
+			timer.Reset(idle)
 			_ = to.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err = to.Write(buf[:n]); err != nil {
 				break

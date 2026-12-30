@@ -46,11 +46,7 @@ func (a *app) adminAgentUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	available := release.ID != "" && updateIsNewer(release.Manifest.Version, current)
-	if min := release.Manifest.MinVersion; min != "" {
-		cmp, err := updateCompare(current, min)
-		available = available && err == nil && cmp >= 0
-	}
+	available := release.ID != "" && release.Manifest.supportsSource(current)
 	switch r.Method {
 	case "GET":
 		jsonOut(w, map[string]any{"supported": supported, "arch": arch, "version": current, "available": available, "id": release.ID, "latest": release.Manifest.Version, "result": result})

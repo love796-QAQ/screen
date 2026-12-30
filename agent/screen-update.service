@@ -5,5 +5,6 @@ After=network-online.target screen-update-recover.service
 Type=oneshot
 User=root
 ExecStart=/usr/local/bin/screen-update
+ExecStopPost=-/usr/local/bin/screen-update --recover-agent
 TimeoutStartSec=20min
 UMask=0022

@@ -42,6 +42,7 @@ type Status struct {
 	Status           string `json:"status"`
 	Phase            string `json:"phase"`
 	Message          string `json:"message"`
+	Component        string `json:"component,omitempty"`
 	CurrentVersion   string `json:"currentVersion"`
 	AvailableVersion string `json:"availableVersion"`
 	Available        bool   `json:"available"`
@@ -97,9 +98,9 @@ func writeJSON(p string, v any) error {
 
 var lastStatusLog string
 
-func (s *Status) save() {
+func (s *Status) save() error {
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	_ = writeJSON(PrivateDir+"/status.json", s)
+	err := writeJSON(PrivateDir+"/status.json", s)
 	k := s.ID + "/" + s.Status + "/" + s.Phase
 	if k != lastStatusLog {
 		lastStatusLog = k
@@ -110,6 +111,7 @@ func (s *Status) save() {
 			f.Close()
 		}
 	}
+	return err
 }
 func command(args ...string) error {
 	if commandHook != nil {
@@ -433,11 +435,16 @@ func recoverIncompleteStatus() error {
 		}
 	case "running", "queued", "checking", "downloading", "installing", "verifying", "recovering", "applying", "rolling_back":
 		s.Status, s.Phase = "failed", "complete"
-		s.CurrentVersion = installed()
 		s.Available, s.Downloaded = false, false
 		s.AvailableVersion = ""
-		s.Message = "上次更新任务已中断，请重新检查更新；已下载的部分内容将尝试续传"
-		s.save()
+		if s.Component == "agent" {
+			s.CurrentVersion = binaryAgentVersion(rootPath(agentPath))
+			s.Message = "上次 Agent 更新已中断，请核对当前版本和网关连接"
+		} else {
+			s.CurrentVersion = installed()
+			s.Message = "上次更新任务已中断，请重新检查更新；已下载的部分内容将尝试续传"
+		}
+		return s.save()
 	}
 	return nil
 }
@@ -510,12 +517,14 @@ func install(stage string, m Manifest) error {
 		return e
 	}
 	changes = append(changes, rotation...)
-	deployedAgent := binaryAgentVersion(rootPath(agentPath))
 	verified := m
 	for _, f := range m.Files {
-		if f.Path == agentPath && deployedAgent != "" {
-			candidate := binaryAgentVersion(filepath.Join(stage, agentPath))
-			if cmp, err := Compare(candidate, deployedAgent); err != nil || cmp < 0 {
+		if f.Path == agentPath {
+			keep, err := keepInstalledAgent(stage)
+			if err != nil {
+				return err
+			}
+			if keep {
 				pinned, exists, checkErr := installedComponent(agentPath)
 				if checkErr != nil || !exists {
 					return fmt.Errorf("cannot verify existing gateway binary")
@@ -767,6 +776,29 @@ func durableRemove(p string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// Never treat a failed version probe as a missing Agent. Decide before stopping services.
+func keepInstalledAgent(stage string) (bool, error) {
+	candidate := binaryAgentVersion(filepath.Join(stage, agentPath))
+	if candidate == "" {
+		return false, fmt.Errorf("cannot read staged Agent version")
+	}
+	if err := safeTarget(agentPath); err != nil {
+		return false, err
+	}
+	dest := rootPath(agentPath)
+	if _, err := os.Lstat(dest); os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	deployed := binaryAgentVersion(dest)
+	if deployed == "" {
+		return false, fmt.Errorf("cannot read installed Agent version; refusing replacement")
+	}
+	cmp, err := Compare(candidate, deployed)
+	return cmp < 0, err
 }
 
 func binaryAgentVersion(path string) string {

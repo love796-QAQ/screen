@@ -61,4 +61,4 @@ bash deploy-online.sh --setup
 ## 构建与发布
 
 - **服务端**：服务端版本号在 `server-go/cmd/server/version.go`。推送对应的 `server-v…` 标签，GitHub Actions 会将版本镜像推送到 GHCR，并为当前主线版本更新 `latest`。
-- **终端**：终端版本号在 `screen-version.txt`。推送对应的 `terminal-v…` 标签，GitHub Actions 会构建和校验 ISO，再从同一份 ISO 生成 PXE 包，最后上传到 Release 草稿。通过实机启动和安装验收后发布草稿。详见 [构建与发布手册](docs/BUILD-AND-RELEASE.md)。
+- **终端**：终端版本号在 `screen-version.txt`。推送对应的 `terminal-v…` 标签，GitHub Actions 会构建和校验 ISO，再从同一份 ISO 生成 PXE 包，最后上传到 Release 草稿。发布前补充签名系统升级包、Agent 独立升级包、适用版本说明及校验清单，通过实机验收后发布草稿。详见 [构建与发布手册](docs/BUILD-AND-RELEASE.md)。

@@ -17,10 +17,12 @@ import (
 	"testing"
 )
 
+const testAgentPayload = "#!/bin/sh\necho 1.2.0\n"
+
 func fixture(t *testing.T) (Manifest, []byte, string, []byte) {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	sum := sha256.Sum256([]byte("ok"))
+	sum := sha256.Sum256([]byte(testAgentPayload))
 	m := Manifest{Version: "1.2.0", Arch: "amd64", MinVersion: "1.0.0", Files: []File{{Path: "usr/local/bin/canteen-agent", SHA256: hex.EncodeToString(sum[:]), Mode: 0755}}}
 	b, _ := json.Marshal(m)
 	return m, b, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, b)), pub
@@ -117,7 +119,7 @@ func TestTarValidation(t *testing.T) {
 		}
 		add("manifest.json", raw, tar.TypeReg)
 		add("signature.ed25519", []byte(sig), tar.TypeReg)
-		payload := []byte("ok")
+		payload := []byte(testAgentPayload)
 		if attack == "digest" {
 			payload = []byte("no")
 		}
@@ -199,10 +201,11 @@ func TestInstallTransactionSandbox(t *testing.T) {
 				os.MkdirAll(filepath.Join(stage, p), 0700)
 			}
 			p := "usr/local/bin/canteen-agent"
-			os.WriteFile(rootPath(p), []byte("old"), 0755)
+			oldBinary, newBinary := "#!/bin/sh\necho 1.0.0\n", "#!/bin/sh\necho 1.1.0\n"
+			os.WriteFile(rootPath(p), []byte(oldBinary), 0755)
 			os.WriteFile(rootPath("usr/local/share/screen-kiosk/version"), []byte("1.0.0\n"), 0644)
 			os.WriteFile(rootPath("var/lib/screen-kiosk/version"), []byte("v1.0.0\noldcommit\n"), 0644)
-			os.WriteFile(filepath.Join(stage, p), []byte("new"), 0755)
+			os.WriteFile(filepath.Join(stage, p), []byte(newBinary), 0755)
 			m := Manifest{Version: "1.1.0", Files: []File{{Path: p, Mode: 0755}}}
 			spaceCheck = func(string, uint64) error { return nil }
 			lookupPath = func(s string) (string, error) { return s, nil }
@@ -223,7 +226,7 @@ func TestInstallTransactionSandbox(t *testing.T) {
 			}
 			if failure == "recovery" {
 				os.MkdirAll(filepath.Join(PrivateDir, "backup/usr/local/bin"), 0700)
-				os.WriteFile(filepath.Join(PrivateDir, "backup", p), []byte("old"), 0755)
+				os.WriteFile(filepath.Join(PrivateDir, "backup", p), []byte(oldBinary), 0755)
 				os.WriteFile(rootPath(p), []byte("interrupted-new"), 0755)
 				j := journal{OldVersion: "1.0.0", OldDisplay: []byte("v1.0.0\noldcommit\n"), HadDisplay: true, Files: []backupFile{{Path: p, Existed: true, Mode: 0755}}}
 				writeJSON(filepath.Join(PrivateDir, "transaction.json"), j)
@@ -244,9 +247,9 @@ func TestInstallTransactionSandbox(t *testing.T) {
 			}
 			b, _ := os.ReadFile(rootPath(p))
 			v := installed()
-			expected, version := "old", "1.0.0"
+			expected, version := oldBinary, "1.0.0"
 			if failure == "none" {
-				expected, version = "new", "1.1.0"
+				expected, version = newBinary, "1.1.0"
 			}
 			if string(b) != expected || v != version {
 				t.Fatalf("state=%q version=%s", b, v)

@@ -11,6 +11,16 @@ import (
 	"testing"
 )
 
+func testComponent(name, value string) []byte {
+	if name == agentPath {
+		if value == "old" {
+			return []byte("#!/bin/sh\necho 1.1.4\n")
+		}
+		return []byte("#!/bin/sh\necho 1.1.5\n")
+	}
+	return []byte(value)
+}
+
 func TestCompleteComponentTransaction(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("complete gateway transactions require Linux file mode semantics")
@@ -34,15 +44,15 @@ func TestCompleteComponentTransaction(t *testing.T) {
 					if e := os.MkdirAll(filepath.Dir(p), 0755); e != nil {
 						t.Fatal(e)
 					}
-					data := []byte("old")
+					data := testComponent(name, "old")
 					if root == stage {
-						data = []byte("new")
+						data = testComponent(name, "new")
 					}
 					if e := os.WriteFile(p, data, mode); e != nil {
 						t.Fatal(e)
 					}
 				}
-				h := sha256.Sum256([]byte("new"))
+				h := sha256.Sum256(testComponent(name, "new"))
 				m.Files = append(m.Files, File{Path: name, Mode: int64(mode), SHA256: hex.EncodeToString(h[:])})
 			}
 			os.MkdirAll(rootPath("var/lib/screen-kiosk"), 0755)
@@ -77,8 +87,8 @@ func TestCompleteComponentTransaction(t *testing.T) {
 				for _, f := range m.Files {
 					p := filepath.Join(PrivateDir, "backup", f.Path)
 					os.MkdirAll(filepath.Dir(p), 0700)
-					os.WriteFile(p, []byte("old"), os.FileMode(f.Mode))
-					os.WriteFile(rootPath(f.Path), []byte("new"), os.FileMode(f.Mode))
+					os.WriteFile(p, testComponent(f.Path, "old"), os.FileMode(f.Mode))
+					os.WriteFile(rootPath(f.Path), testComponent(f.Path, "new"), os.FileMode(f.Mode))
 					j.Files = append(j.Files, backupFile{Path: f.Path, Existed: true, Mode: os.FileMode(f.Mode)})
 				}
 				writeJSON(PrivateDir+"/transaction.json", j)
@@ -100,7 +110,7 @@ func TestCompleteComponentTransaction(t *testing.T) {
 				if failure == "none" {
 					want = "new"
 				}
-				if string(b) != want {
+				if string(b) != string(testComponent(f.Path, want)) {
 					t.Fatalf("%s: %q, want %q", f.Path, b, want)
 				}
 			}
