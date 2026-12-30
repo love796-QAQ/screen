@@ -16,10 +16,10 @@ import (
 // Single management process. Reserve slots before the query and bcrypt so
 // parallel failures count too. Never trust client-supplied forwarding headers.
 type loginGuard struct {
-	mu      sync.Mutex
-	slots   map[string]*loginWindow
-	sweep   time.Time
-	pending int
+	mu                 sync.Mutex
+	slots              map[string]*loginWindow
+	sweep, firstExpiry time.Time
+	pending            int
 }
 type loginWindow struct {
 	attempts int
@@ -39,34 +39,44 @@ func (g *loginGuard) begin(addr, user string, now time.Time) (func(bool), int) {
 	if g.slots == nil {
 		g.slots = make(map[string]*loginWindow)
 	}
-	if !now.Before(g.sweep) {
+	if !now.Before(g.sweep) || (len(g.slots) >= 8191 && !now.Before(g.firstExpiry)) {
+		// Wake at the first expiry even when the table is full. New windows
+		// live a minute, so none can expire before this next sweep.
+		g.sweep = now.Add(10 * time.Second)
+		g.firstExpiry = g.sweep
 		for k, v := range g.slots {
 			if !now.Before(v.until) {
 				delete(g.slots, k)
+			} else if v.until.Before(g.firstExpiry) {
+				g.firstExpiry = v.until
 			}
 		}
-		g.sweep = now.Add(10 * time.Second)
 	}
 	// Use a higher shared-address threshold for a school NAT or reverse proxy.
 	keys := [2]string{"ip:" + host, "account:" + credentialHash(user)}
 	limits := [2]int{60, 10}
 	var windows [2]*loginWindow
+	needed := 0
 	for i, key := range keys {
 		v := g.slots[key]
 		if v == nil || !now.Before(v.until) {
-			if v == nil && len(g.slots) >= 8192 {
-				return nil, 10
+			if v == nil {
+				needed++
 			}
 			v = &loginWindow{until: now.Add(time.Minute)}
-			g.slots[key] = v
+
 		}
 		if v.attempts >= limits[i] {
 			return nil, int((v.until.Sub(now)-1)/time.Second) + 1
 		}
 		windows[i] = v
 	}
+	if len(g.slots)+needed > 8192 {
+		return nil, int((g.firstExpiry.Sub(now)-1)/time.Second) + 1
+	}
 	g.pending++
-	for _, v := range windows {
+	for i, v := range windows {
+		g.slots[keys[i]] = v
 		v.attempts++
 	}
 	return func(failed bool) {

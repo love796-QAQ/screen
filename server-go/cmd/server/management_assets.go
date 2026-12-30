@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Only fingerprinted Vite bundles may be cached across releases.
@@ -63,14 +66,52 @@ func serveManagementFile(w http.ResponseWriter, r *http.Request, path string, im
 		http.ServeContent(w, r, path, st.ModTime(), f)
 		return
 	}
-	// Keep live web-directory replacements visible without restarting the server.
-	var buf bytes.Buffer
-	z, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	_, err = io.Copy(z, f)
-	if closeErr := z.Close(); err != nil || closeErr != nil {
+	data, tag, err := pageGzip[path].load(f, st)
+	if err != nil {
 		http.Error(w, "read failed", 500)
 		return
 	}
 	w.Header().Set("Content-Encoding", "gzip")
-	http.ServeContent(w, r, path, st.ModTime(), bytes.NewReader(buf.Bytes()))
+	w.Header().Set("ETag", tag)
+	http.ServeContent(w, r, path, st.ModTime(), bytes.NewReader(data))
+}
+
+// Bound memory to one representation per entry point. Never cache arbitrary asset names.
+var pageGzip = map[string]*compressedPage{
+	"/web/admin.html": {}, "/web/terminal.html": {}, "/web/sftp.html": {},
+}
+
+type compressedPage struct {
+	sync.Mutex
+	info os.FileInfo
+	data []byte
+	tag  string
+}
+
+func (c *compressedPage) load(f *os.File, st os.FileInfo) ([]byte, string, error) {
+	if c != nil {
+		c.Lock()
+		defer c.Unlock()
+		if c.info != nil && os.SameFile(c.info, st) && c.info.ModTime().Equal(st.ModTime()) && c.info.Size() == st.Size() {
+			return c.data, c.tag, nil
+		}
+	}
+	var buf bytes.Buffer
+	level := gzip.BestSpeed
+	if c != nil {
+		level = gzip.DefaultCompression
+	}
+	z, _ := gzip.NewWriterLevel(&buf, level)
+	if _, err := io.Copy(z, f); err != nil {
+		return nil, "", err
+	}
+	if err := z.Close(); err != nil {
+		return nil, "", err
+	}
+	data := buf.Bytes()
+	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+	if c != nil {
+		c.info, c.data, c.tag = st, data, tag
+	}
+	return data, tag, nil
 }

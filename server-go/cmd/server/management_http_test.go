@@ -86,3 +86,26 @@ func TestManagementPageHeaders(t *testing.T) {
 		t.Fatal(w.Result())
 	}
 }
+
+func TestLoginGuardFullExpiry(t *testing.T) {
+	now := time.Now()
+	g := loginGuard{slots: make(map[string]*loginWindow)}
+	for i := 0; i < 8192; i++ {
+		deadline := now.Add(time.Minute)
+		if i < 2 {
+			deadline = now.Add(time.Second)
+		}
+		g.slots[fmt.Sprint(i)] = &loginWindow{until: deadline, attempts: 1}
+	}
+	if done, wait := g.begin("192.0.2.1", "tester", now); done != nil || wait != 1 {
+		t.Fatalf("retry: %d", wait)
+	}
+	done, _ := g.begin("192.0.2.1", "tester", now.Add(time.Second))
+	if done == nil {
+		t.Fatal("expired slots still block login")
+	}
+	done(false)
+	if len(g.slots) != 8190 {
+		t.Fatal(len(g.slots))
+	}
+}

@@ -48,6 +48,7 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
+          npm test
           npm run build
       - name: Check built HTML against Go server assets
         working-directory: frontend

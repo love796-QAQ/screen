@@ -67,3 +67,44 @@ func TestManagementErrorContract(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestPageGzipReuseAndReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin.html")
+	c := new(compressedPage)
+	load := func() ([]byte, string) {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, tag, err := c.load(f, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, tag
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 2048), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, tag := load()
+	b, again := load()
+	if &a[0] != &b[0] || tag != again {
+		t.Fatal("compressed bytes not reused")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte("b"), 2048), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, c.info.ModTime(), c.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if data, newTag := load(); newTag == tag || bytes.Equal(a, data) {
+		t.Fatal("stale compressed page")
+	}
+}
