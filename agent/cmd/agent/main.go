@@ -602,8 +602,6 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	// A previous process may have been killed before cleaning its markers.
 	// Never expose that stale state while this connection is being established.
 	_ = clearStateMarkers(stateDir)
-	ready := &updateReadiness{path: filepath.Join(stateDir, "update-ready")}
-	defer ready.disconnect()
 	ws.SetReadLimit(4 << 20)
 	_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
 	var writeMu sync.Mutex
@@ -630,16 +628,17 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	bound := false
 	var lastHeadscaleRequest time.Time
 	networks := []string{}
-	readErr := make(chan error, 1)
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
+		ready := &updateReadiness{path: filepath.Join(stateDir, "update-ready")}
+		defer func() { ready.disconnect() }()
 		for {
 			kind, payload, e := ws.ReadMessage()
 			if e != nil {
-				readErr <- e
 				return
 			}
 			if kind != websocket.TextMessage {
-				readErr <- errors.New("unexpected gateway control frame")
 				return
 			}
 			var m envelope
@@ -657,7 +656,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 			case "ACK":
 				bound = m.Bound
 				if !bound {
-					ready.clear()
+					ready = ready.invalidate()
 				}
 				// With no enrollment configured the bound management ACK is
 				// the final handshake. A malformed URL must not bypass enrollment.
@@ -711,6 +710,9 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					if m.Type == "HEADSCALE_LAN_PREPARE" && m.HeadscaleLANPrepareID == "" {
 						continue
 					}
+					if m.Type == "HEADSCALE_ACCESS_REVOKED" {
+						ready = ready.invalidate()
+					}
 					select {
 					case network.grants <- headscaleAccessLease{
 						ready:   ready,
@@ -718,6 +720,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 						ViaRoutes: m.ViaRoutes, ViaUDP: m.ViaUDP, MeshSources: m.MeshSources, LocalTCPForwards: m.LocalTCPForwards, PrepareID: m.HeadscaleLANPrepareID,
 					}:
 					default:
+						ready = ready.invalidate()
 						fmt.Println("headscale enrollment: access lease queue is full")
 						select {
 						case network.failures <- struct{}{}:
@@ -816,7 +819,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 			metrics := collector.snapshot()
 			_, reportedLANCIDR := lanNetwork()
 			_ = send(envelope{Type: "HEARTBEAT", UpdateResult: agentUpdateResult(), GatewayID: id, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: metrics.UptimeSeconds, CPUPercent: metrics.CPUPercent, MemoryTotalBytes: metrics.MemoryTotalBytes, MemoryUsedBytes: metrics.MemoryUsedBytes})
-		case <-readErr:
+		case <-readerDone:
 			_ = clearStateMarkers(stateDir)
 			return
 		}
@@ -1117,6 +1120,13 @@ type updateReadiness struct {
 	mu     sync.Mutex
 	path   string
 	closed bool
+}
+
+// Invalidate before enqueueing a revocation. Older grants may still be in
+// flight, so only a later grant can certify readiness again.
+func (r *updateReadiness) invalidate() *updateReadiness {
+	r.disconnect()
+	return &updateReadiness{path: r.path}
 }
 
 func (r *updateReadiness) disconnect() {

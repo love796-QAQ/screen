@@ -29,13 +29,17 @@ func TestReadinessDisconnectAndRevoke(t *testing.T) {
 	first.clear()
 	check(false)
 	first.mark()
-	first.disconnect()
-	first.mark()
+	queued := headscaleAccessLease{ready: first}
+	next := first.invalidate()
 	check(false)
-	next := &updateReadiness{path: path}
+	queued.ready.mark()
+	check(false)
 	next.mark()
 	first.clear()
 	check(true)
+	next.disconnect()
+	next.mark()
+	check(false)
 }
 
 func TestViaSelectiveRevocation(t *testing.T) {
