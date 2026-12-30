@@ -41,6 +41,77 @@ class OpsWorkspaceBrowserTest(unittest.TestCase):
  def setUpClass(cls): cls.server=ThreadingHTTPServer(('127.0.0.1',0),Fixture); cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True); cls.thread.start(); cls.url=f'http://127.0.0.1:{cls.server.server_port}'
  @classmethod
  def tearDownClass(cls): cls.server.shutdown(); cls.thread.join(timeout=3); cls.server.server_close()
+ def test_topbar_alignment_and_organization_picker(self):
+  with sync_playwright() as p:
+   browser=p.chromium.launch(headless=True)
+   page=browser.new_page()
+   page.set_default_timeout(4000)
+   page.goto(self.url+'/admin')
+   page.locator('body.authenticated').wait_for()
+   for width in (320,390,768,981,1440):
+    with self.subTest(width=width):
+     page.set_viewport_size({'width':width,'height':844})
+     size=44 if width<=980 else 40
+     picker=page.locator('#globalOrganizationControl .select-ui')
+     org=picker.bounding_box()
+     self.assertEqual(org['height'],size)
+     for target in ('#profileMenu summary','.account-refresh'):
+      button=page.locator(target)
+      box=button.bounding_box()
+      self.assertEqual((box['width'],box['height'],box['y']),(size,size,org['y']))
+      icon=button.locator('svg').bounding_box()
+      self.assertEqual((icon['width'],icon['height']),(20,20))
+      for axis,length in [('x','width'),('y','height')]:
+       self.assertAlmostEqual(box[axis]+size/2,icon[axis]+icon[length]/2,delta=.5)
+     picker.click()
+     menu=page.locator('.select-ui-list:visible')
+     self.assertAlmostEqual(org['width'],menu.bounding_box()['width'],delta=1)
+     page.keyboard.press('Escape')
+     self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),width)
+     page.locator('.nav [data-view=platform]').click()
+     page.locator('#globalOrganizationControl').wait_for(state='hidden')
+     refresh=page.locator('.account-refresh').bounding_box()
+     profile=page.locator('#profileMenu summary').bounding_box()
+     self.assertAlmostEqual(profile['x']-refresh['x']-size,8,delta=.5)
+     self.assertAlmostEqual(profile['y'],refresh['y'],delta=.5)
+     page.locator('.nav [data-view=overview]').click()
+     picker.wait_for()
+   browser.close()
+ def test_phone_actions_and_settings(self):
+  with sync_playwright() as p:
+   browser=p.chromium.launch(headless=True)
+   page=browser.new_page(viewport={'width':375,'height':760},is_mobile=True,has_touch=True)
+   page.set_default_timeout(3500)
+   errors=[]
+   page.on('pageerror',lambda e:errors.append(str(e)))
+   page.goto(self.url+'/admin')
+   page.locator('body.authenticated').wait_for()
+   page.locator('.nav [data-view=canteen]').tap()
+   page.locator('#opsSearchFilter').fill('10.1.0.2')
+   page.wait_for_function("() => location.hash.includes('10.1.0.2')")
+   page.locator('[data-station="gw-a1"]').tap()
+   page.locator('.gw-more').wait_for()
+   self.assertFalse(page.locator('.ops-filters').is_visible())
+   page.locator('.gw-more').tap()
+   sheet=page.locator('dialog.action-sheet[open]')
+   self.assertIn('网络诊断',sheet.inner_text())
+   sheet.locator('.sheet-cancel').tap()
+   page.locator('.fixed-row .device-action-trigger').tap()
+   sheet.get_by_role('button',name='详情').tap()
+   page.locator('#deviceDialog[open]').wait_for()
+   page.keyboard.press('Escape')
+   self.assertFalse(sheet.is_visible())
+   page.evaluate('scrollTo(0,document.documentElement.scrollHeight)')
+   self.assertLessEqual(page.locator('.gateway-devices details summary').evaluate('e=>e.getBoundingClientRect().bottom'),page.locator('.nav').bounding_box()['y'])
+   page.locator('.ops-back button').tap()
+   self.assertEqual(page.locator('#opsSearchFilter').input_value(),'10.1.0.2')
+   page.locator('.nav [data-view=settings]').tap()
+   page.locator('.settings-tabs .select-ui').tap()
+   page.locator('.select-ui-list:visible [data-option-index="1"]').tap()
+   page.wait_for_function("() => location.hash.includes('tab=members')")
+   self.assertEqual(page.locator('.settings-tabs .select-ui').inner_text(),'组织成员')
+   self.assertFalse(errors,errors)
+   browser.close()
  def test_appearance_follows_system_and_persists_override(self):
   with sync_playwright() as p:
    browser=p.chromium.launch(headless=True)

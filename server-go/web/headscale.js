@@ -35,6 +35,11 @@ document.addEventListener('click', async event => {
     menu.removeAttribute('open');
     menu.querySelector('.gw-more').setAttribute('aria-expanded','false');
   }
+  if (more && matchMedia('(max-width:760px)').matches && typeof showActionSheet==='function') {
+    const name=more.closest('.gw-heading').querySelector('h3 span').textContent;
+    showActionSheet(more,name,more.nextElementSibling.innerHTML);
+    return;
+  }
   if (more && more.parentElement !== menu) {
     more.parentElement.setAttribute('open','');
     more.setAttribute('aria-expanded','true');
@@ -82,6 +87,8 @@ document.addEventListener('keydown', event => {
     for (const [key, name] of Object.entries(tabs)) {
       const b = buttons[key] = document.createElement('button');
       b.textContent = name;
+      b.setAttribute('aria-label',name);
+      b.dataset.short = {overview:'概览', clients:'客户端', grants:'授权', shares:'分享', derp:'中继'}[key];
       b.type = 'button';
       b.dataset.tab = key;
       b.setAttribute('aria-pressed', String(key === tab));

@@ -42,7 +42,7 @@ class Fixture(BaseHTTPRequestHandler):
         path = parsed.path
         if path in ('/admin', '/admin.html'):
             return self.file(WEB / 'admin.html', 'text/html; charset=utf-8')
-        if path in ('/auth.js', '/time.js', '/select-ui.js', '/host-trust.js', '/scrollbars.css', '/select-ui.css', '/admin-ui.css'):
+        if path in ('/headscale.js', '/auth.js', '/time.js', '/select-ui.js', '/host-trust.js', '/scrollbars.css', '/select-ui.css', '/admin-ui.css'):
             return self.file(WEB / path[1:], 'text/javascript' if path.endswith('.js') else 'text/css')
         if path == '/api/v1/auth/me':
             return self.reply({'username': 'fixture', 'role': 'admin', 'platformAdmin': True, 'expiresAt': '2099-01-01T00:00:00Z'})

@@ -100,7 +100,7 @@
         list.style.width = parent ? rect.width / localPoint(parent, rect).scale.x + "px" : rect.width + "px";
       }
       list.style.maxHeight = "none";
-      const listStyle = getComputedStyle(list), border = (parseFloat(listStyle.borderTopWidth) || 0) + (parseFloat(listStyle.borderBottomWidth) || 0), naturalHeight = Math.ceil((list.scrollHeight || 0) + border), desiredHeight = Math.min(220, Math.max(80, naturalHeight));
+      const listStyle = getComputedStyle(list), border = (parseFloat(listStyle.borderTopWidth) || 0) + (parseFloat(listStyle.borderBottomWidth) || 0), naturalHeight = Math.ceil((list.scrollHeight || 0) + border), desiredHeight = Math.min(innerWidth <= 980 ? 276 : 220, Math.max(80, naturalHeight));
       if (!insideDialog) {
         // The menu is exactly the trigger's border-box width. Long choices
         // wrap inside it rather than making only the menu wider.
@@ -152,10 +152,16 @@
       open = true; activeInstance = api; render(); list.hidden = false;
       if (!ownerDialog?.open && list.showPopover && !list.matches(":popover-open")) list.showPopover();
       place(); box.setAttribute("aria-expanded", "true");
-      list.querySelector(`[data-option-index="${active}"]`)?.focus() || list.querySelector("button")?.focus();
+      const selected = list.querySelector(`[data-option-index="${active}"]`);
+      const target = selected && !selected.disabled ? selected : list.querySelector("button:not(:disabled)");
+      if (target) {
+        active = Number(target.dataset.optionIndex);
+        target.focus({preventScroll:true});
+        list.scrollTop = Math.max(0, target.offsetTop - (list.clientHeight - target.offsetHeight) / 2);
+      }
     }
     function choose(index) {
-      if (unavailable(options()[index])) return;
+      if (!options()[index] || unavailable(options()[index])) return;
       select.selectedIndex = index;
       select.dispatchEvent(new Event("input", { bubbles: true })); select.dispatchEvent(new Event("change", { bubbles: true }));
       render(); close(); box.focus();
@@ -180,14 +186,18 @@
     }
     box.onclick = () => open ? close() : show();
     box.onkeydown = keydown;
-    list.onkeydown = event => { if (event.key === "Tab") close(); else { keydown(event); if (event.key === "Escape") box.focus(); } };
+    list.onkeydown = event => { if (event.key === "Tab") { close(); box.focus(); } else { keydown(event); if (event.key === "Escape") box.focus(); } };
     select.addEventListener("input", render); select.addEventListener("change", render);
     observeAssignment("value"); observeAssignment("selectedIndex");
     const mutation = new MutationObserver(render);
     mutation.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "selected", "label"] });
     select.addEventListener("invalid", event => { event.preventDefault(); box.focus(); show(); });
     const outside = event => { if (open && !box.contains(event.target) && !list.contains(event.target)) close(); };
-    const reposition = () => { fitContentWidth(); if (open) place(); };
+    const reposition = event => {
+      if (event?.target === list) return;
+      fitContentWidth();
+      if (open) place();
+    };
     document.addEventListener("pointerdown", outside);
     window.addEventListener("resize", reposition); window.addEventListener("scroll", reposition, true);
     ownerDialog?.addEventListener("close", close);
@@ -195,7 +205,7 @@
     document.fonts?.ready?.then(reposition);
     const labels = document.querySelectorAll ? document.querySelectorAll("label[for]") : [];
     const labelNode = [...labels].find(label => label.getAttribute("for") === select.id);
-    const labelled = select.getAttribute("aria-label") || labelNode?.textContent;
+    const labelled = select.getAttribute("aria-label") || labelNode?.textContent || select.closest?.("label")?.firstChild?.textContent;
     if (labelled) box.setAttribute("aria-label", labelled.trim());
     const labelClick = event => { event.preventDefault(); box.focus(); show(); };
     labelNode?.addEventListener("click", labelClick);
