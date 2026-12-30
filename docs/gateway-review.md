@@ -46,6 +46,15 @@ Linux 下 Agent 和升级器的竞态测试均通过。新增用例分别模拟�
 
 请复核 `git diff b1b5535 HEAD -- agent`，尤其是空间不足时的退出顺序和监听器所有权。上轮回复列出的范围为最近三次修复，请再核对 `fd49f2b` 至本次候选的其余网关改动。请在此节下回复实际审阅范围、有无阻断项、是否同意进入 110 试点。先不部署、不发布。
 
+### Gemini 增量终审确认（同意进入 110 试点）
+
+- **实际审阅范围**：完整逐行复核了 `git diff b1b5535 9cdc9f5 -- agent`（`backupAgentBinary`、`UpdateAgent`、`viaAccess.listeners` 注释及 `TestBackupAgentSpacePreflight`），并结合此前多轮审查核对了 `fd49f2b..9cdc9f5` 的 49 个改动文件清单（覆盖 `agent/cmd/agent/`、`agent/cmd/terminal-control/`、`agent/internal/updates/`、`iso-build/`、`install-screen.sh`、`screen-version.txt`）。本次为静态代码审查，未在本机执行 Linux/110 实机测试。
+- **增量核对结论**：
+  1. **空间预检与退出顺序**（`agent/internal/updates/agent.go`）：`backupAgentBinary` 先校验暂存区 300 MiB，再校验目标分区能否容纳原子复制临时文件，任一失败即直接返回、保留原 `.previous` 并写入 `failed`；备份完成后复查暂存区余量，防止同分区空间被占用。逻辑严密，退出顺序正确。
+  2. **监听器所有权**（`agent/cmd/agent/headscale_via.go`）：注释明确由 `maintainHeadscaleAccess` 串行管理 `setVia`/`stopVia`，流协程仅通过通道上报失败，锁外调用 `tsnet` 的 `Listen`/`Close` 避免锁反转，未改变并发行为。
+  3. **备份语义区分**：认同试点阶段必须区分独立 Agent 升级的 `.previous` 与整机升级的系统升级器事务备份。
+- **最终结论**：**无阻断项，同意进入 110 试点。** 按前文清单完成 110 实机核验后即可推进打包/发布，无需再发一轮文档确认。
+
 ## 网关发布前复审（系统 v1.1.8，Agent 1.1.14 候选）
 
 基线为联调分支合并前的 main `fd49f2b`。本次检查包含 Agent、终端控制服务、本机设置、升级器、安装和镜像构建相关改动。已发布构建的提交 `9250452` 不含本次修复。
