@@ -17,13 +17,13 @@ assert(/class="path-row workspace-path"[\s\S]*id="path"[\s\S]*id="parent"[\s\S]*
 assert(!html.includes("old.remove()") && !html.includes("head.replaceWith(top)"), "workspace must not be rebuilt at runtime");
 assert(!html.includes('id="clearSelection"') && !html.includes("目录内容") && !html.includes("通过受控网关访问"), "workspace must not retain removed controls or heading");
 assert(!html.includes('id="up"') && !html.includes("uploadPending"), "only the file picker may initiate uploads");
-const markerMatch = html.match(/<script src="\/auth\.js(?:\?v=[^"]+)?"><\/script><script src="\/host-trust\.js"><\/script><script src="\/time\.js"><\/script><script>/);
+const markerMatch = html.match(/<script>\s*(?=const id=new URLSearchParams\(location.search\))/);
 const marker = markerMatch && markerMatch[0];
 const start = marker ? html.indexOf(marker) + marker.length : -1;
 const end = html.indexOf("</script>", start);
 assert(start >= 0 && end > start, "SFTP page script missing");
 let source = html.slice(start, end);
-const bootstrap = "$('close').onclick";
+const bootstrap = "let uploadPath=null";
 source = source.replace(bootstrap, `
 globalThis.__sftpTest={
  seed(path,items){loadedPath=path;entries=items;selected=new Map();busy=false;updateSelectionControls()},
@@ -48,7 +48,7 @@ const auth = {
   token: () => authToken,
   requireToken() {},
   subscribe(listener) { authListener = listener; },
-  async restore() { authToken = "token"; authListener({ token: authToken, reason: "login" }); },
+  async restore() { authToken = "token"; authListener({ token: authToken, reason: "login" }); return { username: "test" }; },
   async request(path, options) {
     calls.push({ type: "request", path, options });
     if (path.endsWith("/sftp/upload") && options.body.get("path").includes("bad")) throw Error("upload failed");
@@ -56,6 +56,7 @@ const auth = {
   },
   async json(path, options) {
     calls.push({ type: "json", path, options });
+    if (path.endsWith("/attach")) return {attachmentId:"test-attachment"};
     if (path.endsWith("/sftp/remove")) {
       const target = JSON.parse(options.body).path;
       if (target.endsWith("/bad")) throw Error("remove failed");
@@ -72,11 +73,16 @@ class FormDataMock { constructor() { this.values = new Map(); } append(k, v) { t
 const context = {
   URLSearchParams, FormData: FormDataMock, Blob, setTimeout, clearTimeout,
   location: { search: "?session=test" }, window: { addEventListener() {}, close() {} },
-  document: { getElementById: x => ids[x], createElement: () => element() },
+  document: { addEventListener() {}, getElementById: x => ids[x], createElement: () => element() },
   RemoteOpsAuth: auth, RemoteOpsTime: { format: x => String(x || "") }, RemoteOpsHostTrust: { async gate() { return { ok: true }; }, message(error) { return error.message; } }, console,
 };
-context.globalThis = context;
+context.addEventListener = context.window.addEventListener;
+context.window = context.globalThis = context;
+context.navigator = {onLine:true};
+const script = file => fs.readFileSync(path.join(__dirname, "..", "web", file), "utf8");
+vm.runInNewContext(script("session-retry.js"), context);
 vm.runInNewContext(source, context);
+vm.runInNewContext(script("sftp-session.js"), context);
 const t = context.__sftpTest;
 
 // Exercise the real page bootstrap: restore emits login, which must not clear

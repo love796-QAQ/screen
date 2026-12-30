@@ -5,11 +5,11 @@ const html = fs.readFileSync('server-go/web/admin.html', 'utf8');
 assert.match(html,/ops:authenticated/,'workspace bootstrap must wait for the real authentication completion event');
 assert.doesNotMatch(html,/setTimeout\(bootstrapWorkspace\s*,\s*50\)/,'workspace bootstrap must not poll forever while logged out');
 for (const [,script] of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) new Function(script);
-const loader = html.slice(html.indexOf(' async function loadVisibleGatewayDetails()'), html.indexOf(' function deviceRows(gateway)'));
+const loader = html.slice(html.indexOf(' function selectedStation(visible)'),html.indexOf(' const wideConsole=')) + html.slice(html.indexOf(' async function loadVisibleGatewayDetails()'), html.indexOf(' function deviceRows(gateway)'));
 const wrapper = html.match(/ loadAll=async function\(\)\{const token=[^\n]+/)[0];
 async function run(fail) {
  const events=[];
- const c={state:{request:0,scanLoading:{},gateway:''},canteenScans:{},scanClientErrors:{},
+ const c={wideConsole:{matches:true},state:{request:0,scanLoading:{},gateway:''},canteenScans:{},scanClientErrors:{},
   normalize(){events.push('normalize')},filteredGateways:()=>[{gatewayId:'g'}],
   renderCanteenOps(){events.push('render')},scheduleWorkspaceScanPoll(){},
   api:async()=>{events.push('scan');if(fail)throw Error('offline');return []},

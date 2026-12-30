@@ -15,7 +15,7 @@ class OpsFilterLayoutBrowserTest(unittest.TestCase):
   browser_name=os.environ.get('PLAYWRIGHT_BROWSER','chromium')
   with sync_playwright() as p:
    browser=getattr(p,browser_name).launch(headless=True); page=browser.new_page(viewport={'width':1440,'height':768}); page.goto(self.url+'/admin',wait_until='domcontentloaded'); page.locator('body.authenticated').wait_for(); page.locator('.nav [data-view="canteen"]').click(); page.wait_for_timeout(400)
-   search=page.locator('.ops-search'); self.assertGreaterEqual(search.bounding_box()['width'],320); self.assertLessEqual(search.bounding_box()['width'],420)
+   search=page.locator('.ops-search'); self.assertGreaterEqual(search.bounding_box()['width'],240); self.assertAlmostEqual(search.bounding_box()['width'],page.locator('.ops-filters').bounding_box()['width']-38,delta=1)
    trigger=page.locator('#canteenOpsSelect + .select-ui'); trigger.click(); menu=page.locator('.select-ui-list:not([hidden])'); selected=menu.locator('.select-ui-option[aria-selected="true"]'); self.assertEqual(selected.inner_text(),'全部可见部门')
    self.assertLess(abs(trigger.bounding_box()['width']-menu.bounding_box()['width']),1,'menu must use the trigger border-box width')
    self.assertLessEqual(trigger.evaluate('node=>node.scrollHeight'),trigger.evaluate('node=>node.clientHeight'),'selected department wrapped')
@@ -30,7 +30,11 @@ class OpsFilterLayoutBrowserTest(unittest.TestCase):
    page.set_viewport_size({'width':1920,'height':768}); page.wait_for_timeout(120); trigger.click(); menu=page.locator('.select-ui-list:not([hidden])'); self.assertLess(abs(trigger.bounding_box()['width']-menu.bounding_box()['width']),1); trigger.click()
    page.evaluate("""() => { document.documentElement.style.fontSize='125%'; const select=document.querySelector('#canteenOpsSelect'); select.add(new Option('这是一个用于窄屏宽度回归检查的超长部门名称')); SelectUI.refresh(select); }""")
    for width in (1440,768):
-    page.set_viewport_size({'width':width,'height':1024}); page.wait_for_timeout(120); trigger.click(); menu=page.locator('.select-ui-list:not([hidden])'); self.assertLess(abs(trigger.bounding_box()['width']-menu.bounding_box()['width']),1); self.assertLessEqual(trigger.evaluate('node=>node.scrollHeight'),trigger.evaluate('node=>node.clientHeight')); self.assertAlmostEqual(trigger.bounding_box()['height'],page.locator('#opsStatusFilter + .select-ui').bounding_box()['height'],delta=1); self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),page.evaluate('innerWidth')); trigger.click()
+    page.set_viewport_size({'width':width,'height':1024}); page.wait_for_timeout(120)
+    if width==768:
+     self.assertFalse(trigger.is_visible())
+     page.locator('.filter-toggle').click()
+    trigger.click(); menu=page.locator('.select-ui-list:not([hidden])'); self.assertLess(abs(trigger.bounding_box()['width']-menu.bounding_box()['width']),1); self.assertLessEqual(trigger.evaluate('node=>node.scrollHeight'),trigger.evaluate('node=>node.clientHeight')); self.assertAlmostEqual(trigger.bounding_box()['height'],page.locator('#opsStatusFilter + .select-ui').bounding_box()['height'],delta=1); self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),page.evaluate('innerWidth')); trigger.click()
    self.assertLessEqual(page.locator('.ops-search').bounding_box()['width'],420); page.screenshot(path=str(out/f'ops-filter-tablet-{browser_name}-768x1024.png'),full_page=True); browser.close()
 
 if __name__=='__main__': unittest.main(verbosity=2)

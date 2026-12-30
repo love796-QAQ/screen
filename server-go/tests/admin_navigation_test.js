@@ -1,5 +1,5 @@
 const fs = require('fs');
-const html = fs.readFileSync('server-go/web/admin.html', 'utf8');
+const html = fs.readFileSync('server-go/web/admin.html', 'utf8').replace(/\r\n/g,'\n');
 const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]);
 scripts.forEach((script, index) => new Function(script));
 const routeStart = html.indexOf('function readRoute()');
@@ -27,8 +27,10 @@ verified = runRestore('#canteen?department=deleted&gateway=gone', [{ id: 'dept-1
 if (verified.result.view !== 'canteen' || verified.activeGatewayID || verified.hash !== '#canteen?department=dept-1') throw new Error('invalid route fallback failed');
 verified = runRestore('#canteen?department=deleted&gateway=gone', [], []);
 if (verified.result.view !== 'overview' || verified.activeGatewayID || verified.hash !== '#overview') throw new Error('empty-resource fallback failed');
-const sidebarOpenCode = html.match(/window\.openCanteenWorkspace=async function\(\)\{[^\n]*?\};/)[0];
-if (!sidebarOpenCode.includes("restoreWorkspaceRoute()") || !sidebarOpenCode.includes("await loadVisibleGatewayDetails()")) throw new Error('workspace entry route or refresh guard missing');
+const workspaceOpenCode = html.slice(html.indexOf('window.openCanteenWorkspace=async'),html.indexOf('window.openGatewayWorkspace=async function(id)'));
+for (const entry of ['currentDepartments()', 'filteredGateways()', 'writeWorkspaceRoute()', 'await loadVisibleGatewayDetails()']) {
+  if (!workspaceOpenCode.includes(entry)) throw new Error('workspace scope or refresh guard missing: '+entry);
+}
 const gatewayOpenCode = html.match(/openGatewayWorkspace=async function\(gatewayId\)\{[\s\S]*?\};\nshowScanResults/)[0];
 if (!gatewayOpenCode.includes("renderCanteenOps();selectView('canteen')") || !gatewayOpenCode.includes("if(request===canteenViewRequest&&readRoute().view==='canteen')alert(e.message)")) throw new Error('gateway entry render/error guard missing');
 for (const required of [
@@ -42,7 +44,7 @@ const server = fs.readFileSync('server-go/cmd/server/main.go', 'utf8');
 if (!server.includes('Cache-Control", "no-cache"')) throw new Error('admin no-cache missing');
 const auditSection = html.match(/<section class="page-section view-hidden" data-page="audits">[\s\S]*?<\/section>/)[0];
 if (auditSection.includes('loadAudits()') || auditSection.includes('刷新记录')) throw new Error('duplicate audit refresh control remains');
-if (!html.includes('<button onclick="loadAll()">刷新</button>')) throw new Error('global refresh control missing');
+if (!html.includes('onclick="loadAll()"') || !html.includes('aria-label="刷新"')) throw new Error('global refresh control missing');
 const loadAllCode = html.match(/async function loadAll\(\)\{[\s\S]*?\nasync function loadCanteenScans/)[0];
 if (!loadAllCode.includes('loadAudits()') || !loadAllCode.includes('restoreRouteAfterResources()')) throw new Error('global refresh no longer reloads audits or preserves route');
 for (const retired of ['deviceEditDialog', 'deviceEditButton', 'ensureDeviceEditControl', 'openDeviceEdit', 'saveDeviceMetadata', 'deviceEditName', 'deviceEditIPMode']) {
