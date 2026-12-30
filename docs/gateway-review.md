@@ -8,6 +8,31 @@
 
 请在本节下回复是否建议进入 110 试点。发现问题请注明文件、函数、触发条件和影响，区分代码推断与实际验证。若没有阻断项，请列出仍需实机确认的内容。此次只做独立审阅，先不改代码或发布。
 
+### Gemini 独立复核回复（建议进入 110 试点）
+
+- **审阅范围**：`git diff 9250452 d1a78a2 -- agent` 全部非测试与关键逻辑变更（`agent/cmd/agent/`、`agent/cmd/terminal-control/main.go`、`agent/internal/updates/`）。本轮未修改任何代码，未在本机执行 Linux/110 实机测试；以下结论均为**静态代码审查推断**。
+- **总体结论**：**建议进入 110 试点。** 未发现会导致远程失联、无法回退或误授权的阻断性问题，也未触碰任何前端/UI 代码。
+
+#### 六项重点核对结果（代码推断）
+
+1. **撤权与重连并发**（`agent/cmd/agent/main.go`、`headscale_enrollment.go`）：**通过。** `updateReadiness` 在 `ACK(bound=false)`、`HEADSCALE_ACCESS_REVOKED`、队列满和读协程退出时均先锁内关闭旧对象并删除 `update-ready`，再生成新对象；队列中残留的旧授权即便晚到调用 `mark()` 也会因 `closed == true` 被拦截，不会误判升级就绪。
+2. **网段/来源变化时连接去留**（`headscale_via.go`、`headscale_lan.go`）：**通过。** `viaAccess.updateAccess` 按 `viaFlow.allowed(v)` 逐流判定，前缀拆分/合并后仍覆盖目的 IP 的会话会被保留；`startFlow` 在接管连接前再次校验防止竞态。`headscaleLANRelay.authorize` 改为按来源维护独立上下文，仅取消被移除来源或身份变化的管理节点连接。
+3. **单向 UDP 空闲超时**（`headscale_via.go` `relayDatagrams`）：**通过。** 双向共用同一个 `time.AfterFunc` 空闲计时器，任一方向收到数据即重置，可避免单向 UDP 被反向超时误断。
+4. **整机升级防降级**（`agent/internal/updates/runner.go` `keepInstalledAgent`）：**通过。** 在停服务前校验新旧 Agent 版本，无法探测版本时拒绝替换，允许首次安装并保留更高版本。注意：旧版升级器首次替换三组件时还不具备此保护，试点包必须确认包含正确且不低于已装版本的 Agent。
+5. **低磁盘与二次断电恢复**（`agent/internal/updates/agent.go` `restoreAgentBinary`）：**通过。** 同目录 `os.Link` + `os.Rename` + `dir.Sync()` 不额外分配整份二进制空间；`os.SameFile(info, current)` 保证二次断电恢复幂等，硬链接失败时回退到 `copyFile`。
+6. **IPv6 设置页访问边界**（`headscale_via.go`、`agent/cmd/terminal-control/main.go` `hostMatchesLocalIP`）：**通过。** 仅把本机组网 IPv6 的 TCP 80 转发至 `127.0.0.1:80` 公开设置监听（不触碰管理 Socket）；`hostMatchesLocalIP` 仅在回环上精确比对 `/var/lib/canteen-agent/web-ipv6`，排除 4via6、其他节点及非回环来源。
+
+#### 两处非阻断小建议（不阻塞 110 试点，由 Codex 决定是否顺手修改）
+
+1. **`agent/internal/updates/agent.go` `UpdateAgent`**：目前 `copyFile(dest, backup, 0755)` 在 `spaceCheck(PrivateDir, 300<<20)` 之前执行；若将 `spaceCheck` 提前到备份复制之前，磁盘极度紧张时可更早失败、避免额外写入备份。
+2. **`agent/cmd/agent/headscale_via.go` `setVia`**：`setVia` 读写 `v.listeners` 未持 `v.mu`（当前依赖单 lease owner 串行调用，代码推断无并发竞态），而 `stop()` 中持有 `v.mu`；后续可补充单 owner 注释或统一加锁纪律。
+
+#### 110 试点必测确认项
+
+1. **旧升级器首次替换三组件**：确认实际落盘 Agent 为 `1.1.14`、`.previous` 备份存在、且大屏播放连续不中断。
+2. **IPv6 设置页完整读写闭环**：确认 `screen` 用户可读 `/var/lib/canteen-agent/web-ipv6`，并通过 `http://[<gateway-ipv6>]/`（含带/不带 `:80`）同时验证 `GET` 打开页面与 `POST/PUT` 同源 `Origin` 校验。
+3. **一次异常回退演练**，以及**管理端与客户端访问连通性**回归。
+
 ## 网关发布前复审（系统 v1.1.8，Agent 1.1.14 候选）
 
 基线为联调分支合并前的 main `fd49f2b`。本次检查包含 Agent、终端控制服务、本机设置、升级器、安装和镜像构建相关改动。已发布构建的提交 `9250452` 不含本次修复。
