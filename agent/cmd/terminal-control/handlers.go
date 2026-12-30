@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"example.edu/canteen-agent/internal/agentstate"
 	"example.edu/canteen-agent/internal/httpaddress"
 )
 
@@ -288,7 +289,7 @@ func kioskBrowserRunning() bool {
 			continue
 		}
 		// Chromium may rewrite argv as a single space-delimited process title.
- args := strings.Fields(strings.ReplaceAll(string(data), "\x00", " "))
+		args := strings.Fields(strings.ReplaceAll(string(data), "\x00", " "))
 		if len(args) == 0 || filepath.Base(args[0]) != "chromium" {
 			continue
 		}
@@ -327,33 +328,6 @@ func terminalIPv4Addresses() []string {
 	}
 	return addrs
 }
-func agentConnectionStatus(configPath, statusDir string, now time.Time) (string, string) {
-	connectedInfo, err := os.Stat(filepath.Join(statusDir, "connected"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "disconnected", "unknown"
-		}
-		return "unknown", "unknown"
-	}
-	age := now.Sub(connectedInfo.ModTime())
-	if age < 0 || age >= 65*time.Second {
-		return "disconnected", "unknown"
-	}
-	if configured, statErr := os.Stat(configPath); statErr == nil {
-		if connectedInfo.ModTime().Before(configured.ModTime()) {
-			return "disconnected", "unknown"
-		}
-	} else if !os.IsNotExist(statErr) {
-		return "unknown", "unknown"
-	}
-	if _, err := os.Stat(filepath.Join(statusDir, "bound")); err == nil {
-		return "connected", "bound"
-	} else if os.IsNotExist(err) {
-		return "connected", "unbound"
-	}
-	return "connected", "unknown"
-}
-
 func configuredAgentURL(overridePath, defaultPath string) string {
 	if data, err := os.ReadFile(overridePath); err == nil {
 		// An empty override disables the connection even if a default exists.
@@ -454,7 +428,7 @@ func (s *service) kiosk(w http.ResponseWriter, r *http.Request) {
 func (s *service) agent(w http.ResponseWriter, r *http.Request) {
 	path := "/home/screen/.config/canteen-agent/server-url"
 	if r.Method == http.MethodGet {
-		connectionStatus, bindingStatus := agentConnectionStatus(path, "/var/lib/canteen-agent", time.Now())
+		connectionStatus, bindingStatus := agentstate.Connection(path, "/var/lib/canteen-agent", time.Now())
 		jsonReply(w, map[string]string{
 			"url":              configuredAgentURL(path, "/etc/canteen-agent/config.json"),
 			"connectionStatus": connectionStatus,

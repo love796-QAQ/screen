@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"example.edu/canteen-agent/internal/agentstate"
 )
 
 var updateControl = struct {
@@ -30,7 +32,7 @@ var updateStarter = func() error {
 	return nil
 }
 var updateRemoteBound = func() bool {
-	connection, binding := agentConnectionStatus("/home/screen/.config/canteen-agent/server-url", "/var/lib/canteen-agent", time.Now())
+	connection, binding := agentstate.Connection("/home/screen/.config/canteen-agent/server-url", "/var/lib/canteen-agent", time.Now())
 	return connection == "connected" && binding == "bound"
 }
 

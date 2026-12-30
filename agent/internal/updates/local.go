@@ -14,6 +14,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
+
+	"example.edu/canteen-agent/internal/agentstate"
 )
 
 // Local uploads use the same signature, extraction and installation checks as downloads.
@@ -171,17 +174,20 @@ func installLocalAgent(stage, version string, s *Status) error {
 	if err := backupAgentBinary("/" + agentPath); err != nil {
 		return err
 	}
+	connection, binding := agentstate.Connection("/home/screen/.config/canteen-agent/server-url", filepath.Dir(AgentResult), time.Now())
+	if connection == "unknown" || (connection == "connected" && binding == "unknown") {
+		return fmt.Errorf("无法确认网关绑定状态，已停止安装")
+	}
+	requireRegistration := connection == "connected" && binding == "bound"
 	if err := atomic(AgentResult, []byte("running"), 0600); err != nil {
 		return err
 	}
-	_, err := os.Stat(filepath.Join(filepath.Dir(AgentResult), "connected"))
-	online := !os.IsNotExist(err)
 	var outcome string
 	result := func(value string) {
 		outcome = value
 		_ = atomic(AgentResult, []byte(value), 0600)
 	}
-	if err := activateAgent(stage, s.CurrentVersion, version, online, result); err != nil {
+	if err := activateAgent(stage, s.CurrentVersion, version, requireRegistration, result); err != nil {
 		return err
 	}
 	if outcome == "rolled-back" {
@@ -189,7 +195,7 @@ func installLocalAgent(stage, version string, s *Status) error {
 	}
 	s.complete(version)
 	s.Message = "Agent 更新成功，已恢复管理连接"
-	if !online {
+	if !requireRegistration {
 		s.Message = "Agent 更新成功，已确认本地进程运行，未验证管理连接"
 	}
 	return nil
