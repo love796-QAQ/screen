@@ -27,7 +27,10 @@ type viaAccess struct {
 	local4, local6 netip.Addr
 	flows          map[*viaFlow]context.CancelFunc
 	slots          chan struct{}
-	listeners      map[netip.AddrPort]func()
+	// Only maintainHeadscaleAccess owns listeners. It serializes setVia and
+	// stopVia. Flow goroutines signal failures through the channel and never
+	// touch this map. Keep tsnet Listen/Close outside mu to avoid lock inversion.
+	listeners map[netip.AddrPort]func()
 }
 
 func (v *viaAccess) active() bool {

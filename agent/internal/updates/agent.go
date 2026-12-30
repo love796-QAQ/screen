@@ -165,6 +165,24 @@ func agentHealth(version string) bool {
 	return false
 }
 
+const agentStageSpace = 300 << 20
+
+func backupAgentBinary(dest string) error {
+	if err := spaceCheck(PrivateDir, agentStageSpace); err != nil {
+		return err
+	}
+	// /var and /usr may be separate filesystems. Atomic copy needs room for
+	// the entire temporary file even when a previous backup already exists.
+	info, err := os.Stat(dest)
+	if err != nil {
+		return err
+	}
+	if err := spaceCheck(filepath.Dir(dest), uint64(info.Size())); err != nil {
+		return err
+	}
+	return copyFile(dest, dest+".previous", 0755)
+}
+
 // The installer runs in a separate transient unit, outside the agent cgroup.
 func UpdateAgent(current, id string) (err error) {
 	if os.Geteuid() != 0 || runtime.GOOS != "linux" {
@@ -184,11 +202,11 @@ func UpdateAgent(current, id string) (err error) {
 	}
 	// ExecStopPost must run the verified current binary even if the candidate cannot start.
 	const dest = "/" + agentPath
-	const backup = dest + ".previous"
 	if err = safeTarget(agentPath); err != nil {
 		return err
 	}
-	if err = copyFile(dest, backup, 0755); err != nil {
+	if err = backupAgentBinary(dest); err != nil {
+		result("failed")
 		return err
 	}
 	if err = atomic(AgentResult, []byte("running"), 0600); err != nil {
@@ -199,7 +217,8 @@ func UpdateAgent(current, id string) (err error) {
 			result("failed")
 		}
 	}()
-	if err = spaceCheck(PrivateDir, 300<<20); err != nil {
+	// The backup may have consumed space on the staging filesystem.
+	if err = spaceCheck(PrivateDir, agentStageSpace); err != nil {
 		return err
 	}
 	stage, err := os.MkdirTemp(PrivateDir, "agent-")

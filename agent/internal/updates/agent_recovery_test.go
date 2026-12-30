@@ -132,3 +132,36 @@ func TestAgentReplacementGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupAgentSpacePreflight(t *testing.T) {
+	oldCheck, oldPrivate := spaceCheck, PrivateDir
+	defer func() { spaceCheck, PrivateDir = oldCheck, oldPrivate }()
+	PrivateDir = t.TempDir()
+	dest := filepath.Join(t.TempDir(), "agent")
+	for path, data := range map[string]string{dest: "current", dest + ".previous": "previous"} {
+		if err := os.WriteFile(path, []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, full := range []string{PrivateDir, filepath.Dir(dest)} {
+		spaceCheck = func(path string, size uint64) error {
+			if path == full {
+				return os.ErrInvalid
+			}
+			return nil
+		}
+		if err := backupAgentBinary(dest); err != os.ErrInvalid {
+			t.Fatalf("expected preflight failure for %s: %v", full, err)
+		}
+		if b, err := os.ReadFile(dest + ".previous"); err != nil || string(b) != "previous" {
+			t.Fatal("backup overwritten", err)
+		}
+	}
+	spaceCheck = oldCheck
+	if err := backupAgentBinary(dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dest + ".previous"); err != nil || string(b) != "current" {
+		t.Fatal("backup not refreshed", err)
+	}
+}
