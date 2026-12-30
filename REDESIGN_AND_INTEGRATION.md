@@ -1,5 +1,7 @@
 # 大屏远程运维平台 · 管理端前端重构说明与后端对接文档
 
+前端联调请先查看 [Jim 的前端优化建议与验证进度](docs/frontend-feedback.md)。
+
 本次改造已将管理端静态前端从原生多脚本 monkey-patch 架构重构为现代化 React 工程，并已完成架构升级：**Vite 构建输出至 `frontend/dist/`**（不再直接覆盖清空旧目录），**TanStack Query 管理服务端缓存与取消在途请求**，**Radix UI Primitives 承载弹窗、菜单与下拉弹层**，同时保留现有 API 契约、Cookie 会话、WebSocket 终端协议、SFTP 下载预检与 RBAC 权限边界。
 
 - **旧版静态资源备份**：`legacy-web-backup/`（可供回滚或迁移期间对照）

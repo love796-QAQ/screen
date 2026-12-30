@@ -1,5 +1,7 @@
 # Screen 大屏终端与远程运维平台
 
+前端联调请先查看 [Jim 的前端优化建议与验证进度](docs/frontend-feedback.md)。
+
 当前七服务正式版请先阅读 [版本与验证记录](docs/release-management-1.0.9.md) 和 [完整部署快照与恢复](docs/screen110-full-snapshot.md)。下方旧版安装流程不包含全部组网组件。
 
 终端安装后自动打开大屏网址。服务端提供集中运维，终端联网后可按需接入平台。
