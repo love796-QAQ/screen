@@ -30,6 +30,7 @@ export function TerminalApp() {
   const [status, setStatus] = React.useState<'connecting' | 'connected' | 'reconnecting' | 'stopped'>('connecting');
   const [statusText, setStatusText] = React.useState('正在初始化…');
   const [errorMsg, setErrorMsg] = React.useState('');
+  const [viewportHeight, setViewportHeight] = React.useState<number | null>(null);
 
   React.useEffect(() => {
     getAppearance();
@@ -236,14 +237,29 @@ export function TerminalApp() {
     });
 
     let resizeTimer: number | null = null;
-    const ro = new ResizeObserver(() => {
+    const scheduleFit = () => {
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         fitAddon.fit();
         sendResize();
       }, 80);
-    });
+    };
+    const ro = new ResizeObserver(scheduleFit);
     ro.observe(hostRef.current);
+
+    const vv = window.visualViewport;
+    const syncViewport = () => {
+      if (vv) {
+        setViewportHeight(Math.round(vv.height));
+      }
+      scheduleFit();
+    };
+    if (vv) {
+      setViewportHeight(Math.round(vv.height));
+      vv.addEventListener('resize', syncViewport);
+      vv.addEventListener('scroll', syncViewport);
+    }
+    window.addEventListener('orientationchange', syncViewport);
 
     let authWasActive = false;
     const unsubAuth = auth.subscribe((st) => {
@@ -287,6 +303,11 @@ export function TerminalApp() {
       retryRef.current.cancel();
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       ro.disconnect();
+      if (vv) {
+        vv.removeEventListener('resize', syncViewport);
+        vv.removeEventListener('scroll', syncViewport);
+      }
+      window.removeEventListener('orientationchange', syncViewport);
       dataDisp.dispose();
       unsubAuth();
       window.removeEventListener('offline', onOffline);
@@ -308,7 +329,10 @@ export function TerminalApp() {
     status === 'connected' ? 'success' : status === 'stopped' ? 'danger' : 'warning';
 
   return (
-    <div className="flex h-dvh w-full flex-col bg-[#070d17] text-slate-100">
+    <div
+      className="flex w-full flex-col bg-[#070d17] text-slate-100 h-dvh overflow-hidden"
+      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
+    >
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 pt-safe">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600/20 text-blue-400">

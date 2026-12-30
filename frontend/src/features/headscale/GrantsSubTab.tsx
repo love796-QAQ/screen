@@ -346,7 +346,7 @@ export function GrantsSubTab() {
                   <th className="px-4 py-2.5 font-medium">客户端</th>
                   <th className="px-4 py-2.5 font-medium">授权范围</th>
                   <th className="px-4 py-2.5 font-medium">有效期</th>
-                  <th className="px-4 py-2.5 font-medium text-right">操作</th>
+                  <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -368,7 +368,7 @@ export function GrantsSubTab() {
                       <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                         {g.expiresAt ? `${formatDateTime(g.expiresAt)}${expired ? '（已到期）' : ''}` : '长期'}
                       </td>
-                      <td className="px-4 py-2.5 text-right">
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         <Button size="xs" variant="danger-ghost" onClick={() => void removeClientGrant(g)}>
                           <Trash2 className="h-3 w-3" />
                           移除
@@ -400,7 +400,7 @@ export function GrantsSubTab() {
                   <th className="px-4 py-2.5 font-medium">4via6 入口</th>
                   <th className="px-4 py-2.5 font-medium">内网目标</th>
                   <th className="px-4 py-2.5 font-medium">状态</th>
-                  <th className="px-4 py-2.5 font-medium text-right">操作</th>
+                  <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -421,7 +421,7 @@ export function GrantsSubTab() {
                       <td className="px-4 py-2.5 tabular-mono">
                         {g.viaAddress ? (
                           <div className="flex items-center gap-1.5">
-                            <span className="break-all">{g.viaAddress}</span>
+                            <span className="break-all" title={g.viaAddress}>{g.viaAddress}</span>
                             <CopyButton value={g.viaAddress} label="4via6" size="xs" />
                             {webUrl && (
                               <a
@@ -447,7 +447,7 @@ export function GrantsSubTab() {
                           {expired ? '已到期' : g.routeReady ? '路由已批准' : '等待路由批准'}
                         </Badge>
                       </td>
-                      <td className="px-4 py-2.5 text-right">
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         <Button size="xs" variant="danger-ghost" onClick={() => void removeLanGrant(g)}>
                           <Trash2 className="h-3 w-3" />
                           移除

@@ -188,7 +188,7 @@ export function MyClientsDialog({
                       <th className="px-3.5 py-2.5 font-medium">客户端</th>
                       <th className="px-3.5 py-2.5 font-medium">状态</th>
                       <th className="px-3.5 py-2.5 font-medium">申请时间</th>
-                      <th className="px-3.5 py-2.5 font-medium text-right">操作</th>
+                      <th className="px-3.5 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -203,7 +203,7 @@ export function MyClientsDialog({
                         <td className="px-3.5 py-2.5 tabular-mono text-[var(--text-muted)]">
                           {formatDateTime(c.createdAt)}
                         </td>
-                        <td className="px-3.5 py-2.5 text-right">
+                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
                           {c.state === 'pending' && (
                             <Button size="xs" variant="danger-ghost" onClick={() => void handleCancel(c)}>
                               <Trash2 className="h-3 w-3" />

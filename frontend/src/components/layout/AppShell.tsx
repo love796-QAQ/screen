@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
 import {
   Activity,
   Building2,
@@ -7,7 +8,6 @@ import {
   Laptop,
   LayoutDashboard,
   LogOut,
-  Menu,
   Monitor,
   MonitorSmartphone,
   Moon,
@@ -17,7 +17,6 @@ import {
   Settings,
   ShieldCheck,
   Sun,
-  X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useOrg } from '@/context/OrgContext';
@@ -63,28 +62,9 @@ export function AppShell({
 }) {
   const { identity, isPlatformAdmin, logout } = useAuth();
   const { organizations, activeOrgId, activeOrg, setActiveOrgId, myRoleLabel, refreshAll, loading } = useOrg();
-  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const [profileOpen, setProfileOpen] = React.useState(false);
   const [mode, setMode] = React.useState<AppearanceMode>(() => getAppearance());
-  const profileRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => subscribeAppearance(setMode), []);
-
-  React.useEffect(() => {
-    if (!profileOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!profileRef.current?.contains(e.target as Node)) setProfileOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setProfileOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [profileOpen]);
 
   const visibleNav = NAV_ITEMS.filter((item) => !item.platformOnly || isPlatformAdmin);
   const currentNav = visibleNav.find((n) => n.key === view) || visibleNav[0];
@@ -95,12 +75,13 @@ export function AppShell({
   };
 
   const userInitial = (identity?.username || 'U').slice(0, 1).toUpperCase();
+  const accountTitle = `${identity?.username || ''}${myRoleLabel ? ` · ${myRoleLabel}` : ''}`;
 
   return (
     <div className="flex min-h-dvh w-full bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-[var(--border-subtle)] lg:bg-[var(--bg-sidebar)] lg:sticky lg:top-0 lg:h-dvh">
-        <div className="flex h-14 items-center gap-2.5 px-4 border-b border-[var(--border-subtle)]">
+        <div className="flex h-16 items-center gap-2.5 px-4 border-b border-[var(--border-subtle)]">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
             <Monitor className="h-4 w-4" />
           </div>
@@ -188,83 +169,14 @@ export function AppShell({
         </div>
       </aside>
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] animate-fade-in"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="relative z-10 flex w-64 max-w-[80vw] flex-col bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] shadow-2xl">
-            <div className="flex h-14 items-center justify-between px-4 border-b border-[var(--border-subtle)]">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white">
-                  <Monitor className="h-4 w-4" />
-                </div>
-                <span className="text-sm font-semibold">大屏运维平台</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-              {visibleNav.map((item) => {
-                const active = view === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      onNavigate(item.key);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={cn(
-                      'flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
-                      active
-                        ? 'bg-[var(--accent-soft)] text-blue-700 dark:text-blue-400'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
-                    )}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-            <div className="border-t border-[var(--border-subtle)] p-3 pb-safe">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenMyClients();
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
-              >
-                <Laptop className="h-3.5 w-3.5 text-blue-500" />
-                <span>我的组网客户端</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Topbar */}
         <header className="sticky top-0 z-30 flex h-14 sm:h-16 items-center justify-between gap-2 sm:gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-3 sm:px-4 backdrop-blur-md lg:px-6 pt-safe">
           <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="打开菜单"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:hidden cursor-pointer focus-ring"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs lg:hidden" aria-hidden="true">
+              <Monitor className="h-4 w-4" />
+            </div>
             <h1 className="truncate text-sm font-semibold text-[var(--text-primary)] sm:text-base">
               {currentNav.label}
             </h1>
@@ -274,7 +186,7 @@ export function AppShell({
             {/* Global organization switcher (hidden on platform view) */}
             {view !== 'platform' && organizations.length > 0 && (
               <div className="flex items-center gap-1.5 min-w-0">
-                <Building2 className="hidden sm:block h-4 w-4 text-[var(--text-muted)] shrink-0" />
+                <Building2 className="hidden sm:block h-4 w-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                 {organizations.length > 1 ? (
                   <RichSelect
                     ariaLabel="切换组织"
@@ -284,7 +196,10 @@ export function AppShell({
                     triggerClassName="h-11 sm:h-10 w-[132px] sm:w-[220px] text-xs font-medium"
                   />
                 ) : (
-                  <span className="inline-flex h-11 sm:h-10 items-center max-w-[140px] sm:max-w-[220px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)]">
+                  <span
+                    title={activeOrg?.name || organizations[0].name}
+                    className="inline-flex h-11 sm:h-10 items-center max-w-[140px] sm:max-w-[220px] truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                  >
                     {activeOrg?.name || organizations[0].name}
                   </span>
                 )}
@@ -302,29 +217,33 @@ export function AppShell({
               <RefreshCw className={cn('h-5 w-5', loading && 'animate-spin')} />
             </button>
 
-            {/* Account Menu */}
-            <div ref={profileRef} className="relative">
-              <button
-                type="button"
-                aria-label="账号菜单"
-                onClick={() => setProfileOpen((v) => !v)}
-                aria-expanded={profileOpen}
-                className="inline-flex h-11 w-11 sm:h-10 sm:w-10 md:w-auto md:px-2.5 shrink-0 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] cursor-pointer focus-ring"
-              >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-600/15 text-xs font-semibold text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">
-                  {userInitial}
-                </span>
-                <span className="hidden md:inline max-w-[140px] truncate">
-                  {identity?.username}
-                  {myRoleLabel ? ` · ${myRoleLabel}` : ''}
-                </span>
-                <ChevronDown className="hidden md:block h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              </button>
-
-              {profileOpen && (
-                <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl animate-dialog-in z-50">
+            {/* Account Menu (Radix DropdownMenu) */}
+            <DropdownMenuPrimitive.Root>
+              <DropdownMenuPrimitive.Trigger asChild>
+                <button
+                  type="button"
+                  title={accountTitle}
+                  aria-label="账号菜单"
+                  className="inline-flex h-11 w-11 sm:h-10 sm:w-10 md:w-auto md:max-w-[220px] md:px-2.5 shrink-0 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] cursor-pointer focus-ring"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-600/15 text-xs font-semibold text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">
+                    {userInitial}
+                  </span>
+                  <span className="hidden md:inline min-w-0 truncate">
+                    {accountTitle}
+                  </span>
+                  <ChevronDown className="hidden md:block h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                </button>
+              </DropdownMenuPrimitive.Trigger>
+              <DropdownMenuPrimitive.Portal>
+                <DropdownMenuPrimitive.Content
+                  align="end"
+                  sideOffset={6}
+                  collisionPadding={8}
+                  className="z-50 w-60 max-w-[calc(100vw-16px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl animate-dialog-in focus:outline-none"
+                >
                   <div className="border-b border-[var(--border-subtle)] px-2.5 py-2 mb-1">
-                    <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                    <div className="truncate text-sm font-semibold text-[var(--text-primary)]" title={identity?.username}>
                       {identity?.username}
                     </div>
                     <div className="truncate text-[11px] text-[var(--text-muted)]">
@@ -348,7 +267,7 @@ export function AppShell({
                           aria-pressed={mode === opt.key}
                           onClick={() => handleAppearance(opt.key)}
                           className={cn(
-                            'flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                            'flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-medium transition-colors cursor-pointer focus-ring',
                             mode === opt.key
                               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]',
@@ -361,52 +280,42 @@ export function AppShell({
                     </div>
                   </div>
 
-                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                  <DropdownMenuPrimitive.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      onOpenMyClients();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  <DropdownMenuPrimitive.Item
+                    onSelect={() => onOpenMyClients()}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] outline-none data-[highlighted]:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     <Laptop className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     我的客户端
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      onOpenChangePassword();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  </DropdownMenuPrimitive.Item>
+                  <DropdownMenuPrimitive.Item
+                    onSelect={() => onOpenChangePassword()}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] outline-none data-[highlighted]:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     修改密码
-                  </button>
-                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      void logout();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  </DropdownMenuPrimitive.Item>
+
+                  <DropdownMenuPrimitive.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+
+                  <DropdownMenuPrimitive.Item
+                    onSelect={() => void logout()}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 outline-none data-[highlighted]:bg-rose-50 dark:data-[highlighted]:bg-rose-950/40 cursor-pointer"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     退出登录
-                  </button>
-                </div>
-              )}
-            </div>
+                  </DropdownMenuPrimitive.Item>
+                </DropdownMenuPrimitive.Content>
+              </DropdownMenuPrimitive.Portal>
+            </DropdownMenuPrimitive.Root>
           </div>
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 min-w-0 p-4 pb-20 lg:p-6 lg:pb-8">{children}</main>
+        <main className="flex-1 min-w-0 p-3.5 pb-20 sm:p-4 sm:pb-20 lg:p-6 lg:pb-8">{children}</main>
 
-        {/* Mobile Bottom Tab Bar */}
+        {/* Mobile Bottom Tab Bar (single mobile primary navigation) */}
         <nav
           aria-label="主导航"
           className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md lg:hidden pb-safe-bar"
@@ -417,9 +326,10 @@ export function AppShell({
               <button
                 key={item.key}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => onNavigate(item.key)}
                 className={cn(
-                  'flex flex-1 flex-col items-center justify-center gap-1 py-2 text-[10px] font-medium transition-colors',
+                  'flex min-h-[52px] flex-1 flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors cursor-pointer focus-ring',
                   active ? 'text-blue-600 dark:text-blue-400' : 'text-[var(--text-muted)]',
                 )}
               >

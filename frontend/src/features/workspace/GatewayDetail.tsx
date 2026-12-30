@@ -420,13 +420,13 @@ export function GatewayDetail({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
               {dept && <span>{dept.name}</span>}
               {gateway.lanIp && (
-                <span className="inline-flex items-center gap-1 tabular-mono">
+                <span className="inline-flex items-center gap-1 tabular-mono" title={gateway.lanIp}>
                   {gateway.lanIp.split('/')[0]}
                   <CopyButton value={gateway.lanIp.split('/')[0]} label="LAN IP" size="xs" />
                 </span>
               )}
               {meshAddr && (
-                <span className="inline-flex items-center gap-1 tabular-mono text-blue-600 dark:text-blue-400">
+                <span className="inline-flex items-center gap-1 tabular-mono text-blue-600 dark:text-blue-400" title={meshAddr}>
                   组网 {meshAddr}
                   <CopyButton value={meshAddr} label="组网地址" size="xs" />
                 </span>

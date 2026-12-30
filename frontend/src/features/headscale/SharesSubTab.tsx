@@ -213,7 +213,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                     <th className="px-4 py-3 font-medium">目标与服务</th>
                     <th className="px-4 py-3 font-medium">最后使用</th>
                     <th className="px-4 py-3 font-medium">有效期</th>
-                    <th className="px-4 py-3 font-medium text-right">操作</th>
+                    <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -248,8 +248,8 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                         <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
                           {exp ? formatDateTime(exp) : '长期'}
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                             <Button
                               size="xs"
                               variant="ghost"

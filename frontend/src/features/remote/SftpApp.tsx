@@ -627,7 +627,7 @@ export function SftpApp() {
             </div>
 
             {selectedItems.length > 0 && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <span className="text-[var(--text-muted)]">已选 {selectedItems.length} 项</span>
                 <Button size="xs" variant="secondary" onClick={() => void handleDownloadZip()}>
                   <Package className="h-3 w-3" />
@@ -666,7 +666,7 @@ export function SftpApp() {
                     <th className="px-4 py-3 font-medium">大小</th>
                     <th className="px-4 py-3 font-medium">权限</th>
                     <th className="px-4 py-3 font-medium">修改时间</th>
-                    <th className="px-4 py-3 font-medium text-right">操作</th>
+                    <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -701,12 +701,12 @@ export function SftpApp() {
                               className="inline-flex items-center gap-2 font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
                             >
                               <Folder className="h-4 w-4 shrink-0" />
-                              <span className="break-all">{entry.name}</span>
+                              <span className="break-all" title={entry.name}>{entry.name}</span>
                             </button>
                           ) : (
                             <span className="inline-flex items-center gap-2 text-[var(--text-primary)]">
                               <File className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                              <span className="break-all">{entry.name}</span>
+                              <span className="break-all" title={entry.name}>{entry.name}</span>
                             </span>
                           )}
                         </td>
@@ -717,10 +717,10 @@ export function SftpApp() {
                         <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                           {formatDateTime(entry.modTime)}
                         </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                             {!entry.isDir && (
-                              <Button size="xs" variant="ghost" onClick={() => void handleDownloadSingle(entry)}>
+                              <Button size="xs" variant="ghost" onClick={() => void handleDownloadSingle(entry)} aria-label={`下载 ${entry.name}`}>
                                 <Download className="h-3.5 w-3.5" />
                                 下载
                               </Button>
@@ -728,6 +728,8 @@ export function SftpApp() {
                             <Button
                               size="xs"
                               variant="ghost"
+                              aria-label={`重命名 ${entry.name}`}
+                              title="重命名"
                               onClick={() => {
                                 setNameDraft(entry.name);
                                 setNameModal({ mode: 'rename', entry });
@@ -735,7 +737,7 @@ export function SftpApp() {
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                             </Button>
-                            <Button size="xs" variant="danger-ghost" onClick={() => setRemoveTargets([entry])}>
+                            <Button size="xs" variant="danger-ghost" aria-label={`删除 ${entry.name}`} title="删除" onClick={() => setRemoveTargets([entry])}>
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           </div>

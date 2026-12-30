@@ -251,7 +251,7 @@ export function MembersTab() {
                 <th className="px-4 py-3 font-medium">主属部门</th>
                 <th className="px-4 py-3 font-medium">角色</th>
                 <th className="px-4 py-3 font-medium">状态</th>
-                <th className="px-4 py-3 font-medium text-right">操作</th>
+                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -277,8 +277,8 @@ export function MembersTab() {
                       {STATE_LABELS[m.state || 'active'] || '正常'}
                     </Badge>
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1">
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                       <Button size="xs" variant="ghost" onClick={() => openEdit(m)}>
                         <Edit3 className="h-3.5 w-3.5" />
                         编辑

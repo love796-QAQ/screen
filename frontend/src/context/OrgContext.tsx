@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiJSON, unwrapList } from '@/lib/api';
+import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
 import type { Department, Device, Gateway, HeadscaleClient, Organization } from '@/types/api';
 import { useAuth } from './AuthContext';
 import { ROLE_LABELS } from '@/lib/labels';
@@ -23,6 +23,9 @@ interface OrgContextValue {
   myRoleLabel: string;
   orgSwitchNonce: number;
   loading: boolean;
+  initialLoading: boolean;
+  gatewaysError: string;
+  devicesError: string;
   setActiveOrgId: (id: string) => void;
   refreshAll: () => Promise<void>;
   refreshGatewaysAndDevices: () => Promise<void>;
@@ -249,6 +252,18 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     gatewaysQuery.isFetching ||
     devicesQuery.isFetching;
 
+  const initialLoading =
+    orgDirQuery.isLoading ||
+    gatewaysQuery.isLoading ||
+    devicesQuery.isLoading;
+
+  const gatewaysError = gatewaysQuery.isError
+    ? getErrorMessage(gatewaysQuery.error, '加载网关失败')
+    : '';
+  const devicesError = devicesQuery.isError
+    ? getErrorMessage(devicesQuery.error, '加载设备失败')
+    : '';
+
   const value = React.useMemo<OrgContextValue>(
     () => ({
       organizations,
@@ -261,6 +276,9 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       myRoleLabel,
       orgSwitchNonce,
       loading,
+      initialLoading,
+      gatewaysError,
+      devicesError,
       setActiveOrgId,
       refreshAll,
       refreshGatewaysAndDevices,
@@ -278,6 +296,9 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       myRoleLabel,
       orgSwitchNonce,
       loading,
+      initialLoading,
+      gatewaysError,
+      devicesError,
       setActiveOrgId,
       refreshAll,
       refreshGatewaysAndDevices,

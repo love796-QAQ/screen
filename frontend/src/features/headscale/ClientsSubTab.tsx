@@ -160,7 +160,7 @@ export function ClientsSubTab({
                     <th className="px-4 py-3 font-medium">广播地址</th>
                     <th className="px-4 py-3 font-medium">路由状态</th>
                     <th className="px-4 py-3 font-medium">有访问权限的客户端</th>
-                    <th className="px-4 py-3 font-medium text-right">操作</th>
+                    <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -183,8 +183,8 @@ export function ClientsSubTab({
                         <td className="px-4 py-3 text-[var(--text-secondary)]">
                           {viewers.length > 0 ? viewers.join('、') : '—'}
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                             {effective && (
                               <Button
                                 size="xs"
@@ -252,7 +252,7 @@ export function ClientsSubTab({
                       <th className="px-4 py-3 font-medium">状态</th>
                       {view === 'registered' && <th className="px-4 py-3 font-medium">访问能力</th>}
                       <th className="px-4 py-3 font-medium">申请时间</th>
-                      <th className="px-4 py-3 font-medium text-right">操作</th>
+                      <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -301,8 +301,8 @@ export function ClientsSubTab({
                           <td className="px-4 py-3 align-top tabular-mono text-[var(--text-muted)]">
                             {formatDateTime(c.createdAt)}
                           </td>
-                          <td className="px-4 py-3 align-top text-right">
-                            <div className="inline-flex items-center gap-1">
+                          <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                               {c.state === 'pending' && (
                                 <>
                                   <Button

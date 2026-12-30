@@ -108,7 +108,7 @@ export function PlatformTrashTab() {
                 </th>
                 <th className="px-4 py-3 font-medium">组织名称</th>
                 <th className="px-4 py-3 font-medium">删除时间</th>
-                <th className="px-4 py-3 font-medium text-right">操作</th>
+                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -131,8 +131,8 @@ export function PlatformTrashTab() {
                     </td>
                     <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || id}</td>
                     <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                         <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>
                           恢复
                         </Button>

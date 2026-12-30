@@ -176,7 +176,7 @@ export function DerpSubTab() {
                 <th className="px-4 py-3 font-medium">服务器</th>
                 <th className="px-4 py-3 font-medium">状态</th>
                 <th className="px-4 py-3 font-medium">连通性检测</th>
-                <th className="px-4 py-3 font-medium text-right">操作</th>
+                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -212,8 +212,8 @@ export function DerpSubTab() {
                         <span className="text-[var(--text-muted)]">尚未检测</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                         <Button size="xs" variant="secondary" onClick={() => void postAction({ action: 'probe', id: r.id }, true)}>
                           <Activity className="h-3 w-3" />
                           检测

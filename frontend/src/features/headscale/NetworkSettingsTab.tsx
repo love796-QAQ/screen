@@ -176,7 +176,7 @@ export function NetworkSettingsTab({
                       return (
                         <tr key={String(n.id)} className="hover:bg-[var(--bg-hover)]/40">
                           <td className="px-4 py-2.5">
-                            <div className="font-medium text-[var(--text-primary)]">{nodeLabel}</div>
+                            <div className="font-medium text-[var(--text-primary)]" title={nodeLabel}>{nodeLabel}</div>
                             <div className="tabular-mono text-[10px] text-[var(--text-muted)]">ID {n.id}</div>
                           </td>
                           <td className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
@@ -184,7 +184,7 @@ export function NetworkSettingsTab({
                             <div className="flex flex-col gap-1">
                               {(n.ipAddresses || []).map((ip) => (
                                 <span key={ip} className="inline-flex items-center gap-1 tabular-mono">
-                                  <span>{ip}</span>
+                                  <span className="break-all" title={ip}>{ip}</span>
                                   <CopyButton value={ip} label={ip.includes(':') ? 'IPv6' : 'IPv4'} size="xs" />
                                 </span>
                               ))}

@@ -144,7 +144,7 @@ export function PlatformAdminsTab() {
                 <th className="px-4 py-3 font-medium">账号</th>
                 <th className="px-4 py-3 font-medium">角色</th>
                 <th className="px-4 py-3 font-medium">状态</th>
-                <th className="px-4 py-3 font-medium text-right">操作</th>
+                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -176,8 +176,8 @@ export function PlatformAdminsTab() {
                         <Badge tone={disabled ? 'danger' : 'success'}>{disabled ? '已禁用' : '正常'}</Badge>
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                         <Button
                           size="xs"
                           variant="ghost"

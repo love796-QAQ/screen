@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building2, Cpu, HardDrive, MonitorCheck, Server, Wifi, WifiOff } from 'lucide-react';
+import { AlertCircle, ArrowRight, Building2, Cpu, HardDrive, MonitorCheck, Server, Wifi, WifiOff } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useOrg } from '@/context/OrgContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
@@ -17,7 +17,7 @@ function RingMeter({ value, total, color }: { value: number; total: number; colo
   const c = 2 * Math.PI * r;
   const dash = c * ratio;
   return (
-    <svg viewBox="0 0 60 60" className="h-14 w-14 shrink-0 -rotate-90">
+    <svg viewBox="0 0 60 60" className="h-10 w-10 sm:h-14 sm:w-14 shrink-0 -rotate-90" aria-hidden="true">
       <circle cx="30" cy="30" r={r} fill="none" stroke="currentColor" strokeWidth="6" className="text-[var(--bg-surface-subtle)]" />
       <circle
         cx="30"
@@ -42,7 +42,7 @@ export function OverviewPage({
   onOpenAudits: () => void;
 }) {
   const { identity } = useAuth();
-  const { activeOrgId, departments, gateways, devices } = useOrg();
+  const { activeOrgId, departments, gateways, devices, initialLoading, gatewaysError, devicesError } = useOrg();
   const userKey = identity?.id || identity?.userId || identity?.username || '';
 
   const auditsQuery = useQuery({
@@ -92,81 +92,140 @@ export function OverviewPage({
   const gwMap = React.useMemo(() => new Map(gateways.map((g) => [g.gatewayId, g])), [gateways]);
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-6">
+    <div className="mx-auto max-w-[1440px] space-y-4 sm:space-y-6">
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="flex items-center justify-between gap-4 p-5">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 xl:grid-cols-4">
+        <Card className="flex items-center justify-between gap-2 p-3.5 sm:gap-4 sm:p-5">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-[var(--text-muted)]">在线网关</div>
-            <div className="mt-1.5 flex items-baseline gap-1.5">
-              <span className="tabular-mono text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
-                {gwOnline}
+            <div className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)]">在线网关</div>
+            <div className="mt-1 sm:mt-1.5 flex items-baseline gap-1">
+              <span className="tabular-mono text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+                {initialLoading || gatewaysError ? '—' : gwOnline}
               </span>
-              <span className="tabular-mono text-sm text-[var(--text-muted)]">/ {orgGateways.length}</span>
+              {!initialLoading && !gatewaysError && (
+                <span className="tabular-mono text-xs sm:text-sm text-[var(--text-muted)]">/ {orgGateways.length}</span>
+              )}
             </div>
-            {gwOffline > 0 ? (
+            {initialLoading ? (
+              <div className="mt-1.5 text-[11px] sm:text-xs text-[var(--text-muted)]">正在加载…</div>
+            ) : gatewaysError ? (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-rose-600 dark:text-rose-400" title={gatewaysError}>
+                <AlertCircle className="h-3 w-3 shrink-0" />
+                <span className="truncate">加载失败</span>
+              </div>
+            ) : orgGateways.length === 0 ? (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-[var(--text-muted)]">
+                <Server className="h-3 w-3 shrink-0" />
+                <span className="truncate">暂无绑定网关</span>
+              </div>
+            ) : gwOffline > 0 ? (
               <button
                 type="button"
                 onClick={() => onOpenWorkspace({ status: 'offline' })}
-                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:underline dark:text-rose-400 cursor-pointer"
+                className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-rose-600 hover:underline dark:text-rose-400 cursor-pointer"
               >
-                <WifiOff className="h-3 w-3" />
-                查看 {gwOffline} 台离线网关
+                <WifiOff className="h-3 w-3 shrink-0" />
+                <span className="truncate">{gwOffline} 台离线</span>
               </button>
             ) : (
-              <div className="mt-2 inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-                <Wifi className="h-3 w-3" />
-                全部网关在线
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400">
+                <Wifi className="h-3 w-3 shrink-0" />
+                <span className="truncate">全部在线</span>
               </div>
             )}
           </div>
-          <RingMeter value={gwOnline} total={orgGateways.length} color={gwOffline > 0 ? '#f59e0b' : '#10b981'} />
+          <RingMeter
+            value={initialLoading || gatewaysError ? 0 : gwOnline}
+            total={initialLoading || gatewaysError ? 0 : orgGateways.length}
+            color={
+              initialLoading || gatewaysError || orgGateways.length === 0
+                ? '#94a3b8'
+                : gwOffline > 0
+                  ? '#f59e0b'
+                  : '#10b981'
+            }
+          />
         </Card>
 
-        <Card className="flex items-center justify-between gap-4 p-5">
+        <Card className="flex items-center justify-between gap-2 p-3.5 sm:gap-4 sm:p-5">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-[var(--text-muted)]">在线固定设备</div>
-            <div className="mt-1.5 flex items-baseline gap-1.5">
-              <span className="tabular-mono text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
-                {devOnline}
+            <div className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)]">固定设备</div>
+            <div className="mt-1 sm:mt-1.5 flex items-baseline gap-1">
+              <span className="tabular-mono text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+                {initialLoading || devicesError ? '—' : devOnline}
               </span>
-              <span className="tabular-mono text-sm text-[var(--text-muted)]">/ {fixedDevices.length}</span>
+              {!initialLoading && !devicesError && (
+                <span className="tabular-mono text-xs sm:text-sm text-[var(--text-muted)]">/ {fixedDevices.length}</span>
+              )}
             </div>
-            <div className="mt-2 inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
-              <MonitorCheck className="h-3 w-3" />
-              {devOffline > 0 ? `${devOffline} 台离线` : '运行状态正常'}
-            </div>
+            {initialLoading ? (
+              <div className="mt-1.5 text-[11px] sm:text-xs text-[var(--text-muted)]">正在加载…</div>
+            ) : devicesError ? (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-rose-600 dark:text-rose-400" title={devicesError}>
+                <AlertCircle className="h-3 w-3 shrink-0" />
+                <span className="truncate">加载失败</span>
+              </div>
+            ) : fixedDevices.length === 0 ? (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-[var(--text-muted)]">
+                <MonitorCheck className="h-3 w-3 shrink-0" />
+                <span className="truncate">暂无固定设备</span>
+              </div>
+            ) : devOffline > 0 ? (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-amber-600 dark:text-amber-400">
+                <MonitorCheck className="h-3 w-3 shrink-0" />
+                <span className="truncate">{devOffline} 台离线</span>
+              </div>
+            ) : (
+              <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400">
+                <MonitorCheck className="h-3 w-3 shrink-0" />
+                <span className="truncate">全部在线</span>
+              </div>
+            )}
           </div>
-          <RingMeter value={devOnline} total={fixedDevices.length} color="#3b82f6" />
+          <RingMeter
+            value={initialLoading || devicesError ? 0 : devOnline}
+            total={initialLoading || devicesError ? 0 : fixedDevices.length}
+            color={
+              initialLoading || devicesError || fixedDevices.length === 0
+                ? '#94a3b8'
+                : devOffline > 0
+                  ? '#f59e0b'
+                  : '#3b82f6'
+            }
+          />
         </Card>
 
-        <Card className="flex flex-col justify-between p-5">
+        <Card className="flex flex-col justify-between p-3.5 sm:p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--text-muted)]">部门数量</span>
-            <Building2 className="h-4 w-4 text-[var(--text-muted)]" />
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)]">部门</span>
+            <Building2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[var(--text-muted)]" />
           </div>
-          <div className="mt-2 tabular-mono text-3xl font-semibold tracking-tight">{departments.length}</div>
+          <div className="mt-1 tabular-mono text-2xl sm:text-3xl font-semibold tracking-tight">
+            {initialLoading ? '—' : departments.length}
+          </div>
           <button
             type="button"
             onClick={() => onOpenWorkspace()}
-            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+            className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
           >
-            进入运维工作台 <ArrowRight className="h-3 w-3" />
+            进入工作台 <ArrowRight className="h-3 w-3" />
           </button>
         </Card>
 
-        <Card className="flex flex-col justify-between p-5">
+        <Card className="flex flex-col justify-between p-3.5 sm:p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--text-muted)]">近期审计事件</span>
-            <Server className="h-4 w-4 text-[var(--text-muted)]" />
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)]">审计事件</span>
+            <Server className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[var(--text-muted)]" />
           </div>
-          <div className="mt-2 tabular-mono text-3xl font-semibold tracking-tight">{audits.length}</div>
+          <div className="mt-1 tabular-mono text-2xl sm:text-3xl font-semibold tracking-tight">
+            {auditsQuery.isLoading || auditError ? '—' : audits.length}
+          </div>
           <button
             type="button"
             onClick={onOpenAudits}
-            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+            className="mt-1.5 inline-flex items-center gap-1 text-[11px] sm:text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
           >
-            查看全部记录 <ArrowRight className="h-3 w-3" />
+            查看记录 <ArrowRight className="h-3 w-3" />
           </button>
         </Card>
       </div>

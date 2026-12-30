@@ -56,7 +56,7 @@ export function Dialog({
             }}
             aria-describedby={description ? undefined : undefined}
             className={cn(
-              'pointer-events-auto relative z-10 flex w-full max-h-[90dvh] flex-col rounded-t-2xl sm:rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl animate-sheet-in sm:animate-dialog-in focus:outline-none',
+              'pointer-events-auto relative z-10 flex w-full max-h-[90dvh] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl animate-sheet-in sm:animate-dialog-in focus:outline-none',
               SIZE_CLASSES[size],
               className,
             )}
