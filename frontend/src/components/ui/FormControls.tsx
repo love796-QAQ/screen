@@ -8,7 +8,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
     <input
       ref={ref}
       className={cn(
-        'flex h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-[var(--bg-surface-subtle)]',
+        'flex h-9.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
         className,
       )}
       {...props}
@@ -22,7 +22,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
     <textarea
       ref={ref}
       className={cn(
-        'flex min-h-[84px] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-[var(--bg-surface-subtle)]',
+        'flex min-h-[84px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
         className,
       )}
       {...props}
@@ -41,7 +41,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
       <select
         ref={ref}
         className={cn(
-          'h-9 w-full appearance-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-3 pr-8 text-sm text-[var(--text-primary)] transition-colors focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
+          'h-9.5 w-full appearance-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-3.5 pr-8 text-sm text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
           className,
         )}
         {...props}
@@ -93,7 +93,7 @@ export function RichSelect({
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cn(
-          'inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition-colors focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
+          'inline-flex h-9.5 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
           triggerClassName,
         )}
       >
@@ -112,7 +112,7 @@ export function RichSelect({
           sideOffset={6}
           collisionPadding={12}
           className={cn(
-            'z-50 max-h-[min(320px,60dvh)] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl animate-dialog-in',
+            'z-50 max-h-[min(320px,60dvh)] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--border-subtle)] glass-popover animate-dialog-in',
             contentClassName,
           )}
         >
@@ -195,13 +195,13 @@ export function Switch({
       onClick={() => onChange(!checked)}
       className={cn(
         'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent transition-colors focus-ring cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
-        checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700',
+        checked ? 'bg-[#111113] dark:bg-[#f5f5f7]' : 'bg-zinc-300 dark:bg-zinc-700',
         className,
       )}
     >
       <span
         className={cn(
-          'pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform',
+          'pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white dark:bg-[#09090b] shadow-sm transition-transform',
           checked ? 'translate-x-[18px]' : 'translate-x-[3px]',
         )}
       />

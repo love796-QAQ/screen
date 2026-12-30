@@ -181,40 +181,68 @@ export function MyClientsDialog({
                 暂无已登记或申请中的客户端
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)]">
-                <table className="w-full min-w-[460px] text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                      <th className="px-3.5 py-2.5 font-medium">客户端</th>
-                      <th className="px-3.5 py-2.5 font-medium">状态</th>
-                      <th className="px-3.5 py-2.5 font-medium">申请时间</th>
-                      <th className="px-3.5 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {clients.map((c) => (
-                      <tr key={c.id || c.name}>
-                        <td className="px-3.5 py-2.5 font-medium">{c.name || c.id || '—'}</td>
-                        <td className="px-3.5 py-2.5">
+              <div className="rounded-xl border border-[var(--border-subtle)] overflow-hidden">
+                {/* Mobile cards */}
+                <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+                  {clients.map((c) => (
+                    <div key={`m-${c.id || c.name}`} className="flex items-start justify-between gap-2.5 p-3.5 text-xs">
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-medium text-[var(--text-primary)] break-words">{c.name || c.id || '—'}</div>
+                        <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={c.state === 'registered' ? 'success' : c.state === 'pending' ? 'warning' : 'neutral'}>
                             {CLIENT_STATE_LABELS[c.state] || c.state}
                           </Badge>
-                        </td>
-                        <td className="px-3.5 py-2.5 tabular-mono text-[var(--text-muted)]">
-                          {formatDateTime(c.createdAt)}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                          {c.state === 'pending' && (
-                            <Button size="xs" variant="danger-ghost" onClick={() => void handleCancel(c)}>
-                              <Trash2 className="h-3 w-3" />
-                              取消申请
-                            </Button>
-                          )}
-                        </td>
+                          <span className="tabular-mono text-[11px] text-[var(--text-muted)]">
+                            {formatDateTime(c.createdAt)}
+                          </span>
+                        </div>
+                      </div>
+                      {c.state === 'pending' && (
+                        <Button size="xs" variant="danger-ghost" className="shrink-0" onClick={() => void handleCancel(c)}>
+                          <Trash2 className="h-3 w-3" />
+                          取消
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full min-w-[460px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                        <th className="px-3.5 py-2.5 font-medium">客户端</th>
+                        <th className="px-3.5 py-2.5 font-medium">状态</th>
+                        <th className="px-3.5 py-2.5 font-medium">申请时间</th>
+                        <th className="px-3.5 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {clients.map((c) => (
+                        <tr key={c.id || c.name}>
+                          <td className="px-3.5 py-2.5 font-medium">{c.name || c.id || '—'}</td>
+                          <td className="px-3.5 py-2.5">
+                            <Badge tone={c.state === 'registered' ? 'success' : c.state === 'pending' ? 'warning' : 'neutral'}>
+                              {CLIENT_STATE_LABELS[c.state] || c.state}
+                            </Badge>
+                          </td>
+                          <td className="px-3.5 py-2.5 tabular-mono text-[var(--text-muted)]">
+                            {formatDateTime(c.createdAt)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                            {c.state === 'pending' && (
+                              <Button size="xs" variant="danger-ghost" onClick={() => void handleCancel(c)}>
+                                <Trash2 className="h-3 w-3" />
+                                取消申请
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>

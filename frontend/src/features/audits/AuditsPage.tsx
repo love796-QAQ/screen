@@ -119,65 +119,140 @@ export function AuditsPage() {
             description={search ? '请尝试调整筛选关键词。' : '产生运维操作后将在此记录。'}
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                  <th className="px-4 py-3 font-medium">操作人 / 部门</th>
-                  <th className="px-4 py-3 font-medium">操作 / 目标</th>
-                  <th className="px-4 py-3 font-medium">网关 / 会话</th>
-                  <th className="px-4 py-3 font-medium">开始 / 结束时间</th>
-                  <th className="px-4 py-3 font-medium">结果</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {paged.map((r, i) => {
-                  const outcome = r.outcome || '';
-                  const result = r.result || '';
-                  const tone =
-                    outcome === 'failed' || outcome === 'denied'
-                      ? 'danger'
-                      : outcome === 'success' || outcome === 'completed'
-                        ? 'success'
-                        : 'neutral';
-                  return (
-                    <tr key={`${r.sessionId || ''}-${i}`} className="hover:bg-[var(--bg-hover)]/40 transition-colors">
-                      <td className="px-4 py-3 align-top">
-                        <div className="font-medium text-[var(--text-primary)]" title={r.userId || ''}>
-                          {r.username || '—'}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{r.canteenName || '—'}</div>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <div className="font-medium text-[var(--text-primary)]">{actionLabel(r.action || r.type)}</div>
-                        <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)] break-all">
-                          {formatTarget(r.targetHost, r.targetPort)}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <div className="tabular-mono text-[var(--text-primary)]">{r.gatewayId || '—'}</div>
-                        <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)]" title={r.sessionId || ''}>
-                          {shortenSession(r.sessionId)}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top tabular-mono text-[11px] text-[var(--text-secondary)]">
-                        <div>{formatDateTime(r.startedAt || r.createdAt)}</div>
-                        {r.endedAt && <div className="mt-0.5 text-[var(--text-muted)]">{formatDateTime(r.endedAt)}</div>}
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <div className="flex flex-col items-start gap-1">
+          <>
+            {/* Mobile vertical card list */}
+            <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+              {paged.map((r, i) => {
+                const outcome = r.outcome || '';
+                const result = r.result || '';
+                const tone =
+                  outcome === 'failed' || outcome === 'denied'
+                    ? 'danger'
+                    : outcome === 'success' || outcome === 'completed'
+                      ? 'success'
+                      : 'neutral';
+                return (
+                  <details key={`m-${r.sessionId || ''}-${i}`} className="group px-4 py-3">
+                    <summary className="list-none cursor-pointer select-none space-y-1.5 [&::-webkit-details-marker]:hidden">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-medium text-[var(--text-primary)]">
+                            {actionLabel(r.action || r.type)}
+                          </span>
                           <Badge tone={tone}>{auditResultLabel(outcome || result)}</Badge>
-                          {result && result !== outcome && (
-                            <span className="text-[11px] text-[var(--text-muted)]">{auditResultLabel(result)}</span>
-                          )}
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <span className="tabular-mono shrink-0 text-[11px] text-[var(--text-muted)]">
+                          {formatDateTime(r.startedAt || r.createdAt).slice(5, 16)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                        <span className="min-w-0 truncate">
+                          {r.username || '—'} · <span className="tabular-mono">{formatTarget(r.targetHost, r.targetPort)}</span>
+                        </span>
+                        <span className="shrink-0 text-[11px] text-blue-600 dark:text-blue-400 group-open:hidden">
+                          详情
+                        </span>
+                        <span className="hidden shrink-0 text-[11px] text-[var(--text-muted)] group-open:inline">
+                          收起
+                        </span>
+                      </div>
+                    </summary>
+                    <div className="mt-2.5 space-y-1.5 rounded-lg bg-[var(--bg-surface-subtle)]/60 p-3 text-xs">
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="shrink-0 text-[var(--text-muted)]">部门</span>
+                        <span className="text-right break-words">{r.canteenName || '—'}</span>
+                      </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="shrink-0 text-[var(--text-muted)]">网关 ID</span>
+                        <span className="tabular-mono text-right break-all">{r.gatewayId || '—'}</span>
+                      </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="shrink-0 text-[var(--text-muted)]">会话 ID</span>
+                        <span className="tabular-mono text-right break-all">{r.sessionId || '—'}</span>
+                      </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="shrink-0 text-[var(--text-muted)]">开始时间</span>
+                        <span className="tabular-mono text-right">{formatDateTime(r.startedAt || r.createdAt)}</span>
+                      </div>
+                      {r.endedAt && (
+                        <div className="flex items-start justify-between gap-3">
+                          <span className="shrink-0 text-[var(--text-muted)]">结束时间</span>
+                          <span className="tabular-mono text-right">{formatDateTime(r.endedAt)}</span>
+                        </div>
+                      )}
+                      {result && result !== outcome && (
+                        <div className="flex items-start justify-between gap-3">
+                          <span className="shrink-0 text-[var(--text-muted)]">详细结果</span>
+                          <span className="text-right break-words">{auditResultLabel(result)}</span>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                    <th className="px-4 py-3 font-medium">操作人 / 部门</th>
+                    <th className="px-4 py-3 font-medium">操作 / 目标</th>
+                    <th className="px-4 py-3 font-medium">网关 / 会话</th>
+                    <th className="px-4 py-3 font-medium">开始 / 结束时间</th>
+                    <th className="px-4 py-3 font-medium">结果</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {paged.map((r, i) => {
+                    const outcome = r.outcome || '';
+                    const result = r.result || '';
+                    const tone =
+                      outcome === 'failed' || outcome === 'denied'
+                        ? 'danger'
+                        : outcome === 'success' || outcome === 'completed'
+                          ? 'success'
+                          : 'neutral';
+                    return (
+                      <tr key={`${r.sessionId || ''}-${i}`} className="hover:bg-[var(--bg-hover)]/40 transition-colors">
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-medium text-[var(--text-primary)]" title={r.userId || ''}>
+                            {r.username || '—'}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{r.canteenName || '—'}</div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-medium text-[var(--text-primary)]">{actionLabel(r.action || r.type)}</div>
+                          <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)] break-all">
+                            {formatTarget(r.targetHost, r.targetPort)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="tabular-mono text-[var(--text-primary)]">{r.gatewayId || '—'}</div>
+                          <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)]" title={r.sessionId || ''}>
+                            {shortenSession(r.sessionId)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top tabular-mono text-[11px] text-[var(--text-secondary)]">
+                          <div>{formatDateTime(r.startedAt || r.createdAt)}</div>
+                          {r.endedAt && <div className="mt-0.5 text-[var(--text-muted)]">{formatDateTime(r.endedAt)}</div>}
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge tone={tone}>{auditResultLabel(outcome || result)}</Badge>
+                            {result && result !== outcome && (
+                              <span className="text-[11px] text-[var(--text-muted)]">{auditResultLabel(result)}</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
 
         {filtered.length > 0 && (

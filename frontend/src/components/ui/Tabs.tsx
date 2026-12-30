@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { cn } from '@/lib/cn';
-import { Select } from './FormControls';
 
 export interface TabItem<T extends string> {
   key: T;
@@ -15,7 +14,6 @@ export function Tabs<T extends string>({
   value,
   onChange,
   className,
-  mobileSelect = true,
 }: {
   items: TabItem<T>[];
   value: T;
@@ -23,26 +21,64 @@ export function Tabs<T extends string>({
   className?: string;
   mobileSelect?: boolean;
 }) {
+  const mobileActiveRef = React.useRef<HTMLButtonElement | null>(null);
+
+  React.useEffect(() => {
+    mobileActiveRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'center',
+      block: 'nearest',
+    });
+  }, [value]);
+
   return (
     <div className={cn('w-full', className)}>
-      {mobileSelect && (
-        <div className="sm:hidden">
-          <Select value={value} onChange={(e) => onChange(e.target.value as T)}>
-            {items.map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.label}
-                {item.badge !== undefined && item.badge !== 0 ? ` (${item.badge})` : ''}
-              </option>
-            ))}
-          </Select>
-        </div>
-      )}
+      {/* Mobile: horizontally scrollable pill segmented nav */}
       <div
         role="tablist"
-        className={cn(
-          'items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)]',
-          mobileSelect ? 'hidden sm:flex' : 'flex',
-        )}
+        aria-label="子页面导航"
+        className="sm:hidden -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 py-1 no-scrollbar"
+      >
+        {items.map((item) => {
+          const active = item.key === value;
+          return (
+            <button
+              key={item.key}
+              ref={active ? mobileActiveRef : undefined}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(item.key)}
+              className={cn(
+                'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer focus-ring',
+                active
+                  ? 'border-transparent bg-[#111113] text-white shadow-xs dark:bg-[#f5f5f7] dark:text-[#09090b]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-[var(--bg-hover)]',
+              )}
+            >
+              {item.icon && <span className={cn('shrink-0 [&>svg]:h-3.5 [&>svg]:w-3.5', active ? 'opacity-100' : 'opacity-75')}>{item.icon}</span>}
+              <span>{item.shortLabel || item.label}</span>
+              {item.badge !== undefined && item.badge !== 0 && (
+                <span
+                  className={cn(
+                    'inline-flex min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-4',
+                    active
+                      ? 'bg-white/20 text-white dark:bg-black/15 dark:text-[#09090b]'
+                      : 'bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]',
+                  )}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop: clean underline tabs */}
+      <div
+        role="tablist"
+        className="hidden sm:flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] no-scrollbar"
       >
         {items.map((item) => {
           const active = item.key === value;
@@ -56,8 +92,8 @@ export function Tabs<T extends string>({
               className={cn(
                 'relative inline-flex items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer focus-ring',
                 active
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]',
               )}
             >
               {item.icon && <span className="shrink-0 opacity-85">{item.icon}</span>}
@@ -67,7 +103,7 @@ export function Tabs<T extends string>({
                   className={cn(
                     'inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold leading-4',
                     active
-                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                      ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
                       : 'bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]',
                   )}
                 >
@@ -75,7 +111,7 @@ export function Tabs<T extends string>({
                 </span>
               )}
               {active && (
-                <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                <span className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-[var(--text-primary)]" />
               )}
             </button>
           );

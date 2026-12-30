@@ -205,98 +205,170 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
           filteredItems.length === 0 ? (
             <EmptyState title={loading ? '正在加载…' : '暂无有效分享'} />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[740px] text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                    <th className="px-4 py-3 font-medium">来源</th>
-                    <th className="px-4 py-3 font-medium">目标与服务</th>
-                    <th className="px-4 py-3 font-medium">最后使用</th>
-                    <th className="px-4 py-3 font-medium">有效期</th>
-                    <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {filteredItems.map((s) => {
-                    const id = s.id || s.ID || '';
-                    const wp = s.webPort || s.WebPort;
-                    const sp = s.sshPort || s.SSHPort;
-                    const exp = s.expires || s.Expires;
-                    return (
-                      <tr key={id} className="hover:bg-[var(--bg-hover)]/40">
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-[var(--text-primary)]">{s.name || id}</div>
-                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                            {s.client ? '客户端' : '网关'}
-                            {(s.creator || s.Creator) && ` · ${s.creator || s.Creator}`}
-                          </div>
-                          {(s.note || s.Note) && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{s.note || s.Note}</div>}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="tabular-mono">
+            <>
+              {/* Mobile cards */}
+              <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+                {filteredItems.map((s) => {
+                  const id = s.id || s.ID || '';
+                  const wp = s.webPort || s.WebPort;
+                  const sp = s.sshPort || s.SSHPort;
+                  const exp = s.expires || s.Expires;
+                  return (
+                    <div key={`ms-${id}`} className="p-4 space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[var(--text-primary)] break-words">{s.name || id}</div>
+                          <div className="mt-0.5 tabular-mono text-[11px] text-[var(--text-muted)] break-all">
                             {s.target === 'gateway' ? '网关本机' : s.target || s.Target || '客户端本机'}
                           </div>
-                          <div className="mt-1 flex gap-1">
-                            {wp ? <Badge tone="info" className="tabular-mono">Web {wp}</Badge> : null}
-                            {sp ? <Badge tone="purple" className="tabular-mono">SSH {sp}</Badge> : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-[var(--text-muted)]">
-                          <div>{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
-                          <div className="mt-0.5 tabular-mono text-[11px]">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</div>
-                        </td>
-                        <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
-                          {exp ? formatDateTime(exp) : '长期'}
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex flex-nowrap items-center justify-end gap-1">
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => {
-                                setEditTarget(s);
-                                setMinutes(exp ? '60' : '0');
-                              }}
-                            >
-                              <Clock className="h-3 w-3" />
-                              改期
-                            </Button>
-                            <Button size="xs" variant="danger-ghost" onClick={() => void handleRevoke(s)}>
-                              <Trash2 className="h-3 w-3" />
-                              撤销
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                        <div className="flex shrink-0 gap-1">
+                          {wp ? <Badge tone="info" className="tabular-mono">Web {wp}</Badge> : null}
+                          {sp ? <Badge tone="purple" className="tabular-mono">SSH {sp}</Badge> : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span>有效期：<span className="tabular-mono">{exp ? formatDateTime(exp) : '长期'}</span></span>
+                        <span className="tabular-mono">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</span>
+                      </div>
+                      <details className="text-[11px] text-[var(--text-muted)]">
+                        <summary className="cursor-pointer select-none text-blue-600 dark:text-blue-400">更多信息</summary>
+                        <div className="mt-1.5 space-y-1 rounded-lg bg-[var(--bg-surface-subtle)]/60 p-2.5">
+                          <div>来源类型：{s.client ? '客户端' : '网关'}</div>
+                          {(s.creator || s.Creator) && <div>创建者：{s.creator || s.Creator}</div>}
+                          {(s.note || s.Note) && <div>备注：{s.note || s.Note}</div>}
+                          <div>最后使用：{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
+                        </div>
+                      </details>
+                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditTarget(s);
+                            setMinutes(exp ? '60' : '0');
+                          }}
+                        >
+                          <Clock className="h-3 w-3" />
+                          改期
+                        </Button>
+                        <Button size="xs" variant="danger-ghost" onClick={() => void handleRevoke(s)}>
+                          <Trash2 className="h-3 w-3" />
+                          撤销
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full min-w-[740px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                      <th className="px-4 py-3 font-medium">来源</th>
+                      <th className="px-4 py-3 font-medium">目标与服务</th>
+                      <th className="px-4 py-3 font-medium">最后使用</th>
+                      <th className="px-4 py-3 font-medium">有效期</th>
+                      <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {filteredItems.map((s) => {
+                      const id = s.id || s.ID || '';
+                      const wp = s.webPort || s.WebPort;
+                      const sp = s.sshPort || s.SSHPort;
+                      const exp = s.expires || s.Expires;
+                      return (
+                        <tr key={id} className="hover:bg-[var(--bg-hover)]/40">
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-[var(--text-primary)]">{s.name || id}</div>
+                            <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                              {s.client ? '客户端' : '网关'}
+                              {(s.creator || s.Creator) && ` · ${s.creator || s.Creator}`}
+                            </div>
+                            {(s.note || s.Note) && <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{s.note || s.Note}</div>}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="tabular-mono">
+                              {s.target === 'gateway' ? '网关本机' : s.target || s.Target || '客户端本机'}
+                            </div>
+                            <div className="mt-1 flex gap-1">
+                              {wp ? <Badge tone="info" className="tabular-mono">Web {wp}</Badge> : null}
+                              {sp ? <Badge tone="purple" className="tabular-mono">SSH {sp}</Badge> : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-[var(--text-muted)]">
+                            <div>{s.lastUsed ? formatDateTime(s.lastUsed) : '尚未使用'}</div>
+                            <div className="mt-0.5 tabular-mono text-[11px]">活跃连接 {s.activeConnections ?? s.ActiveConnections ?? 0}</div>
+                          </td>
+                          <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">
+                            {exp ? formatDateTime(exp) : '长期'}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex flex-nowrap items-center justify-end gap-1">
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => {
+                                  setEditTarget(s);
+                                  setMinutes(exp ? '60' : '0');
+                                }}
+                              >
+                                <Clock className="h-3 w-3" />
+                                改期
+                              </Button>
+                              <Button size="xs" variant="danger-ghost" onClick={() => void handleRevoke(s)}>
+                                <Trash2 className="h-3 w-3" />
+                                撤销
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )
         ) : filteredEvents.length === 0 ? (
           <EmptyState title="暂无使用记录" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[480px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                  <th className="px-4 py-3 font-medium">设备</th>
-                  <th className="px-4 py-3 font-medium">操作</th>
-                  <th className="px-4 py-3 font-medium">时间</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {filteredEvents.map((e, i) => (
-                  <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
-                    <td className="px-4 py-2.5 font-medium">{e.name || e.id || '—'}</td>
-                    <td className="px-4 py-2.5">{e.action || '—'}</td>
-                    <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{formatDateTime(e.at)}</td>
+          <>
+            <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+              {filteredEvents.map((e, i) => (
+                <div key={`me-${i}`} className="flex items-start justify-between gap-3 p-4 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-medium text-[var(--text-primary)] break-words">{e.name || e.id || '—'}</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">{e.action || '—'}</div>
+                  </div>
+                  <span className="tabular-mono shrink-0 text-[11px] text-[var(--text-muted)]">{formatDateTime(e.at)}</span>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[480px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                    <th className="px-4 py-3 font-medium">设备</th>
+                    <th className="px-4 py-3 font-medium">操作</th>
+                    <th className="px-4 py-3 font-medium">时间</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {filteredEvents.map((e, i) => (
+                    <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
+                      <td className="px-4 py-2.5 font-medium">{e.name || e.id || '—'}</td>
+                      <td className="px-4 py-2.5">{e.action || '—'}</td>
+                      <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">{formatDateTime(e.at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
 

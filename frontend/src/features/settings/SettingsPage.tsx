@@ -10,11 +10,11 @@ import { SshIdentitiesTab } from './SshIdentitiesTab';
 import { OrgTrashTab } from './OrgTrashTab';
 
 const TAB_ITEMS: TabItem<SettingsTab>[] = [
-  { key: 'organization', label: '部门管理', icon: <FolderTree className="h-4 w-4" /> },
-  { key: 'members', label: '组织成员', icon: <Users className="h-4 w-4" /> },
-  { key: 'roles', label: '角色与权限', icon: <Shield className="h-4 w-4" /> },
-  { key: 'identities', label: 'SSH 身份库', icon: <KeyRound className="h-4 w-4" /> },
-  { key: 'trash', label: '组织回收站', icon: <Trash2 className="h-4 w-4" /> },
+  { key: 'organization', label: '部门管理', shortLabel: '部门', icon: <FolderTree className="h-4 w-4" /> },
+  { key: 'members', label: '组织成员', shortLabel: '成员', icon: <Users className="h-4 w-4" /> },
+  { key: 'roles', label: '角色与权限', shortLabel: '角色', icon: <Shield className="h-4 w-4" /> },
+  { key: 'identities', label: 'SSH 身份库', shortLabel: 'SSH身份', icon: <KeyRound className="h-4 w-4" /> },
+  { key: 'trash', label: '组织回收站', shortLabel: '回收站', icon: <Trash2 className="h-4 w-4" /> },
 ];
 
 export function SettingsPage({ initialTab }: { initialTab?: string | null }) {

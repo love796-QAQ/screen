@@ -168,7 +168,71 @@ export function DerpSubTab() {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile cards */}
+        <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+          {allRows.map(({ region: r, enabled }) => {
+            const isBuiltin = Boolean(state.builtin && r.id === state.builtin.id);
+            const checkedOk = checks.get(r.id);
+            return (
+              <div key={`md-${r.id}`} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-[var(--text-primary)]">{isBuiltin ? '内置中继' : r.name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">{isBuiltin ? 'Headscale' : '外部中继'}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? '已启用' : '已停用'}</Badge>
+                    <Switch
+                      checked={enabled}
+                      disabled={enabled && active.length <= 1}
+                      onChange={(next) => void toggleRegion(r, next)}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[var(--bg-surface-subtle)]/60 p-2.5 space-y-1 tabular-mono text-[11px]">
+                  <div className="break-all text-[var(--text-primary)]">{r.host}</div>
+                  <div className="text-[var(--text-muted)]">DERP {r.derpPort}/TCP · STUN {r.stunPort}/UDP</div>
+                  <div className={checkedOk ? 'text-emerald-600 dark:text-emerald-400 font-sans' : 'text-[var(--text-muted)] font-sans'}>
+                    {checkedOk ? 'DERP 响应正常 · STUN 通过' : '尚未检测连通性'}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <Button size="xs" variant="secondary" onClick={() => void postAction({ action: 'probe', id: r.id }, true)}>
+                    <Activity className="h-3 w-3" />
+                    检测
+                  </Button>
+                  {!isBuiltin && !enabled && (
+                    <>
+                      <Button size="xs" variant="ghost" onClick={() => openEdit(r)}>
+                        <Edit3 className="h-3 w-3" />
+                        编辑
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger-ghost"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: '删除外部中继',
+                            message: `确定删除中继「${r.name}」？`,
+                            confirmLabel: '删除',
+                            danger: true,
+                          });
+                          if (ok) await postAction({ action: 'delete', id: r.id });
+                        }}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        删除
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full min-w-[680px] text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">

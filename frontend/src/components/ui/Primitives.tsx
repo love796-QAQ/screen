@@ -11,20 +11,20 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 export function Badge({ tone = 'neutral', dot = false, className, children, ...props }: BadgeProps) {
   const tones: Record<BadgeTone, string> = {
     neutral:
-      'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
+      'bg-zinc-500/[0.08] text-zinc-700 border-zinc-500/15 dark:bg-white/[0.06] dark:text-zinc-300 dark:border-white/10',
     success:
-      'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+      'bg-emerald-500/[0.10] text-emerald-700 border-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:border-emerald-400/20',
     danger:
-      'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+      'bg-rose-500/[0.10] text-rose-700 border-rose-500/20 dark:bg-rose-400/[0.12] dark:text-rose-300 dark:border-rose-400/20',
     warning:
-      'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+      'bg-amber-500/[0.12] text-amber-800 border-amber-500/25 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:border-amber-400/20',
     info:
-      'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
+      'bg-blue-500/[0.09] text-blue-700 border-blue-500/20 dark:bg-blue-400/[0.12] dark:text-blue-300 dark:border-blue-400/20',
     purple:
-      'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
+      'bg-violet-500/[0.09] text-violet-700 border-violet-500/20 dark:bg-violet-400/[0.12] dark:text-violet-300 dark:border-violet-400/20',
   };
   const dotColors: Record<BadgeTone, string> = {
-    neutral: 'bg-slate-400',
+    neutral: 'bg-zinc-400',
     success: 'bg-emerald-500',
     danger: 'bg-rose-500',
     warning: 'bg-amber-500',
@@ -50,7 +50,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
   return (
     <div
       className={cn(
-        'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.03)]',
+        'rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]',
         className,
       )}
       {...props}
@@ -74,7 +74,7 @@ export function EmptyState({
   return (
     <div className={cn('flex flex-col items-center justify-center px-6 py-12 text-center', className)}>
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]">
           {icon}
         </div>
       )}

@@ -96,27 +96,25 @@ export function PlatformTrashTab() {
       {items.length === 0 ? (
         <EmptyState icon={<Trash2 className="h-5 w-5" />} title={loading ? '正在加载…' : '平台回收站为空'} />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[520px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                <th className="w-10 px-4 py-3">
-                  <Checkbox
-                    checked={allSelected}
-                    onChange={(c) => setSelected(c ? new Set(items.map((i) => i.id || '').filter(Boolean)) : new Set())}
-                  />
-                </th>
-                <th className="px-4 py-3 font-medium">组织名称</th>
-                <th className="px-4 py-3 font-medium">删除时间</th>
-                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
+        <>
+          {/* Mobile cards */}
+          <div className="md:hidden">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 px-4 py-2.5 text-xs">
+              <Checkbox
+                checked={allSelected}
+                onChange={(c) => setSelected(c ? new Set(items.map((i) => i.id || '').filter(Boolean)) : new Set())}
+                label={`全选 (${items.length})`}
+              />
+              {selectedItems.length > 0 && (
+                <span className="tabular-mono text-[var(--text-muted)]">已选 {selectedItems.length} 项</span>
+              )}
+            </div>
+            <div className="divide-y divide-[var(--border-subtle)]">
               {items.map((item) => {
                 const id = item.id || '';
                 return (
-                  <tr key={id} className="hover:bg-[var(--bg-hover)]/40">
-                    <td className="px-4 py-3">
+                  <div key={`m-${id}`} className="flex items-start gap-3 p-4 text-xs">
+                    <div className="pt-0.5">
                       <Checkbox
                         checked={selected.has(id)}
                         onChange={(c) =>
@@ -128,25 +126,82 @@ export function PlatformTrashTab() {
                           })
                         }
                       />
-                    </td>
-                    <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || id}</td>
-                    <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
-                        <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="text-sm font-medium text-[var(--text-primary)] break-words">
+                        {item.name || id}
+                      </div>
+                      <div className="tabular-mono text-[11px] text-[var(--text-muted)]">
+                        删除于 {formatDateTime(item.deletedAt)}
+                      </div>
+                      <div className="flex justify-end gap-1.5 pt-0.5">
+                        <Button size="xs" variant="secondary" onClick={() => void act([item], 'restore')}>
                           恢复
                         </Button>
                         <Button size="xs" variant="danger-ghost" onClick={() => void act([item], 'purge')}>
                           彻底删除
                         </Button>
                       </div>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full min-w-[520px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                  <th className="w-10 px-4 py-3">
+                    <Checkbox
+                      checked={allSelected}
+                      onChange={(c) => setSelected(c ? new Set(items.map((i) => i.id || '').filter(Boolean)) : new Set())}
+                    />
+                  </th>
+                  <th className="px-4 py-3 font-medium">组织名称</th>
+                  <th className="px-4 py-3 font-medium">删除时间</th>
+                  <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {items.map((item) => {
+                  const id = item.id || '';
+                  return (
+                    <tr key={id} className="hover:bg-[var(--bg-hover)]/40">
+                      <td className="px-4 py-3">
+                        <Checkbox
+                          checked={selected.has(id)}
+                          onChange={(c) =>
+                            setSelected((prev) => {
+                              const next = new Set(prev);
+                              if (c) next.add(id);
+                              else next.delete(id);
+                              return next;
+                            })
+                          }
+                        />
+                      </td>
+                      <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{item.name || id}</td>
+                      <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex flex-nowrap items-center justify-end gap-1">
+                          <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>
+                            恢复
+                          </Button>
+                          <Button size="xs" variant="danger-ghost" onClick={() => void act([item], 'purge')}>
+                            彻底删除
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </Card>
   );

@@ -147,83 +147,168 @@ export function NetworkSettingsTab({
             {nodes.length === 0 ? (
               <EmptyState title="暂无组网节点" />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[780px] text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                      <th className="px-4 py-2.5 font-medium">节点名称</th>
-                      <th className="px-4 py-2.5 font-medium">类型</th>
-                      <th className="px-4 py-2.5 font-medium">组网地址</th>
-                      <th className="px-4 py-2.5 font-medium">首选中继</th>
-                      <th className="px-4 py-2.5 font-medium">连接方式</th>
-                      <th className="px-4 py-2.5 font-medium">状态</th>
-                      <th className="px-4 py-2.5 font-medium">最后在线</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {nodes.map((n) => {
-                      const client = clientByNodeId.get(String(n.id));
-                      const nodeLabel =
-                        n.gatewayName || (!client?.system && client?.name) || n.givenName || n.name || '未命名节点';
-                      const nodeType = client?.system
-                        ? '管理端专用'
-                        : client
-                          ? `客户端 · ${client.username}`
-                          : n.gatewayName || n.name === 'canteen-agent'
-                            ? '大屏网关'
-                            : '其他节点';
-                      const conn = n.online && n.connection ? NODE_CONNECTION_LABELS[n.connection] : null;
-                      return (
-                        <tr key={String(n.id)} className="hover:bg-[var(--bg-hover)]/40">
-                          <td className="px-4 py-2.5">
-                            <div className="font-medium text-[var(--text-primary)]" title={nodeLabel}>{nodeLabel}</div>
-                            <div className="tabular-mono text-[10px] text-[var(--text-muted)]">ID {n.id}</div>
-                          </td>
-                          <td className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
-                          <td className="px-4 py-2.5">
-                            <div className="flex flex-col gap-1">
-                              {(n.ipAddresses || []).map((ip) => (
-                                <span key={ip} className="inline-flex items-center gap-1 tabular-mono">
-                                  <span className="break-all" title={ip}>{ip}</span>
-                                  <CopyButton value={ip} label={ip.includes(':') ? 'IPv6' : 'IPv4'} size="xs" />
-                                </span>
-                              ))}
+              <>
+                {/* Mobile vertical cards */}
+                <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+                  {nodes.map((n) => {
+                    const client = clientByNodeId.get(String(n.id));
+                    const nodeLabel =
+                      n.gatewayName || (!client?.system && client?.name) || n.givenName || n.name || '未命名节点';
+                    const nodeType = client?.system
+                      ? '管理端专用'
+                      : client
+                        ? `客户端 · ${client.username}`
+                        : n.gatewayName || n.name === 'canteen-agent'
+                          ? '大屏网关'
+                          : '其他节点';
+                    const conn = n.online && n.connection ? NODE_CONNECTION_LABELS[n.connection] : null;
+                    return (
+                      <div key={`m-${String(n.id)}`} className="p-4 space-y-2.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-[var(--text-primary)] break-words" title={nodeLabel}>
+                              {nodeLabel}
                             </div>
-                          </td>
-                          <td className="px-4 py-2.5 text-[var(--text-secondary)]">{n.preferredRelay || '—'}</td>
-                          <td className="px-4 py-2.5">
-                            {conn ? (
-                              <Badge
-                                tone={
-                                  conn.tone === 'good'
-                                    ? 'success'
-                                    : conn.tone === 'via'
-                                      ? 'info'
-                                      : conn.tone === 'waiting'
-                                        ? 'warning'
-                                        : 'neutral'
-                                }
-                              >
-                                {conn.label}
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                              <span>{nodeType}</span>
+                              {conn && (
+                                <Badge
+                                  tone={
+                                    conn.tone === 'good'
+                                      ? 'success'
+                                      : conn.tone === 'via'
+                                        ? 'info'
+                                        : conn.tone === 'waiting'
+                                          ? 'warning'
+                                          : 'neutral'
+                                  }
+                                >
+                                  {conn.label}
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                          <Badge tone={n.online ? 'success' : 'danger'} dot className="shrink-0">
+                            {n.online ? '在线' : '离线'}
+                          </Badge>
+                        </div>
+
+                        {(n.ipAddresses || []).length > 0 && (
+                          <div className="space-y-1 rounded-lg bg-[var(--bg-surface-subtle)]/60 p-2.5">
+                            {(n.ipAddresses || []).map((ip) => (
+                              <div key={ip} className="flex items-center justify-between gap-2 tabular-mono">
+                                <span className="min-w-0 break-all text-[11px] text-[var(--text-primary)]" title={ip}>
+                                  {ip}
+                                </span>
+                                <CopyButton value={ip} label={ip.includes(':') ? 'IPv6' : 'IPv4'} size="xs" />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <details className="group text-[11px] text-[var(--text-muted)]">
+                          <summary className="cursor-pointer select-none text-blue-600 dark:text-blue-400">
+                            节点详情
+                          </summary>
+                          <div className="mt-1.5 space-y-1 rounded-lg border border-[var(--border-subtle)] p-2.5">
+                            <div className="flex justify-between gap-2">
+                              <span>节点 ID</span>
+                              <span className="tabular-mono">{n.id}</span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span>首选中继</span>
+                              <span>{n.preferredRelay || '—'}</span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span>最后在线</span>
+                              <span className="tabular-mono">{n.online ? '当前在线' : formatDateTime(n.lastSeen)}</span>
+                            </div>
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full min-w-[780px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                        <th className="px-4 py-2.5 font-medium">节点名称</th>
+                        <th className="px-4 py-2.5 font-medium">类型</th>
+                        <th className="px-4 py-2.5 font-medium">组网地址</th>
+                        <th className="px-4 py-2.5 font-medium">首选中继</th>
+                        <th className="px-4 py-2.5 font-medium">连接方式</th>
+                        <th className="px-4 py-2.5 font-medium">状态</th>
+                        <th className="px-4 py-2.5 font-medium">最后在线</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {nodes.map((n) => {
+                        const client = clientByNodeId.get(String(n.id));
+                        const nodeLabel =
+                          n.gatewayName || (!client?.system && client?.name) || n.givenName || n.name || '未命名节点';
+                        const nodeType = client?.system
+                          ? '管理端专用'
+                          : client
+                            ? `客户端 · ${client.username}`
+                            : n.gatewayName || n.name === 'canteen-agent'
+                              ? '大屏网关'
+                              : '其他节点';
+                        const conn = n.online && n.connection ? NODE_CONNECTION_LABELS[n.connection] : null;
+                        return (
+                          <tr key={String(n.id)} className="hover:bg-[var(--bg-hover)]/40">
+                            <td className="px-4 py-2.5">
+                              <div className="font-medium text-[var(--text-primary)]" title={nodeLabel}>{nodeLabel}</div>
+                              <div className="tabular-mono text-[10px] text-[var(--text-muted)]">ID {n.id}</div>
+                            </td>
+                            <td className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
+                            <td className="px-4 py-2.5">
+                              <div className="flex flex-col gap-1">
+                                {(n.ipAddresses || []).map((ip) => (
+                                  <span key={ip} className="inline-flex items-center gap-1 tabular-mono">
+                                    <span className="break-all" title={ip}>{ip}</span>
+                                    <CopyButton value={ip} label={ip.includes(':') ? 'IPv6' : 'IPv4'} size="xs" />
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-[var(--text-secondary)]">{n.preferredRelay || '—'}</td>
+                            <td className="px-4 py-2.5">
+                              {conn ? (
+                                <Badge
+                                  tone={
+                                    conn.tone === 'good'
+                                      ? 'success'
+                                      : conn.tone === 'via'
+                                        ? 'info'
+                                        : conn.tone === 'waiting'
+                                          ? 'warning'
+                                          : 'neutral'
+                                  }
+                                >
+                                  {conn.label}
+                                </Badge>
+                              ) : (
+                                <span className="text-[var(--text-muted)]">—</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={n.online ? 'success' : 'danger'} dot>
+                                {n.online ? '在线' : '离线'}
                               </Badge>
-                            ) : (
-                              <span className="text-[var(--text-muted)]">—</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <Badge tone={n.online ? 'success' : 'danger'} dot>
-                              {n.online ? '在线' : '离线'}
-                            </Badge>
-                          </td>
-                          <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
-                            {n.online ? '当前在线' : formatDateTime(n.lastSeen)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            </td>
+                            <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                              {n.online ? '当前在线' : formatDateTime(n.lastSeen)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
         </div>

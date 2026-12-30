@@ -48,9 +48,9 @@ export function DropdownMenu({
           {trigger({ open, toggle: noop, ref: triggerRef })}
         </DialogPrimitive.Trigger>
         <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] animate-fade-in" />
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs animate-fade-in" />
           <DialogPrimitive.Content
-            className="fixed inset-x-0 bottom-0 z-50 w-full rounded-t-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-safe shadow-2xl animate-sheet-in focus:outline-none"
+            className="fixed inset-x-0 bottom-0 z-50 w-full rounded-t-3xl border-t border-[var(--border-subtle)] glass-popover pb-safe animate-sheet-in focus:outline-none"
           >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
               <DialogPrimitive.Title className="truncate text-sm font-semibold text-[var(--text-primary)]">
@@ -103,7 +103,7 @@ export function DropdownMenu({
           align={align === 'left' ? 'start' : 'end'}
           sideOffset={6}
           collisionPadding={8}
-          className="z-50 min-w-[196px] max-w-[280px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl animate-dialog-in focus:outline-none"
+          className="z-50 min-w-[196px] max-w-[280px] rounded-2xl border border-[var(--border-subtle)] glass-popover p-1.5 animate-dialog-in focus:outline-none"
         >
           {visibleItems.map((item) => (
             <React.Fragment key={item.key}>

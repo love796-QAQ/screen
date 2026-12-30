@@ -42,7 +42,7 @@ export function Dialog({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] animate-fade-in" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs animate-fade-in" />
         <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 pointer-events-none">
           <DialogPrimitive.Content
             onPointerDownOutside={(e) => {
@@ -56,7 +56,7 @@ export function Dialog({
             }}
             aria-describedby={description ? undefined : undefined}
             className={cn(
-              'pointer-events-auto relative z-10 flex w-full max-h-[90dvh] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl animate-sheet-in sm:animate-dialog-in focus:outline-none',
+              'pointer-events-auto relative z-10 flex w-full max-h-[90dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-[var(--border-subtle)] glass-popover animate-sheet-in sm:animate-dialog-in focus:outline-none',
               SIZE_CLASSES[size],
               className,
             )}

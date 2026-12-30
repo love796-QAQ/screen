@@ -137,72 +137,130 @@ export function PlatformAdminsTab() {
       {admins.length === 0 ? (
         <EmptyState icon={<ShieldCheck className="h-5 w-5" />} title={loading ? '正在加载…' : '暂无记录'} />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[540px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                <th className="px-4 py-3 font-medium">账号</th>
-                <th className="px-4 py-3 font-medium">角色</th>
-                <th className="px-4 py-3 font-medium">状态</th>
-                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {admins.map((a) => {
-                const isSelf = a.username === identity?.username;
-                const locked = Boolean(a.isProtected) || isSelf;
-                const disabled = Boolean(a.disabled) || a.state === 'disabled';
-                return (
-                  <tr key={a.id || a.userId || a.username} className="hover:bg-[var(--bg-hover)]/40">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <span className="tabular-mono font-medium text-[var(--text-primary)]">{a.username}</span>
+        <>
+          {/* Mobile cards */}
+          <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+            {admins.map((a) => {
+              const isSelf = a.username === identity?.username;
+              const locked = Boolean(a.isProtected) || isSelf;
+              const disabled = Boolean(a.disabled) || a.state === 'disabled';
+              return (
+                <div key={`m-${a.id || a.userId || a.username}`} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="tabular-mono text-sm font-medium text-[var(--text-primary)] break-all">
+                          {a.username}
+                        </span>
                         {isSelf && <Badge tone="info">当前账号</Badge>}
                         {a.isProtected && <Badge tone="purple">受保护</Badge>}
                       </div>
                       {a.displayName && a.displayName !== a.username && (
                         <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{a.displayName}</div>
                       )}
-                    </td>
-                    <td className="px-4 py-3">管理员</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={!disabled}
-                          disabled={locked}
-                          label={`切换 ${a.username} 启用状态`}
-                          onChange={(next) => void handleToggle(a, next)}
-                        />
-                        <Badge tone={disabled ? 'danger' : 'success'}>{disabled ? '已禁用' : '正常'}</Badge>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => {
-                            setResetPwd('');
-                            setPwdTarget(a);
-                          }}
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          重置密码
-                        </Button>
-                        {!locked && (
-                          <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(a)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                            删除
-                          </Button>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge tone={disabled ? 'danger' : 'success'}>{disabled ? '已禁用' : '正常'}</Badge>
+                      <Switch
+                        checked={!disabled}
+                        disabled={locked}
+                        label={`切换 ${a.username} 启用状态`}
+                        onChange={(next) => void handleToggle(a, next)}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setResetPwd('');
+                        setPwdTarget(a);
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      重置密码
+                    </Button>
+                    {!locked && (
+                      <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(a)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full min-w-[540px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                  <th className="px-4 py-3 font-medium">账号</th>
+                  <th className="px-4 py-3 font-medium">角色</th>
+                  <th className="px-4 py-3 font-medium">状态</th>
+                  <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {admins.map((a) => {
+                  const isSelf = a.username === identity?.username;
+                  const locked = Boolean(a.isProtected) || isSelf;
+                  const disabled = Boolean(a.disabled) || a.state === 'disabled';
+                  return (
+                    <tr key={a.id || a.userId || a.username} className="hover:bg-[var(--bg-hover)]/40">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <span className="tabular-mono font-medium text-[var(--text-primary)]">{a.username}</span>
+                          {isSelf && <Badge tone="info">当前账号</Badge>}
+                          {a.isProtected && <Badge tone="purple">受保护</Badge>}
+                        </div>
+                        {a.displayName && a.displayName !== a.username && (
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{a.displayName}</div>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                      <td className="px-4 py-3">管理员</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={!disabled}
+                            disabled={locked}
+                            label={`切换 ${a.username} 启用状态`}
+                            onChange={(next) => void handleToggle(a, next)}
+                          />
+                          <Badge tone={disabled ? 'danger' : 'success'}>{disabled ? '已禁用' : '正常'}</Badge>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex flex-nowrap items-center justify-end gap-1">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              setResetPwd('');
+                              setPwdTarget(a);
+                            }}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            重置密码
+                          </Button>
+                          {!locked && (
+                            <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(a)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              删除
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       <Dialog

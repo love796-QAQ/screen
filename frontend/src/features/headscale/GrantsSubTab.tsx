@@ -339,47 +339,83 @@ export function GrantsSubTab() {
         {visibleClientGrants.length === 0 ? (
           <EmptyState title="暂无客户端授权" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[540px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                  <th className="px-4 py-2.5 font-medium">客户端</th>
-                  <th className="px-4 py-2.5 font-medium">授权范围</th>
-                  <th className="px-4 py-2.5 font-medium">有效期</th>
-                  <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {visibleClientGrants.map((g, idx) => {
-                  const c = clientsById.get(g.clientId);
-                  const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
-                  const scopeText =
-                    g.scope === 'mesh'
-                      ? '完全互访（含内网）'
-                      : g.scope === 'all'
-                        ? '全部可授权网关'
-                        : g.scope === 'subnet'
-                          ? `子网 ${g.prefix || ''}`
-                          : `${g.gatewayId || '—'}:${g.port || ''}`;
-                  return (
-                    <tr key={idx} className="hover:bg-[var(--bg-hover)]/40">
-                      <td className="px-4 py-2.5 font-medium">{c?.name || c?.username || g.clientId}</td>
-                      <td className="px-4 py-2.5 tabular-mono">{scopeText}</td>
-                      <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+          <>
+            {/* Mobile cards */}
+            <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+              {visibleClientGrants.map((g, idx) => {
+                const c = clientsById.get(g.clientId);
+                const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
+                const scopeText =
+                  g.scope === 'mesh'
+                    ? '完全互访（含内网）'
+                    : g.scope === 'all'
+                      ? '全部可授权网关'
+                      : g.scope === 'subnet'
+                        ? `子网 ${g.prefix || ''}`
+                        : `${g.gatewayId || '—'}:${g.port || ''}`;
+                return (
+                  <div key={`mcg-${idx}`} className="flex items-start justify-between gap-3 p-4 text-xs">
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-medium text-[var(--text-primary)] break-words">
+                        {c?.name || c?.username || g.clientId}
+                      </div>
+                      <div className="tabular-mono text-[var(--text-secondary)] break-all">{scopeText}</div>
+                      <div className="tabular-mono text-[11px] text-[var(--text-muted)]">
                         {g.expiresAt ? `${formatDateTime(g.expiresAt)}${expired ? '（已到期）' : ''}` : '长期'}
-                      </td>
-                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                        <Button size="xs" variant="danger-ghost" onClick={() => void removeClientGrant(g)}>
-                          <Trash2 className="h-3 w-3" />
-                          移除
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    </div>
+                    <Button size="xs" variant="danger-ghost" className="shrink-0" onClick={() => void removeClientGrant(g)}>
+                      <Trash2 className="h-3 w-3" />
+                      移除
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[540px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                    <th className="px-4 py-2.5 font-medium">客户端</th>
+                    <th className="px-4 py-2.5 font-medium">授权范围</th>
+                    <th className="px-4 py-2.5 font-medium">有效期</th>
+                    <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {visibleClientGrants.map((g, idx) => {
+                    const c = clientsById.get(g.clientId);
+                    const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
+                    const scopeText =
+                      g.scope === 'mesh'
+                        ? '完全互访（含内网）'
+                        : g.scope === 'all'
+                          ? '全部可授权网关'
+                          : g.scope === 'subnet'
+                            ? `子网 ${g.prefix || ''}`
+                            : `${g.gatewayId || '—'}:${g.port || ''}`;
+                    return (
+                      <tr key={idx} className="hover:bg-[var(--bg-hover)]/40">
+                        <td className="px-4 py-2.5 font-medium">{c?.name || c?.username || g.clientId}</td>
+                        <td className="px-4 py-2.5 tabular-mono">{scopeText}</td>
+                        <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
+                          {g.expiresAt ? `${formatDateTime(g.expiresAt)}${expired ? '（已到期）' : ''}` : '长期'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <Button size="xs" variant="danger-ghost" onClick={() => void removeClientGrant(g)}>
+                            <Trash2 className="h-3 w-3" />
+                            移除
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
 
@@ -391,74 +427,140 @@ export function GrantsSubTab() {
         {lanGrants.length === 0 ? (
           <EmptyState title="暂无内网设备授权" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                  <th className="px-4 py-2.5 font-medium">客户端</th>
-                  <th className="px-4 py-2.5 font-medium">设备 / 服务</th>
-                  <th className="px-4 py-2.5 font-medium">4via6 入口</th>
-                  <th className="px-4 py-2.5 font-medium">内网目标</th>
-                  <th className="px-4 py-2.5 font-medium">状态</th>
-                  <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {lanGrants.map((g, i) => {
-                  const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
-                  const canOpenWeb =
-                    g.serviceKind === 'web' && g.viaAddress && /^\[[0-9a-f:]+\]:\d+$/i.test(g.viaAddress);
-                  const webUrl = canOpenWeb
-                    ? `${g.webProtocol === 'https' ? 'https' : 'http'}://${g.viaAddress}/`
-                    : '';
-                  return (
-                    <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
-                      <td className="px-4 py-2.5">{clientsById.get(g.clientId)?.name || g.clientId}</td>
-                      <td className="px-4 py-2.5">
-                        <div className="font-medium">{devices.find((d) => d.id === g.deviceId)?.name || g.deviceId}</div>
-                        <div className="text-[11px] text-[var(--text-muted)]">{SERVICE_KIND_LABELS[g.serviceKind] || g.serviceKind}</div>
-                      </td>
-                      <td className="px-4 py-2.5 tabular-mono">
+          <>
+            {/* Mobile cards */}
+            <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+              {lanGrants.map((g, i) => {
+                const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
+                const canOpenWeb =
+                  g.serviceKind === 'web' && g.viaAddress && /^\[[0-9a-f:]+\]:\d+$/i.test(g.viaAddress);
+                const webUrl = canOpenWeb
+                  ? `${g.webProtocol === 'https' ? 'https' : 'http'}://${g.viaAddress}/`
+                  : '';
+                return (
+                  <div key={`mlg-${i}`} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--text-primary)] break-words">
+                          {devices.find((d) => d.id === g.deviceId)?.name || g.deviceId}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          {clientsById.get(g.clientId)?.name || g.clientId} · {SERVICE_KIND_LABELS[g.serviceKind] || g.serviceKind}
+                        </div>
+                      </div>
+                      <Badge tone={expired ? 'danger' : g.routeReady ? 'success' : 'warning'} className="shrink-0">
+                        {expired ? '已到期' : g.routeReady ? '路由已批准' : '等待路由批准'}
+                      </Badge>
+                    </div>
+                    <div className="space-y-1.5 rounded-lg bg-[var(--bg-surface-subtle)]/60 p-2.5 tabular-mono text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--text-muted)] shrink-0">内网</span>
+                        <span className="break-all text-[var(--text-primary)]">{g.targetIp}:{g.targetPort}</span>
+                      </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[var(--text-muted)] shrink-0">4via6</span>
                         {g.viaAddress ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="break-all" title={g.viaAddress}>{g.viaAddress}</span>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="break-all text-right text-[var(--text-primary)]" title={g.viaAddress}>{g.viaAddress}</span>
                             <CopyButton value={g.viaAddress} label="4via6" size="xs" />
                             {webUrl && (
                               <a
                                 href={webUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center text-blue-600 dark:text-blue-400"
+                                className="inline-flex shrink-0 items-center text-blue-600 dark:text-blue-400"
                                 title="打开 Web"
                               >
-                                <ExternalLink className="h-3 w-3" />
+                                <ExternalLink className="h-3.5 w-3.5" />
                               </a>
                             )}
                           </div>
                         ) : (
                           <span className="text-[var(--text-muted)]">待分配站点</span>
                         )}
-                      </td>
-                      <td className="px-4 py-2.5 tabular-mono">
-                        {g.targetIp}:{g.targetPort}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <Badge tone={expired ? 'danger' : g.routeReady ? 'success' : 'warning'}>
-                          {expired ? '已到期' : g.routeReady ? '路由已批准' : '等待路由批准'}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                        <Button size="xs" variant="danger-ghost" onClick={() => void removeLanGrant(g)}>
-                          <Trash2 className="h-3 w-3" />
-                          移除
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button size="xs" variant="danger-ghost" onClick={() => void removeLanGrant(g)}>
+                        <Trash2 className="h-3 w-3" />
+                        移除授权
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                    <th className="px-4 py-2.5 font-medium">客户端</th>
+                    <th className="px-4 py-2.5 font-medium">设备 / 服务</th>
+                    <th className="px-4 py-2.5 font-medium">4via6 入口</th>
+                    <th className="px-4 py-2.5 font-medium">内网目标</th>
+                    <th className="px-4 py-2.5 font-medium">状态</th>
+                    <th className="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {lanGrants.map((g, i) => {
+                    const expired = g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false;
+                    const canOpenWeb =
+                      g.serviceKind === 'web' && g.viaAddress && /^\[[0-9a-f:]+\]:\d+$/i.test(g.viaAddress);
+                    const webUrl = canOpenWeb
+                      ? `${g.webProtocol === 'https' ? 'https' : 'http'}://${g.viaAddress}/`
+                      : '';
+                    return (
+                      <tr key={i} className="hover:bg-[var(--bg-hover)]/40">
+                        <td className="px-4 py-2.5">{clientsById.get(g.clientId)?.name || g.clientId}</td>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium">{devices.find((d) => d.id === g.deviceId)?.name || g.deviceId}</div>
+                          <div className="text-[11px] text-[var(--text-muted)]">{SERVICE_KIND_LABELS[g.serviceKind] || g.serviceKind}</div>
+                        </td>
+                        <td className="px-4 py-2.5 tabular-mono">
+                          {g.viaAddress ? (
+                            <div className="flex items-center gap-1.5">
+                              <span className="break-all" title={g.viaAddress}>{g.viaAddress}</span>
+                              <CopyButton value={g.viaAddress} label="4via6" size="xs" />
+                              {webUrl && (
+                                <a
+                                  href={webUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center text-blue-600 dark:text-blue-400"
+                                  title="打开 Web"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">待分配站点</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 tabular-mono">
+                          {g.targetIp}:{g.targetPort}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <Badge tone={expired ? 'danger' : g.routeReady ? 'success' : 'warning'}>
+                            {expired ? '已到期' : g.routeReady ? '路由已批准' : '等待路由批准'}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <Button size="xs" variant="danger-ghost" onClick={() => void removeLanGrant(g)}>
+                            <Trash2 className="h-3 w-3" />
+                            移除
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
     </div>

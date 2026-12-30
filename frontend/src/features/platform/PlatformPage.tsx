@@ -11,13 +11,13 @@ import { PlatformTrashTab } from './PlatformTrashTab';
 import { NetworkSettingsTab } from '@/features/headscale/NetworkSettingsTab';
 
 const TAB_ITEMS: TabItem<PlatformTab>[] = [
-  { key: 'platformOrganizations', label: '组织管理', icon: <Building2 className="h-4 w-4" /> },
-  { key: 'platformAdmins', label: '管理员', icon: <ShieldCheck className="h-4 w-4" /> },
-  { key: 'platformGateways', label: '网关管理', icon: <Server className="h-4 w-4" /> },
-  { key: 'platformVersions', label: '版本管理', icon: <Package className="h-4 w-4" /> },
-  { key: 'platformHeadscale', label: '组网管理', icon: <Network className="h-4 w-4" /> },
-  { key: 'platformSecurity', label: '安全设置', icon: <Shield className="h-4 w-4" /> },
-  { key: 'platformTrash', label: '平台回收站', icon: <Trash2 className="h-4 w-4" /> },
+  { key: 'platformOrganizations', label: '组织管理', shortLabel: '组织', icon: <Building2 className="h-4 w-4" /> },
+  { key: 'platformAdmins', label: '管理员', shortLabel: '管理员', icon: <ShieldCheck className="h-4 w-4" /> },
+  { key: 'platformGateways', label: '网关管理', shortLabel: '网关', icon: <Server className="h-4 w-4" /> },
+  { key: 'platformVersions', label: '版本管理', shortLabel: '版本', icon: <Package className="h-4 w-4" /> },
+  { key: 'platformHeadscale', label: '组网管理', shortLabel: '组网', icon: <Network className="h-4 w-4" /> },
+  { key: 'platformSecurity', label: '安全设置', shortLabel: '安全', icon: <Shield className="h-4 w-4" /> },
+  { key: 'platformTrash', label: '平台回收站', shortLabel: '回收站', icon: <Trash2 className="h-4 w-4" /> },
 ];
 
 export function PlatformPage({

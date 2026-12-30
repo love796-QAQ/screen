@@ -243,70 +243,124 @@ export function MembersTab() {
           title={loading ? '正在加载成员…' : '暂无组织成员'}
         />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
-                <th className="px-4 py-3 font-medium">账号</th>
-                <th className="px-4 py-3 font-medium">主属部门</th>
-                <th className="px-4 py-3 font-medium">角色</th>
-                <th className="px-4 py-3 font-medium">状态</th>
-                <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {members.map((m) => (
-                <tr key={m.userId} className="hover:bg-[var(--bg-hover)]/40">
-                  <td className="px-4 py-3 font-medium text-[var(--text-primary)]">
-                    <div className="tabular-mono">{getMemberUsername(m)}</div>
-                  </td>
-                  <td className="px-4 py-3 text-[var(--text-secondary)]">
-                    {m.departmentName || departments.find((d) => d.id === m.departmentId)?.name || '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {getMemberRoleNames(m, roles).map((name, i) => (
-                        <Badge key={i} tone="info">
-                          {name}
-                        </Badge>
-                      ))}
+        <>
+          {/* Mobile cards */}
+          <div className="divide-y divide-[var(--border-subtle)] md:hidden">
+            {members.map((m) => (
+              <div key={`m-${m.userId}`} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="tabular-mono text-sm font-medium text-[var(--text-primary)] break-all">
+                      {getMemberUsername(m)}
                     </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot>
-                      {STATE_LABELS[m.state || 'active'] || '正常'}
+                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      部门：{m.departmentName || departments.find((d) => d.id === m.departmentId)?.name || '—'}
+                    </div>
+                  </div>
+                  <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot className="shrink-0">
+                    {STATE_LABELS[m.state || 'active'] || '正常'}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {getMemberRoleNames(m, roles).map((name, i) => (
+                    <Badge key={i} tone="info">
+                      {name}
                     </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <div className="inline-flex flex-nowrap items-center justify-end gap-1">
-                      <Button size="xs" variant="ghost" onClick={() => openEdit(m)}>
-                        <Edit3 className="h-3.5 w-3.5" />
-                        编辑
-                      </Button>
-                      {isPlatformAdmin && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => {
-                            setResetPwd('');
-                            setPwdTarget(m);
-                          }}
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          重置密码
-                        </Button>
-                      )}
-                      <Button size="xs" variant="danger-ghost" onClick={() => void handleRemove(m)}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除
-                      </Button>
-                    </div>
-                  </td>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                  <Button size="xs" variant="secondary" onClick={() => openEdit(m)}>
+                    <Edit3 className="h-3.5 w-3.5" />
+                    编辑
+                  </Button>
+                  {isPlatformAdmin && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setResetPwd('');
+                        setPwdTarget(m);
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      重置密码
+                    </Button>
+                  )}
+                  <Button size="xs" variant="danger-ghost" onClick={() => void handleRemove(m)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    删除
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-muted)]">
+                  <th className="px-4 py-3 font-medium">账号</th>
+                  <th className="px-4 py-3 font-medium">主属部门</th>
+                  <th className="px-4 py-3 font-medium">角色</th>
+                  <th className="px-4 py-3 font-medium">状态</th>
+                  <th className="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {members.map((m) => (
+                  <tr key={m.userId} className="hover:bg-[var(--bg-hover)]/40">
+                    <td className="px-4 py-3 font-medium text-[var(--text-primary)]">
+                      <div className="tabular-mono">{getMemberUsername(m)}</div>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--text-secondary)]">
+                      {m.departmentName || departments.find((d) => d.id === m.departmentId)?.name || '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {getMemberRoleNames(m, roles).map((name, i) => (
+                          <Badge key={i} tone="info">
+                            {name}
+                          </Badge>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot>
+                        {STATE_LABELS[m.state || 'active'] || '正常'}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex flex-nowrap items-center justify-end gap-1">
+                        <Button size="xs" variant="ghost" onClick={() => openEdit(m)}>
+                          <Edit3 className="h-3.5 w-3.5" />
+                          编辑
+                        </Button>
+                        {isPlatformAdmin && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              setResetPwd('');
+                              setPwdTarget(m);
+                            }}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            重置密码
+                          </Button>
+                        )}
+                        <Button size="xs" variant="danger-ghost" onClick={() => void handleRemove(m)}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       {/* Create / Edit Modal */}
