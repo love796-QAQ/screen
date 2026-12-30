@@ -583,7 +583,7 @@ func (a *app) publicTerminalUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/terminal-updates/latest" {
-		if r.URL.Query().Get("arch") != release.Manifest.Arch || !updateIsNewer(release.Manifest.Version, r.URL.Query().Get("version")) {
+		if r.URL.Query().Get("arch") != release.Manifest.Arch || !release.Manifest.supportsSource(r.URL.Query().Get("version")) {
 			jsonOut(w, map[string]bool{"available": false})
 			return
 		}
@@ -907,6 +907,18 @@ func updatePointerOverlap(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func (m updateManifest) supportsSource(current string) bool {
+	if !updateIsNewer(m.Version, current) || updateIsNewer(m.MinVersion, current) {
+		return false
+	}
+	for _, base := range m.Bases {
+		if base.Version == current {
+			return true
+		}
+	}
+	return len(m.Bases) == 0
 }
 
 func updateCompare(a, b string) (int, error) {

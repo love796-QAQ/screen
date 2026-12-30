@@ -864,13 +864,14 @@
     const busy = updateRequestBusy || processing;
     const available = state.available === true && !!state.availableVersion;
     const localNeedsRecheck = state.source === 'local' && available && !state.packageSha256;
-    $('updateCurrent').textContent = state.currentVersion || '暂无法读取';
+    const agentPackage = state.component === 'agent';
+    $('updateCurrent').textContent = (agentPackage ? 'Agent ' : '') + (state.currentVersion || '暂无法读取');
     $('updateAvailable').textContent = available ? state.availableVersion : (!known ? '暂无法确认' : state.status === 'idle' ? '尚未检查' : state.status === 'failed' ? '尚未确认' : processing ? '检查中…' : '暂无新版本');
-    $('updateBadge').textContent = !known ? '更新状态未知' : processing ? '处理中' : state.status === 'rolled_back' ? '已回滚' : state.status === 'failed' ? '检查或更新未完成' : available ? '发现新版本' : '应用更新';
+    $('updateBadge').textContent = !known ? '更新状态未知' : processing ? '处理中' : state.status === 'rolled_back' ? '已回滚' : state.status === 'failed' ? '检查或更新未完成' : available ? '发现新版本' : agentPackage ? 'Agent 更新' : '应用更新';
     $('updateBadge').classList.toggle('update-badge-error', !known || ['failed','rolled_back'].includes(state.status));
     $('updateNotes').textContent = state.notes || ''; $('updateNotes').hidden = !state.notes;
     const bytes = Number(state.totalBytes || state.packageSize || 0);
-    $('updateSummary').textContent = [bytes ? `更新包 ${(bytes / 1048576).toFixed(1)} MiB` : '', state.requiresReboot ? '此更新需要重启设备' : '安装时重启相关应用服务'].filter(Boolean).join(' · ');
+    $('updateSummary').textContent = [bytes ? `更新包 ${(bytes / 1048576).toFixed(1)} MiB` : '', state.requiresReboot ? '此更新需要重启设备' : agentPackage ? '仅重启 Agent 服务' : '安装时重启相关应用服务'].filter(Boolean).join(' · ');
     $('updateSummary').hidden = !available && !processing;
     $('updateMessage').textContent = localNeedsRecheck ? '本地包校验信息已更新，请重新上传后确认安装。' : (state.message || '点击检查更新，获取管理端已发布的新版本。');
     $('updateProgress').hidden = !processing;
@@ -970,6 +971,9 @@
     pendingInstallVersion = updateState.availableVersion;
     pendingInstallSource = updateState.source || '';
     pendingInstallPackageSHA256 = updateState.packageSha256 || '';
+    const agentPackage = updateState.component === 'agent';
+    $('installUpdateTitle').textContent = agentPackage ? '安装 Agent 更新？' : '安装应用更新？';
+    $('installUpdateNotice').textContent = agentPackage ? '仅重启网关服务，远程连接会短暂中断，大屏继续运行。' : '现有配置会保留。大屏与远程连接将短暂中断，安装失败会尝试恢复上一版本。';
     $('installUpdateDescription').textContent = `将从 ${updateState.currentVersion || '当前版本'} 更新至 ${updateState.availableVersion}。${updateState.requiresReboot ? '此更新需要重启设备。' : ''}`;
     $('installUpdateDialog').showModal();
   });

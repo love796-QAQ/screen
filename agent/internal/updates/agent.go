@@ -1,7 +1,6 @@
 package updates
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -61,33 +60,9 @@ func fetchAgent(stage, current, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sig, err := base64.StdEncoding.DecodeString(env.Signature)
+	m, err := verifyAgentRelease(raw, env.Signature, current)
 	if err != nil {
 		return "", err
-	}
-	keys, err := trustedKeys()
-	if err != nil {
-		return "", err
-	}
-	verified := false
-	for _, k := range keys {
-		pub, e := decodePublicKey(k)
-		if e == nil && ed25519.Verify(pub, raw, sig) {
-			verified = true
-			break
-		}
-	}
-	var m Manifest
-	if !verified || json.Unmarshal(raw, &m) != nil || m.Arch != runtime.GOARCH || ValidateAgentManifest(m) != nil {
-		return "", fmt.Errorf("agent signature or profile rejected")
-	}
-	if v, e := Compare(m.Version, current); e != nil || v <= 0 {
-		return "", fmt.Errorf("not a newer agent")
-	}
-	if m.MinVersion != "" {
-		if v, e := Compare(current, m.MinVersion); e != nil || v < 0 {
-			return "", fmt.Errorf("agent baseline too old")
-		}
 	}
 	pu, err := sameSource(base, env.PackageURL)
 	if err != nil {
@@ -120,13 +95,42 @@ func fetchAgent(stage, current, id string) (string, error) {
 	if err = Extract(file, stage, m, raw, env.Signature); err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, filepath.Join(stage, agentPath), "--version").Output()
-	if err != nil || strings.TrimSpace(string(out)) != m.Version {
+	if binaryAgentVersion(filepath.Join(stage, agentPath)) != m.Version {
 		return "", fmt.Errorf("agent binary version mismatch")
 	}
 	return m.Version, nil
+}
+
+func verifyAgentRelease(raw []byte, signature, current string) (Manifest, error) {
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil {
+		return Manifest{}, err
+	}
+	keys, err := trustedKeys()
+	if err != nil {
+		return Manifest{}, err
+	}
+	verified := false
+	for _, k := range keys {
+		pub, e := decodePublicKey(k)
+		if e == nil && ed25519.Verify(pub, raw, sig) {
+			verified = true
+			break
+		}
+	}
+	var m Manifest
+	if !verified || json.Unmarshal(raw, &m) != nil || m.Arch != runtime.GOARCH || ValidateAgentManifest(m) != nil {
+		return Manifest{}, fmt.Errorf("agent signature or profile rejected")
+	}
+	if v, e := Compare(m.Version, current); e != nil || v <= 0 {
+		return Manifest{}, fmt.Errorf("not a newer agent")
+	}
+	if m.MinVersion != "" {
+		if v, e := Compare(current, m.MinVersion); e != nil || v < 0 {
+			return Manifest{}, fmt.Errorf("agent baseline too old")
+		}
+	}
+	return m, nil
 }
 
 func agentReady(dir, version, pid string) bool {
@@ -142,14 +146,21 @@ func agentReady(dir, version, pid string) bool {
 	return err == nil && string(marker) == version+" "+pid
 }
 
-func agentHealth(version string) bool {
+func agentHealth(version string, requireRegistration bool) bool {
 	var last string
 	stable := 0
 	for i := 0; i < 50; i++ {
 		time.Sleep(time.Second)
 		pid, e := exec.Command("systemctl", "show", "-p", "MainPID", "--value", "canteen-agent.service").Output()
 		p := strings.TrimSpace(string(pid))
-		if e != nil || !agentReady(filepath.Dir(AgentResult), version, p) {
+		ready := e == nil && agentReady(filepath.Dir(AgentResult), version, p)
+		if !requireRegistration && e == nil && p != "" && p != "0" {
+			// Offline local installation: require the exact replacement executable.
+			live, e1 := os.Stat("/proc/" + p + "/exe")
+			dest, e2 := os.Stat("/" + agentPath)
+			ready = e1 == nil && e2 == nil && os.SameFile(live, dest)
+		}
+		if !ready {
 			stable = 0
 			continue
 		}
@@ -230,6 +241,12 @@ func UpdateAgent(current, id string) (err error) {
 	if err != nil {
 		return err
 	}
+	return activateAgent(stage, current, version, true, result)
+}
+
+// Both callers hold the update lock and have saved the previous executable.
+func activateAgent(stage, current, version string, requireRegistration bool, result func(string)) (err error) {
+	const dest = "/" + agentPath
 	pending := filepath.Join(PrivateDir, "agent.pending")
 	if err = atomic(pending, []byte(current), 0600); err != nil {
 		return err
@@ -238,7 +255,7 @@ func UpdateAgent(current, id string) (err error) {
 		return err
 	}
 	restart := func() error { return exec.Command("systemctl", "restart", "canteen-agent.service").Run() }
-	if restart() == nil && agentHealth(version) {
+	if restart() == nil && agentHealth(version, requireRegistration) {
 		if err = durableRemove(pending); err != nil {
 			return err
 		}
@@ -252,7 +269,7 @@ func UpdateAgent(current, id string) (err error) {
 	if err = restart(); err != nil {
 		return err
 	}
-	if !agentHealth(current) {
+	if !agentHealth(current, requireRegistration) {
 		return fmt.Errorf("old agent restored; registration not confirmed")
 	}
 	if err = durableRemove(pending); err != nil {

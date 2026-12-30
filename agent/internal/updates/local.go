@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -52,7 +53,26 @@ func runLocal(req Request, s *Status) error {
 	if e != nil {
 		return e
 	}
-	m, e := verifyTrustedRelease(raw, sig, s.CurrentVersion, runtime.GOARCH)
+	var m Manifest
+	if e = json.Unmarshal(raw, &m); e != nil {
+		return e
+	}
+	if m.Profile == "agent" {
+		if len(data) > 128<<20 {
+			return fmt.Errorf("agent package too large")
+		}
+		if e = safeTarget(agentPath); e != nil {
+			return e
+		}
+		current := binaryAgentVersion(rootPath(agentPath))
+		if current == "" {
+			return fmt.Errorf("无法读取当前 Agent 版本，已停止安装")
+		}
+		m, e = verifyAgentRelease(raw, sig, current)
+		s.Component, s.CurrentVersion = "agent", current
+	} else {
+		m, e = verifyTrustedRelease(raw, sig, s.CurrentVersion, runtime.GOARCH)
+	}
 	if e != nil {
 		return e
 	}
@@ -72,6 +92,9 @@ func runLocal(req Request, s *Status) error {
 	if e = Extract(bytes.NewReader(data), stage, m, raw, sig); e != nil {
 		return e
 	}
+	if m.Profile == "agent" && binaryAgentVersion(filepath.Join(stage, agentPath)) != m.Version {
+		return fmt.Errorf("Agent 程序与签名版本不符")
+	}
 	s.Available, s.Downloaded = true, true
 	s.AvailableVersion, s.Notes = m.Version, m.Notes
 	s.PackageSize, s.TotalBytes, s.DownloadedBytes = int64(len(data)), int64(len(data)), int64(len(data))
@@ -86,7 +109,13 @@ func runLocal(req Request, s *Status) error {
 		return nil
 	}
 	s.Status, s.Phase = "running", "installing"
+	if m.Profile == "agent" {
+		s.Message = "正在安装 Agent 并检查网关服务"
+	}
 	s.save()
+	if m.Profile == "agent" {
+		return installLocalAgent(stage, m.Version, s)
+	}
 	if e = install(stage, m); e != nil {
 		return e
 	}
@@ -135,4 +164,33 @@ func localMetadata(data []byte) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("missing signed metadata")
 	}
 	return raw, strings.TrimSpace(string(sig)), nil
+}
+
+// run holds the same lock as UpdateAgent. Never start a system transaction here.
+func installLocalAgent(stage, version string, s *Status) error {
+	if err := backupAgentBinary("/" + agentPath); err != nil {
+		return err
+	}
+	if err := atomic(AgentResult, []byte("running"), 0600); err != nil {
+		return err
+	}
+	_, err := os.Stat(filepath.Join(filepath.Dir(AgentResult), "connected"))
+	online := !os.IsNotExist(err)
+	var outcome string
+	result := func(value string) {
+		outcome = value
+		_ = atomic(AgentResult, []byte(value), 0600)
+	}
+	if err := activateAgent(stage, s.CurrentVersion, version, online, result); err != nil {
+		return err
+	}
+	if outcome == "rolled-back" {
+		return fmt.Errorf("rolled back: Agent 未通过健康检查，已恢复旧版本")
+	}
+	s.complete(version)
+	s.Message = "Agent 更新成功，已恢复管理连接"
+	if !online {
+		s.Message = "Agent 更新成功，已确认本地进程运行，未验证管理连接"
+	}
+	return nil
 }

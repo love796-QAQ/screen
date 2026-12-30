@@ -42,6 +42,7 @@ type Status struct {
 	Status           string `json:"status"`
 	Phase            string `json:"phase"`
 	Message          string `json:"message"`
+	Component        string `json:"component,omitempty"`
 	CurrentVersion   string `json:"currentVersion"`
 	AvailableVersion string `json:"availableVersion"`
 	Available        bool   `json:"available"`

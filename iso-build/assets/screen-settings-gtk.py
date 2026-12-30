@@ -2062,7 +2062,7 @@ class SystemUpdatePage(SettingsPage):
         self.add(panel)
         title = Gtk.Label(label='系统更新'); title.set_xalign(0)
         title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
-        intro = Gtk.Label(label='更新系统应用内容，保留本机现有配置。安装期间大屏会短暂中断。更新不会自动安装。')
+        intro = Gtk.Label(label='系统更新会短暂中断大屏，Agent 更新仅重启网关服务。更新不会自动安装。')
         intro.set_xalign(0); intro.set_line_wrap(True); intro.get_style_context().add_class('dialog-text')
         panel.pack_start(intro, False, False, 0)
         self.current = Gtk.Label(label='当前版本：读取中…'); self.current.set_xalign(0)
@@ -2181,7 +2181,7 @@ class SystemUpdatePage(SettingsPage):
             self.notes.set_text('')
             self.status.set_text('更新服务暂不可用：' + error)
         else:
-            self.current.set_text('当前版本：' + str(self.value.get('currentVersion') or '未知'))
+            self.current.set_text(('Agent 当前版本：' if self.value.get('component') == 'agent' else '当前版本：') + str(self.value.get('currentVersion') or '未知'))
             available = self.value.get('availableVersion') if self.value.get('available') else ('尚未确认' if self.value.get('status') == 'failed' else '尚未检查' if self.value.get('status') == 'idle' else '暂无新版本')
             self.available.set_text('可用版本：' + str(available or '—'))
             notes = self.value.get('notes') or ''
@@ -2229,7 +2229,10 @@ class SystemUpdateConfirmPage(SettingsPage):
         title = Gtk.Label(label='确认安装更新'); title.set_xalign(0)
         title.get_style_context().add_class('dialog-title'); panel.pack_start(title, False, False, 0)
         source = '本地上传的' if request['source'] == 'local' else ''
-        message = Gtk.Label(label='将安装%s版本 %s。安装会短暂中断大屏，并保留现有配置。现在继续吗？' % (source, request['version']))
+        if parent.value.get('component') == 'agent':
+            message = Gtk.Label(label='将安装 Agent %s。仅重启网关服务，远程连接会短暂中断。现在继续吗？' % request['version'])
+        else:
+            message = Gtk.Label(label='将安装%s版本 %s。安装会短暂中断大屏，并保留现有配置。现在继续吗？' % (source, request['version']))
         message.set_xalign(0); message.set_line_wrap(True); message.get_style_context().add_class('dialog-text')
         panel.pack_start(message, False, False, 0)
         actions = Gtk.Box(spacing=8); actions.set_halign(Gtk.Align.END)
