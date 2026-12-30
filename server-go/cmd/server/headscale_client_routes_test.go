@@ -173,6 +173,15 @@ func TestClientSubnetPostgres(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	n.SubnetRoutes = []string{route}
+	for _, scope := range []string{"all", ""} {
+		exec("UPDATE headscale_client_enrollments SET gateway_scope=$1 WHERE id=$2", scope, id)
+		w := httptest.NewRecorder()
+		a.listHeadscaleClients(w, httptest.NewRequest("GET", "/", nil), cfg, user, true)
+		var result struct{ EffectiveScopes []headscalePolicyGrant }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || !slices.ContainsFunc(result.EffectiveScopes, func(g headscalePolicyGrant) bool { return g.ClientID == id && g.Scope == "provider" }) {
+			t.Fatalf("missing route provider for scope %q: %s", scope, w.Body.String())
+		}
+	}
 	for _, key := range []string{"HEADSCALE_MANAGE_CLIENT_POLICY", "HEADSCALE_BROWSER_AUTO_GRANTS", "HEADSCALE_USERSPACE_EXPERIMENTAL"} {
 		t.Setenv(key, "true")
 	}

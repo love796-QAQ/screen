@@ -182,6 +182,15 @@ func (a *app) verifyManagedHeadscalePolicy(ctx context.Context, origin, key stri
 	return nil
 }
 
+// Registered nodes can supply approved routes independently of their own
+// gateway access. Only mesh and explicit subnet grants confer reader access.
+func (g headscalePolicyGrant) effectiveRouteScope() headscalePolicyGrant {
+	if g.Scope != "mesh" && g.Scope != "subnet" {
+		g.Scope = "provider"
+	}
+	return g
+}
+
 // A single stored scope follows newly bound gateways without copying grant rows.
 func (a *app) clientScopes(ctx context.Context, origin string) ([]headscalePolicyGrant, error) {
 	rows, err := a.db.QueryContext(ctx, `WITH clients AS (SELECT c.id,c.gateway_scope,c.node_id,c.machine_key`+shareClientSQL+`)
@@ -550,10 +559,7 @@ func (a *app) authorizedHeadscalePolicyGrants(ctx context.Context, origin string
 		if g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) {
 			continue
 		}
-		if g.Scope != "mesh" && g.Scope != "subnet" {
-			g.Scope = "provider"
-		}
-		allowed = append(allowed, g)
+		allowed = append(allowed, g.effectiveRouteScope())
 	}
 	shared, err := a.clientShareGrants(ctx, origin)
 	return append(allowed, shared...), err

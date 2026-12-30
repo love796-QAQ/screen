@@ -175,7 +175,7 @@ func (a *app) listHeadscaleClients(w http.ResponseWriter, r *http.Request, cfg h
 			filtered := make([]headscalePolicyGrant, 0, len(effectiveScopes))
 			for _, scope := range effectiveScopes {
 				if verifiedClients[scope.ClientID] && (scope.ProviderID == "" || verifiedClients[scope.ProviderID]) {
-					filtered = append(filtered, scope)
+					filtered = append(filtered, scope.effectiveRouteScope())
 				}
 			}
 			effectiveScopes = filtered

@@ -4,10 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
 )
+
+func TestViaPrefixKnownAddress(t *testing.T) {
+	if got := viaPrefix(1, netip.MustParsePrefix("192.168.77.0/24")); got != netip.MustParsePrefix("fd7a:115c:a1e0:b1a:0:1:c0a8:4d00/120") {
+		t.Fatal(got)
+	}
+}
 
 func TestHeadscaleLANGrantScopePostgres(t *testing.T) {
 	dsn, err := tenantTestDatabaseURL(os.Getenv("TEST_TENANT_DATABASE_URL"), os.Getenv("DATABASE_URL"))
