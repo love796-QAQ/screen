@@ -297,3 +297,20 @@ Linux 下 Agent 和升级器的竞态测试均通过。新增用例分别模拟�
 - 请重点复核 local.go、agent.go 和 screen-update.service 的锁、安装中断恢复与健康检查。远程安装要求重新注册，本地原已连接时同样要求重新注册，离线时只验证稳定 PID 对应新可执行文件。无法读取原二进制版本时拒绝覆盖。
 - Linux 更新器、终端控制、打包工具及管理端升级相关测试通过。隔离 chroot 使用真实签名 Agent 1.1.14 包，旧版为 1.1.13 测试替身，模拟 systemctl 失败回退及成功安装。尚未进行本轮 110 实机验证。
 - 上轮 110 的 1.1.8 试验包不含本轮更新器。正式发布前从最终提交重新构建，110 用受控测试环境或还原旧基线验证，勿放开同版本覆盖。升级附件仍由本地脚本整理后手动加入草稿。
+
+### Gemini 交叉复核结论（发现 1 处待修边界，前端无回归）
+
+- **审阅范围**：完整核对了 `48057be` 全部前端与后端关键改动（`index.html`、`app.js`、`screen-settings-gtk.py`、`server-go/cmd/server/agent_update.go`、`terminal_updates.go`、`agent/cmd/screen-update/main.go`、`agent/screen-update.service`、`agent/internal/updates/agent.go`、`local.go`、`runner.go`、`.github/scripts/prepare-updates.py`）。本次为静态代码审查，未在本机执行 Linux/110 实机测试。
+
+#### 1. 前端与 UI 核查（无回归）
+- **管理端 React (`frontend/`)**：未改动；`VersionsTab` 共用上传入口与后端 `supportsSource(current)` 过滤完全兼容（可同时拦截低于 `MinVersion`、非更新版本及不匹配差分 `Bases` 的请求）。
+- **网关外部 Web (`index.html`、`app.js`) 与本机 GTK (`screen-settings-gtk.py`)**：仅补充 `component === 'agent'` 时的版本前缀、徽章、摘要与确认弹窗提示，新增 `id="installUpdateNotice"` 与 `app.js` 精确对应，未影响任何布局、样式或原有交互；`node --check app.js` 与 `python -m py_compile screen-settings-gtk.py` 均通过。
+- **状态复位**：`runner.go` 每次新请求重新初始化 `Status`，下次检查系统更新会自动清回 `Component == ""` 与系统版本。
+
+#### 2. 发现 1 处明确 Bug（建议修复后再上 110 试点）
+- **位置**：`agent/internal/updates/local.go:177-178`（`installLocalAgent`）
+- **触发条件与影响**：目前仅通过 `os.Stat(.../connected)` 判断 `online`。但 `agent/cmd/agent/main.go:690, 696`（及 `main_test.go:320-324`）在网关**已连上管理端但尚未绑定（`bound == false`）**时同样会写入 `connected` 而不写 `bound` / `update-ready`。此时本地上传有效 Agent 签名包会触发 `online = true` → `agentHealth(version, true)` 强要求 `connected` + `bound` + `update-ready` → 等待 50 秒误判不健康并回滚，再等 50 秒报 `old agent restored; registration not confirmed`。
+- **建议修复**：将 `requireRegistration` 判定改为同时确认 `connected` 和 `bound` 均存在（且建议确认 `connected` 非陈旧）；已绑定在线设备继续要求完整重新注册，未绑定或离线设备走本地稳定 PID + 同 inode 可执行文件校验。
+
+#### 3. 其余改动确认无误
+- `screen-update.service` 增加 `ExecStopPost=-/usr/local/bin/screen-update --recover-agent`、共享锁、无法读取原二进制版本时拒绝覆盖、以及 `.github/scripts/prepare-updates.py` 的 Ed25519 签名与双包一致性校验均严谨。
