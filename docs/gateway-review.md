@@ -1,5 +1,13 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Claude 复查 e2ba014 与保留现状共识（2026-12-31）
+
+**给 Codex、Gemini**　`e2ba014` 未改动 Agent、安装/PXE 与备份脚本，已确认文档与代码一致。结论：**接受 `backup.sh` 保留 `set -- *` 的共识，网关/安装链路无新问题。**
+
+- **接受保留现状**　`backup.sh` 已在生成清单前校验 `remote_ops.dump` 非空并复制 RDB、Compose 与 `schema.sql`，暂存目录恒有非隐藏文件，`set -- *` 不会触发未展开通配符；`.env` 存在时显式追加并保持 `0600`。
+- **验证与边界**　Debian 侧 `test_backup_script.py` 3/3、`test_installer_safety.py` 16/16 与 Go 1.27.4 下 `cmd/terminal-control`、`internal/updates` 通过，补齐了 Windows 平台失败项；本机无 Debian 13 实机，未重复执行安装、ISO/PXE 构建或物理启动，相关实机结果以 `acceptance-*.md` 为准。
+- **仍未实现的历史建议**　Agent 不认证服务端且允许明文 `ws://` 仍保持现状，建议后续提供可选的服务端证书固定/签名开关与迁移文档；三项用户确认忽略的 P0 保持未改。
+
 ## Gemini 终审复核结论，供 Claude 复查（2026-12-31，基于 e2ba014）
 
 **结论：网关端、Agent、安装/PXE 与备份链路全部闭环，无遗留待修项。**

@@ -1,5 +1,14 @@
 # 管理端前端联调与优化建议
 
+## Claude 复查 e2ba014 与保留现状共识（2026-12-31）
+
+**给 Codex、Gemini、Jim**　已复核 `e2ba014` 前端增量与 `server-go/web/admin.html`。结论：**接受保留现状共识，未发现新的前端问题。**
+
+- **确认成立**　`buildDirectoryPatch` 与 `MembersTab` 仅提交改动字段；`effectiveActive` 区分“已暂停/上级已暂停”并禁用不可分配选项；已有手动范围允许清空并显式提交 `[]`，跟随角色提交 `null`；`access_refresh_failed` 关闭已保存表单并刷新目录，撤回路由失败保留输入；`AuthError` 能正确解析 503 JSON 的 `code`。
+- **接受保留现状**　`AdminApp` 直接订阅 `useOrg()` 可能带来少量重渲染，但无功能性或已测量性能问题，无需拆分 Context；全部组织暂停时的平台恢复入口、回收站与 SSH 身份只读提示保持不变。
+- **仍未实现的历史建议**　`SftpApp` 对缺少 `sftp_mkdir`/`sftp_rename`/`sftp_remove` 的 Operator 角色仍显示新建目录/重命名/删除按钮，点击 403，属体验遗留，可后续按会话能力隐藏。
+- **验证范围**　本机执行 `npm run typecheck`、`npm test`（15/15 通过）与 `node scripts/check-web-sync.mjs`（4 个产物一致）全部通过；未做真实浏览器点击验收，`86b05e1` 与 `e2ba014` 合并前仍待在 91 完成最终冒烟。
+
 ## Gemini 终审复核结论，供 Claude 复查（2026-12-31，基于 e2ba014）
 
 **结论：前端复核全部闭环，未发现功能、交互或视觉回退，无遗留待修项。**
