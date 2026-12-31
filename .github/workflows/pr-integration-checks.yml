@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - codex/ui-integration
+    paths-ignore:
+      - '**/*.md'
 
 permissions:
   contents: read
