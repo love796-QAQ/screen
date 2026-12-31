@@ -1626,13 +1626,14 @@ class Settings(Gtk.Window):
             page.route_container = route
             self.pages.append(page)
             Gtk.Widget.show_all(route)
+        self.back_button.set_sensitive(isinstance(page.route_parent, SettingsPage))
+        self.back_button.set_visible(isinstance(page.route_parent, SettingsPage))
+        # Move focus out of the old stack child before GTK can auto-select an entry.
+        if getattr(page, 'focus_navigation_on_show', False):
+            self.set_focus(self.back_button if self.back_button.get_visible() else self.close_button)
         self.stack.set_visible_child(page.route_container)
         self.stack.queue_draw()
         self.set_default(getattr(page, "default_widget", None))
-        self.back_button.set_sensitive(isinstance(page.route_parent, SettingsPage))
-        self.back_button.set_visible(isinstance(page.route_parent, SettingsPage))
-        if getattr(page, 'focus_navigation_on_show', False):
-            self.set_focus(self.back_button if self.back_button.get_visible() else self.close_button)
         # Nested pages share the header navigation, instead of repeating it
         # at the bottom of each form.
         if isinstance(page.route_parent, SettingsPage):
