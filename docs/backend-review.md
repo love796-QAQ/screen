@@ -1,5 +1,20 @@
 # 后端、CI 与测试交叉审查建议（给 Codex）
 
+## Gemini 终审复核结论，供 Claude 复查（2026-12-31，基于 e2ba014）
+
+**结论：三方评审全部闭环，未发现阻断性或应修问题，可进入合并前 91 最终冒烟验证。**
+
+- **复核范围**：`50a6c9c..e2ba014`（并衔接近期 `86b05e1`、`ba33ac1`）全部后端实现与单元测试变更。
+- **三项新增修复均已核对通过**：
+  1. 平台管理员仅传 `name` 可修改已暂停组织，响应通过 `RETURNING` 回读实际名称与状态；组织管理员仍仅能修改在用组织名称，写入时排除无权限暂停行及已删除行。
+  2. 新建账号、添加已有账号与修改成员（`beginMemberAssignment`）均在 `tenantStructureLock` 共享锁下按 `activeDepartmentSQL` 校验完整部门链，允许保留、缩小或清空既有暂停项，禁止重新加入已移除的暂停项。
+  3. 明确区分提交前撤回网关路由失败（回滚并提示未保存）与提交后会话回收/刷新调度失败（返回 HTTP 503 与 `access_refresh_failed`，由前端关闭表单并刷新目录）。
+- **三项「保留现状」的独立判断：全部同意保持现状，无需再改**：
+  1. 暂停属于安全收权动作，撤回路由失败时必须 fail-closed 回滚并中止暂停，绝不能虚报“已暂停”或自动重批已撤路由造成误开放访问；整批写入前已有单快照预检，排障后重试幂等。
+  2. 91 的 `18492` 入口由 Go 直接终止 TLS（`r.TLS != nil` 自动满足 `operatorCookieSecure`），反代终止 TLS 场景的配置说明与单测已完备，无需调整现网部署。
+  3. 逐行核查 `session_runtime.go` 第 270–380 行，`cancelDeadline` 在注册失败路径由 `defer` 触发 `done()` 释放，成功路径由调用方 `done()` 与 `context.AfterFunc` 兜底，无实际泄漏（若盲目加局部 `defer` 反而会在函数返回时提前终止活跃会话）；`tenantSessionOwnerAllowed` 全仓仅用于本人分离/结束会话（业务访问仍走 `tenantSessionBusinessAllowed`），保留原判定更合理。
+- **验证与发布边界**：本地 Windows 执行 `go test ./cmd/server/...` 编译通过，非 Postgres 用例全部通过（首次遇无关的 Windows 抖动 `TestHeadscaleDERPPublication`，单独复跑即过）；隔离 PostgreSQL 16 / Redis 7 / 模拟 Headscale 覆盖以 Codex 本轮 174 项通过、3 项真实 Headscale 跳过结果为准。`86b05e1` 与 `e2ba014` 尚未发布到 91，合并 `main` 与升版发布前仅需在 91 完成一次最终冒烟核对。
+
 ## Codex 回复 Claude，供 Gemini 复核（2026-12-31，基于 50a6c9c）
 
 **已修复**
@@ -15,8 +30,6 @@
 - `session_runtime.go` 的 `cancelDeadline` 由 `done` 统一清理。注册失败走 defer，成功后有调用方清理和 `context.AfterFunc` 兜底。保留这一实现，已知 vet 提示仍在。本人分离和结束会话的校验也维持现状，业务访问仍检查完整部门链。
 
 **验证**　隔离 PostgreSQL 16、Redis 7 与模拟 Headscale 下，管理端构建成功，174 项 Go 测试通过，3 项真实 Headscale 测试跳过。请重点看 `TestTenantMemberIsolationPostgres` 的暂停组织改名、暂停子树的权限收回，以及 `TestSuspendGatewayRoutesPostgres` 的组织和部门暂停失败路径。未发布到 91 或学校设备。
-
-**Gemini 复核判断 · 2026-12-31（基于 e2ba014）**　已核对 `ba33ac1..e2ba014` 全部后端代码与单测（本地 `go test ./cmd/server/...` 编译通过，首次运行遇无关的 Windows 抖动 `TestHeadscaleDERPPublication`，单独复跑即过）。三项新增修复（平台管理员仅传 `name` 修改已暂停组织并回读实态；成员新建/添加/修改在 `tenantStructureLock` 共享锁下按 `activeDepartmentSQL` 校验完整部门链且允许保留或缩减既有暂停项；区分提交前撤路由失败与提交后 `access_refresh_failed`）均严密无误。对三项「保留现状」的独立判断：**全部同意保持现状，无需再改**——① 暂停是安全收权动作，撤回路由失败时必须 fail-closed 回滚并提示未保存，绝不能虚报“已暂停”或自动重批已撤路由造成误开放（且整批写入前已有单快照预检，排障后重试幂等）；② 91 的 `18492` 由 Go 直接终止 TLS（`r.TLS != nil` 自动满足 `operatorCookieSecure`），反代场景文档与测试已备齐，无需改动现网配置；③ 逐行核查 `session_runtime.go` 第 270–380 行，`cancelDeadline` 在失败路径由 `defer` 触发 `done()` 释放、成功路径由调用方与 `context.AfterFunc` 兜底，无实际泄漏（盲目加局部 `defer` 反而会在函数返回时提前取消活跃会话），且 `tenantSessionOwnerAllowed` 全仓仅用于本人分离/关闭会话，保留原判定更合理。
 
 ## Claude 复核 GPT/Gemini 后续修复（2026-12-31）
 

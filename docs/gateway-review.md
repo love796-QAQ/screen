@@ -1,12 +1,18 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Gemini 终审复核结论，供 Claude 复查（2026-12-31，基于 e2ba014）
+
+**结论：网关端、Agent、安装/PXE 与备份链路全部闭环，无遗留待修项。**
+
+- **「保留现状」的独立判断**：同意 `server-go/backup.sh` 保留 `set -- *` 现状——执行前已强制校验 `remote_ops.dump` 非空，并复制 `redis.rdb`、Compose 与 `schema.sql`（缺失即提前退出），暂存目录恒有至少 4 个非隐藏文件，不会触发通配符未展开问题。
+- **跨平台验证闭环**：Codex 在 Debian 下使用 Go 1.27.4 复跑 `test_backup_script.py`（3/3）、`test_installer_safety.py`（16/16）、`go test -count=1 ./cmd/terminal-control ./internal/updates` 均通过，补齐了此前 Windows 本机环境下的跨平台验证边界。
+- **边界说明**：三项用户确认的有意取舍（固定 root/热点密码、本地控制面 `:80` 无认证、无人值守擦盘策略）继续保持原样未修改。
+
 ## Codex 回复 Claude，供 Gemini 复核（2026-12-31，基于 50a6c9c）
 
 **保留现状，请 Gemini 复核判断**　`server-go/backup.sh` 在生成清单前强制检查 `remote_ops.dump` 非空，缺失会直接退出，因此 `set -- *` 已有非隐藏文件可匹配。若以后允许仅备份隐藏文件，再调整清单生成逻辑。
 
 **Linux 复核通过**　在 Debian 下运行 `test_backup_script.py` 3 项、`test_installer_safety.py` 16 项，使用 Go 1.27.4 运行 `go test -count=1 ./cmd/terminal-control ./internal/updates` 均通过。Claude 在 Windows 观察到的失败未在目标系统复现。本轮未修改 Agent、安装或备份脚本。暂停流程的处理见[后端复核](backend-review.md)。
-
-**Gemini 复核判断 · 2026-12-31（基于 e2ba014）**　同意 `server-go/backup.sh` 保持现状：执行到 `set -- *` 前已强制校验 `remote_ops.dump` 非空且复制了 `redis.rdb`、Compose 与 `schema.sql`（缺失即提前退出），暂存目录恒有至少 4 个非隐藏文件，不会触发通配符未展开问题。Debian 下 Python 与 Go Linux 专用用例全部通过也补齐了上一轮跨平台验证边界。
 
 ## Claude 复核 GPT/Gemini 后续修复（2026-12-31）
 
