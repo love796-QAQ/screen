@@ -7,6 +7,7 @@ import { useToast } from '@/context/ToastContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
 import { isGatewaySubnet } from '@/lib/mesh';
+import { departmentOptionLabel, isDepartmentAssignable } from '@/lib/org-helpers';
 import type { AgentUpdateStatus, Department, Gateway, GatewayTerminalInfo, GatewayTerminalUpdateStatus } from '@/types/api';
 import { Badge, Card, EmptyState, Spinner } from '@/components/ui/Primitives';
 import { Button } from '@/components/ui/Button';
@@ -376,7 +377,7 @@ export function PlatformGatewaysTab() {
       const res = await apiJSON<Department[] | { items?: Department[] }>(
         `/api/v1/organizations/${encodeURIComponent(targetOrgId)}/departments`,
       );
-      const list = unwrapList(res).filter((d) => d.state !== 'disabled' && d.state !== 'trashed');
+      const list = unwrapList(res).filter((d) => !d.deletedAt && d.state !== 'disabled' && d.state !== 'trashed');
       if (requestId === departmentsRequest.current) setDepts(list);
     } catch {
       if (requestId === departmentsRequest.current) setDepts([]);
@@ -416,6 +417,10 @@ export function PlatformGatewaysTab() {
     }
     if (target.mode === 'settings' && orgId !== (target.gw.organizationId || target.gw.schoolId)) {
       toast.error('所选组织与网关当前组织不一致，请刷新网关信息后重试');
+      return;
+    }
+    if (!depts.some((d) => d.id === deptId && isDepartmentAssignable(d))) {
+      toast.warning('当前部门不可用，请选择正常启用的部门');
       return;
     }
     const draft = String(new FormData(e.currentTarget).get('networkDraft') || '').trim();
@@ -604,8 +609,8 @@ export function PlatformGatewaysTab() {
             <Select value={deptId} onChange={(e) => setDeptId(e.target.value)} required>
               <option value="">请选择部门…</option>
               {depts.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
+                <option key={d.id} value={d.id} disabled={!isDepartmentAssignable(d)}>
+                  {departmentOptionLabel(d)}
                 </option>
               ))}
             </Select>

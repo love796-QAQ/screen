@@ -157,6 +157,14 @@ input[type='search']::-webkit-search-results-decoration {
   padding-top: env(safe-area-inset-top);
 }
 
+/* Keep validation feedback clear of the mobile sheet's action buttons. */
+@media (width < 40rem) {
+  body:has([role='dialog'][data-state='open']) .toast-stack {
+    top: max(0.5rem, env(safe-area-inset-top));
+    bottom: auto;
+  }
+}
+
 /* Tabular mono numbers for metrics, IPs, ports */
 .tabular-mono {
   font-family: var(--font-mono);

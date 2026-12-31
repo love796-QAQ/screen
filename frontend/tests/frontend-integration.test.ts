@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { auth, AuthError } from '../src/lib/auth';
 import { buildDeviceSharePayload, buildDeviceShareExpiryPayload } from '../src/lib/device-share';
+import { grantFormOptions } from '../src/lib/mesh';
 import { hasPermissionGrant } from '../src/lib/permissions';
 import {
   buildDirectoryPatch,
@@ -295,6 +296,27 @@ describe('organization active filtering & org trash routing', () => {
       url: '/api/v1/gateways/gw%2F01/purge',
       method: 'DELETE',
     });
+  });
+});
+
+describe('Headscale grant form', () => {
+  it('allows expiry for subnets even when the hidden device still points to the gateway', () => {
+    const subnet = grantFormOptions('@route/provider/192.168.7.0/24', 'gateway');
+    assert.equal(subnet.canExpire, true);
+    assert.equal(subnet.isGateway, false);
+    assert.deepEqual(subnet.serviceOptions, []);
+    for (const scope of ['@all', '@mesh', 'gw-1']) {
+      assert.equal(grantFormOptions(scope, 'gateway').canExpire, false);
+    }
+  });
+
+  it('uses only the services supported by the current grant target', () => {
+    const lan = grantFormOptions('gw-1', 'device', { webEnabled: true, sshEnabled: false });
+    assert.equal(lan.canExpire, true);
+    assert.deepEqual(lan.serviceOptions.map((o) => o.value), ['web', 'tcp', 'udp']);
+    const gateway = grantFormOptions('gw-1', 'gateway');
+    assert.deepEqual(gateway.serviceOptions.map((o) => o.value), ['ssh', 'web', 'tcp']);
+    assert.deepEqual(grantFormOptions('gw-1', 'missing').serviceOptions, []);
   });
 });
 

@@ -185,11 +185,11 @@ function SelectControl({
           sideOffset={6}
           collisionPadding={12}
           className={cn(
-            'z-[60] max-h-[min(320px,60dvh)] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--border-subtle)] glass-popover animate-dialog-in',
+            'z-[60] max-h-[min(320px,60dvh,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--border-subtle)] glass-popover animate-dialog-in',
             contentClassName,
           )}
         >
-          <SelectPrimitive.Viewport className="p-1.5 overflow-y-auto max-h-[min(308px,58dvh)]">
+          <SelectPrimitive.Viewport className="min-h-0 overflow-y-auto p-1.5">
             {options.map((opt) => {
               const itemVal = mapEmptyOption && opt.value === '' ? EMPTY_OPTION_VALUE : opt.value;
               return (

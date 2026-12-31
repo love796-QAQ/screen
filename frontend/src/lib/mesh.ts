@@ -1,4 +1,26 @@
-import type { Department, Gateway, HeadscaleClient, Organization } from '@/types/api';
+import type { Department, Device, Gateway, HeadscaleClient, Organization } from '@/types/api';
+
+export function grantFormOptions(scope: string, deviceId: string, device?: Pick<Device, 'webEnabled' | 'sshEnabled'>) {
+  const isGlobalScope = scope === '@all' || scope === '@mesh';
+  const isSubnetScope = scope.startsWith('@route/');
+  const isBroad = isGlobalScope || isSubnetScope;
+  // The device selector is hidden for subnets and may still hold "gateway".
+  const isGateway = !isBroad && deviceId === 'gateway';
+  const canExpire = !isGlobalScope && !isGateway;
+  const serviceOptions: Array<{ value: string; label: string }> = [];
+  if (isGateway) {
+    serviceOptions.push(
+      { value: 'ssh', label: 'SSH (22)' },
+      { value: 'web', label: 'Web (80)' },
+      { value: 'tcp', label: '其他 TCP' },
+    );
+  } else if (!isBroad && device) {
+    if (device.webEnabled) serviceOptions.push({ value: 'web', label: 'Web' });
+    if (device.sshEnabled) serviceOptions.push({ value: 'ssh', label: 'SSH' });
+    serviceOptions.push({ value: 'tcp', label: '其他 TCP' }, { value: 'udp', label: '其他 UDP' });
+  }
+  return { isGlobalScope, isSubnetScope, isBroad, isGateway, canExpire, serviceOptions };
+}
 
 export function parseIPv4(value?: string | null): number | null {
   if (!value) return null;

@@ -90,9 +90,14 @@ export function VersionsTab() {
     }
   };
 
+  const closeUpload = () => {
+    setUploadFile(null);
+    setUploadOpen(false);
+  };
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile) return;
+    if (!uploadFile || uploading) return;
     if (uploadFile.size > MAX_UPLOAD_BYTES) {
       toast.error('升级包大小不能超过 256 MB');
       return;
@@ -105,8 +110,7 @@ export function VersionsTab() {
         body: uploadFile,
       });
       toast.success('升级包上传成功');
-      setUploadFile(null);
-      setUploadOpen(false);
+      closeUpload();
       await load();
     } catch (err) {
       toast.error(getErrorMessage(err, '上传升级包失败'));
@@ -256,16 +260,14 @@ export function VersionsTab() {
       {/* Upload Dialog */}
       <Dialog
         open={uploadOpen}
-        onClose={() => {
-          if (!uploading) setUploadOpen(false);
-        }}
+        onClose={closeUpload}
         dismissible={!uploading}
         size="sm"
         title="上传升级包"
         description="支持 .tar.gz / .tgz 格式，单包最大 256 MB。"
         footer={
           <>
-            <Button variant="secondary" disabled={uploading} onClick={() => setUploadOpen(false)}>
+            <Button variant="secondary" disabled={uploading} onClick={closeUpload}>
               取消
             </Button>
             <Button variant="primary" loading={uploading} disabled={!uploadFile} type="submit" form="uploadReleaseForm">
@@ -276,16 +278,17 @@ export function VersionsTab() {
       >
         <form id="uploadReleaseForm" onSubmit={handleUpload} className="space-y-3">
           <label
-            className={`group flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]/40 px-4 py-7 text-center transition-colors has-[:focus-visible]:border-[var(--accent-brand)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--accent-brand)]/25 ${
+            className={`group relative flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]/40 px-4 py-7 text-center transition-colors has-[:focus-visible]:border-[var(--accent-brand)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--accent-brand)]/25 ${
               uploading ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
             }`}
           >
             <input
               type="file"
+              aria-label="选择升级包文件"
               accept=".tar.gz,.tgz,application/gzip"
               disabled={uploading}
               onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-              className="sr-only"
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
             />
             <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <Upload className="h-4.5 w-4.5" />
@@ -294,7 +297,7 @@ export function VersionsTab() {
               选择升级包文件
             </span>
             <span className="text-[11px] text-[var(--text-muted)]">
-              支持 .tar.gz / .tgz，单包最大 256 MB
+              可拖入 .tar.gz / .tgz，单包最大 256 MB
             </span>
           </label>
           {uploadFile && (
