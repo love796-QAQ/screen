@@ -55,3 +55,17 @@ jobs:
       - name: Check built HTML against Go server assets
         working-directory: frontend
         run: node scripts/check-web-sync.mjs
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install installer test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb dbus-x11
+      - name: Run installer, PXE and settings unit tests
+        run: python3 -m unittest discover -s iso-build/tests -p 'test_*.py'
+      - name: Run server backup script test
+        run: python3 server-go/tests/test_backup_script.py
+      - name: Byte-compile Python helper scripts
+        run: python3 -m py_compile agent/screen-maintenance.py agent/test_screen_maintenance.py

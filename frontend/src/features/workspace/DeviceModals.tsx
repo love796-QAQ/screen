@@ -291,6 +291,14 @@ export function AddFixedDeviceDialog({
       setError('请填写设备名称与 IP 地址');
       return;
     }
+    if (sshEnabled) {
+      const hasCredential =
+        sshAuthType === 'password' ? Boolean(sshPassword) : Boolean(sshPrivateKey.trim());
+      if (!sshUsername.trim() || !hasCredential) {
+        setError('启用 SSH 时请填写用户名以及密码或私钥');
+        return;
+      }
+    }
     setSaving(true);
     setError('');
     try {
@@ -400,11 +408,11 @@ export function AddFixedDeviceDialog({
                 </Select>
               </Field>
               {sshAuthType === 'password' ? (
-                <Field label="密码（可选）">
+                <Field label="密码">
                   <Input type="password" autoComplete="new-password" value={sshPassword} onChange={(e) => setSshPassword(e.target.value)} />
                 </Field>
               ) : (
-                <Field label="私钥内容（可选）">
+                <Field label="私钥内容">
                   <Textarea value={sshPrivateKey} onChange={(e) => setSshPrivateKey(e.target.value)} className="tabular-mono text-xs" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
                 </Field>
               )}
@@ -556,6 +564,11 @@ export function ServiceSSHSettingsDialog({
     kind === 'gateway'
       ? `/api/v1/gateways/${encodeURIComponent(targetId || '')}`
       : `/api/v1/devices/${encodeURIComponent(targetId || '')}`;
+  // Only the displayed device fields matter; using the object itself as an
+  // effect dependency would reload and clear the form on every org refresh.
+  const deviceKey = device
+    ? [device.id, device.webEnabled, device.webProtocol, device.webPort, device.sshEnabled, device.sshPort].join('|')
+    : '';
 
   React.useEffect(() => {
     if (!open || !targetId) {
@@ -568,6 +581,12 @@ export function ServiceSSHSettingsDialog({
     setError('');
     setPassword('');
     setPrivateKey('');
+    setIdentityId('');
+    setMode('identity');
+    setUsername('root');
+    setAuthType('password');
+    setTrustState(null);
+    setIdentities([]);
     if (kind === 'device' && device) {
       setWebEnabled(device.webEnabled !== false);
       setWebProtocol((device.webProtocol === 'https' ? 'https' : 'http'));
@@ -612,7 +631,8 @@ export function ServiceSSHSettingsDialog({
     return () => {
       active = false;
     };
-  }, [open, targetId, kind, device, organizationId, basePath]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, targetId, kind, deviceKey, organizationId, basePath]);
 
   const handleCheckHostTrust = async () => {
     if (!targetId) return;
@@ -645,7 +665,7 @@ export function ServiceSSHSettingsDialog({
       if (kind === 'gateway') {
         await apiJSON(`${basePath}/ssh-settings`, {
           method: 'PUT',
-          json: { port: Number(sshPort) || 22, ...sshCred },
+          json: { port: 22, ...sshCred },
         });
       } else {
         await apiJSON(`${basePath}/service-settings`, {
@@ -730,8 +750,16 @@ export function ServiceSSHSettingsDialog({
               {(kind === 'gateway' || sshEnabled) && (
                 <div className={cn('space-y-3', kind === 'device' && 'pl-6')}>
                   <div className="grid grid-cols-2 gap-3">
-                    <Field label="SSH 端口">
-                      <Input type="number" min={1} max={65535} value={sshPort} onChange={(e) => setSshPort(e.target.value)} className="tabular-mono" />
+                    <Field label={kind === 'gateway' ? 'SSH 端口（网关固定 22）' : 'SSH 端口'}>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={kind === 'gateway' ? '22' : sshPort}
+                        onChange={(e) => setSshPort(e.target.value)}
+                        disabled={kind === 'gateway'}
+                        className="tabular-mono"
+                      />
                     </Field>
                     <Field label="凭据来源">
                       <Select value={mode} onChange={(e) => setMode(e.target.value as 'identity' | 'direct')}>
@@ -1136,32 +1164,49 @@ export function DiagnosticDialog({
   const [termInfo, setTermInfo] = React.useState<GatewayTerminalInfo | null>(null);
   const [meshOnline, setMeshOnline] = React.useState<boolean | null>(null);
 
+  const diagGatewayId = gateway?.gatewayId || '';
+  const diagGatewayLanIp = gateway?.lanIp?.split('/')[0] || '';
+
+  // Reset user input only when the dialog opens or switches gateway. Background
+  // organization refreshes replace the gateway/mesh arrays and must not wipe
+  // the host, port or a completed diagnostic result.
   React.useEffect(() => {
-    if (!open || !gateway) return;
+    if (!open || !diagGatewayId) return;
     setResult(null);
     setError('');
     setTermInfo(null);
     setMeshOnline(null);
-    setHost(gateway.lanIp?.split('/')[0] || '');
+    setHost(diagGatewayLanIp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, diagGatewayId]);
 
+  React.useEffect(() => {
+    if (!open || !gateway) return;
+    let active = true;
     const online = gateway.status === 'online' || Boolean(gateway.connected);
     if (online) {
       apiJSON<GatewayTerminalInfo>(
         `/api/v1/terminal-config/${encodeURIComponent(gateway.gatewayId)}/api/v1/terminal/info`,
         { timeoutMs: 35_000 },
       )
-        .then(setTermInfo)
+        .then((info) => {
+          if (active) setTermInfo(info);
+        })
         .catch(() => {});
     }
     const meshAddr = resolveMeshDestination(gateway.gatewayId, '', 0, meshClients, gateways);
     if (meshAddr && isPlatformAdmin) {
       apiJSON<{ nodes?: HeadscaleNode[] }>('/api/v1/admin/headscale/nodes')
         .then((res) => {
+          if (!active) return;
           const matched = (res.nodes || []).find((n) => n.ipAddresses?.includes(meshAddr));
           if (matched) setMeshOnline(Boolean(matched.online));
         })
         .catch(() => {});
     }
+    return () => {
+      active = false;
+    };
   }, [open, gateway, isPlatformAdmin, meshClients, gateways]);
 
   const handleRun = async (e: React.FormEvent) => {

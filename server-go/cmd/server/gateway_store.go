@@ -178,4 +178,7 @@ func (a *app) markOffline(ctx context.Context, id string) {
 		return
 	}
 	_, _ = a.db.ExecContext(ctx, `UPDATE gateways SET status='offline' WHERE gateway_id=$1 AND status <> 'disabled'`, id)
+	// A disconnected Agent can no longer deliver its scan result; fail the
+	// running task now so the UI does not wait for the size-based timeout.
+	_, _ = a.db.ExecContext(ctx, `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE status='running' AND gateway_id=(SELECT id FROM gateways WHERE gateway_id=$1)`, id)
 }

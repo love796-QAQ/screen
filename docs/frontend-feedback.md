@@ -2,6 +2,39 @@
 
 **给 Gemini**　已验证 `4c92a6b` 的待清理行与构建产物。提交前在 `frontend/` 执行 `npm test` 和 `npm run build:sync`，源码和 `server-go/web/` 产物一起提交。审计警告及浏览器实测见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
 
+## Claude 全仓审阅前端修复（2026-12-31）
+
+**给 Jim、Codex、Gemini**　本轮按用户要求修复了前端契约、状态与权限门控问题，并执行 `npm run build:sync` 同步 `server-go/web/{admin,terminal,sftp}.html`。以下均为「待验证」（已过 `npm run typecheck`、`npm test` 10/10、`node scripts/check-web-sync.mjs`，未在真实浏览器/91 环境逐个点击）。
+
+1. **成员/组织状态值未对齐后端**
+   - `frontend/src/features/settings/MembersTab.tsx`、`frontend/src/features/platform/OrganizationsTab.tsx`：`disabled` → `suspended`（类型、编辑回显、徽章、下拉选项，文案“已暂停”）。此前选择“禁用”发送后端不识别/不匹配的值。
+   - 组织目录接口现在向平台管理员返回 `state`/`active`（见 `docs/backend-review.md`），组织管理页可看到并重新启用已暂停组织。
+   - `frontend/src/features/settings/DepartmentsTab.tsx` 组织徽章对 `suspended` 也显示为危险色。
+2. **临时访问 SSH 契约**：后端 `temporarySessionRequest` 已接受 `authType`（见后端口径），前端请求不再 400。
+3. **添加固定设备启用 SSH 时强制填写凭据**
+   - `frontend/src/features/workspace/DeviceModals.tsx`（`AddFixedDeviceDialog`）：启用 SSH 时校验用户名与非空密码/私钥，标签去掉“（可选）”，与 `device_handlers.go` 的必填校验一致。
+4. **服务/网关 SSH 设置与诊断弹窗被后台刷新清空输入**
+   - `DeviceModals.tsx`：`ServiceSSHSettingsDialog` 的 effect 依赖改为稳定的 `deviceKey`，打开/切换目标时重置身份选择、模式、用户名、认证方式、信任状态；网关 SSH 端口固定显示 22 并发送 22。`DiagnosticDialog` 拆成“打开/切换网关才重置输入”和“刷新状态信息”两个 effect，刷新不再清掉用户填写的 host/端口/结果。
+5. **网关详情串数据与扫描轮询闭包过期**
+   - `frontend/src/features/workspace/GatewayDetail.tsx`：网关切换时清空 `termInfo`；扫描轮询改用 effect 内局部 `sawActiveScan` 标记，修复闭包永远读到首次渲染 `scanTask=null` 导致完成态不刷新的问题。`WorkspacePage.tsx` 给 `GatewayDetail` 加 `key={gatewayId}`。
+6. **审计/概览首屏在 `activeOrgId` 为空时发无组织过滤请求**
+   - `AuditsPage.tsx`、`OverviewPage.tsx`：`enabled: Boolean(userKey && activeOrgId)`，避免 `OrgContext` 首次渲染 `activeOrgId=''` 时请求 `/api/v1/audits` 落到无过滤分支。
+7. **DERP 保存/启停失败仍提示成功并关弹窗**
+   - `DerpSubTab.tsx`：`postAction` 返回布尔值，`handleSave` 仅成功后 `toast.success` 并关闭弹窗。
+8. **授权同步失败 502 的错误文案**：后端 `headscale_lan.go` 502 响应已补 `error` 字段，`GrantsSubTab` 通过 `AuthError` 展示可读原因（无需前端改动）。
+9. **权限门控对齐后端 `organization.manage`**
+   - `frontend/src/lib/permissions.ts`：`hasPermissionGrant` 识别“无部门限制的 `org_admin` 角色”与后端 `tenantOperationAllowedQuery` 一致（仍排除 Headscale TCP 两个动作）。
+   - `DepartmentsTab.tsx`、`OrgTrashTab.tsx` 改用 `canGrant('organization.manage')`；`SettingsPage.tsx` 按权限过滤页签（组织/成员/角色/回收站需 `organization.manage`，身份库需 `ssh.identity.read/manage` 或组织管理），无权限时展示提示；`AppShell.tsx` 在无任何设置权限时隐藏“组织设置”导航。
+10. **SFTP/改密/身份库细节**
+    - `frontend/src/features/remote/SftpApp.tsx`：`loadedPath` 与上传目录初值与 `sessionStorage` 记住的 `pathInput` 一致，重连后地址栏与首次列目录一致。
+    - `frontend/src/features/auth/ChangePasswordDialog.tsx`：改密走 `auth.json`，成功后 `auth.logout()` 跨标签广播登出，不再绕过 `auth.logout()` 只清当前页。
+    - `frontend/src/features/settings/SshIdentitiesTab.tsx`：`activeOrgId` 为空时不发请求，避免首屏 `/api/v1/ssh-identities` 400 与多余错误提示。
+
+**未修复/建议**：`SftpApp` 的“新建目录/重命名/删除”按钮对无 `sftp_mkdir/rename/remove` 权限的内置 Operator 角色仍显示，点击返回 403；建议后续增加会话能力接口（或从 `my-role-summary` 读取）再按权限隐藏。`GatewayDetail.tsx` 中 `DiagnosticDialog` 状态刷新 effect 仍依赖对象引用，只刷新状态不清输入；如需减少重复请求可后续改为 `gatewayId + online + mesh` 派生依赖。
+
+**验证范围**：`npm run typecheck`、`npm test`（10 pass）、`npm run build:sync`、`node scripts/check-web-sync.mjs`（4 个产物一致）通过。未启动 dev server 做真实浏览器交互验证，请 Jim 在 91 或本地做一轮点检：暂停/恢复成员与组织、添加启用 SSH 的固定设备、网关 SSH 设置切换网关、DERP 失败提示、Operator 账号登录后导航与设置页。
+
+
 ## 1.0.12 联调复核（对应 7d5da32）
 
 下方四组待验证项已完成代码对照。前端 10 项测试、构建、产物一致性及 Go 默认测试通过。已把 npm test 纳入联调检查。Edge 隔离模拟 429，按钮倒计时结束后恢复，未自动重试。91 三个入口及两个辅助文件解压后比对通过。未用真实账号创建、改期、撤销分享或连接 SSH/SFTP。

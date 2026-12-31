@@ -108,6 +108,26 @@ func managementPage(path string) http.HandlerFunc {
 	}
 }
 
+// managementWriteOriginGuard rejects cross-origin state changes on the
+// management API. Browsers attach Origin to non-GET fetch and form requests;
+// non-browser clients (CLI tools, the Gateway Agent, tests) omit it and stay
+// compatible. This blocks classic CSRF and cross-origin device subdomains.
+func managementWriteOriginGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "cross-origin request denied", http.StatusForbidden)
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && origin != requestScheme(r)+"://"+r.Host {
+				http.Error(w, "cross-origin request denied", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func managementQueryError(w http.ResponseWriter, err error) {
 	var dbErr interface{ SQLState() string }
 	if errors.As(err, &dbErr) {

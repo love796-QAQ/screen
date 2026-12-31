@@ -1,5 +1,55 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Claude 全仓审阅：Agent、安装脚本与发布链路修复（2026-12-31）
+
+**给 Codex、Gemini**　本轮在用户确认三项“简化操作取舍”保持现状的前提下，修复了 Agent 终端控制、在线安装脚本、PXE/离线封装与备份脚本中可安全落地的问题。CI 相关修复见 [后端、CI 与测试交叉审查建议](backend-review.md) 的 Claude 小节。
+
+### 一、已修复
+
+1. **升级上传期间长时间持有更新互斥锁，且失败残留 `request.json`**
+   - 位置：`agent/cmd/terminal-control/updates.go`、`update_upload.go`。
+   - 修复：`upload` 分支不再在读取 256 MiB 请求体前获取 `updateControl`；先把请求体写入临时文件（`http.NewResponseController` 设置 10 分钟读截止时间，避免慢客户端长期占用），再在锁内复查 `updateBusy`、写 `request.json`、启动 `screen-update.service` 并登记 pending。`updateStarter()` 失败时删除已写入的 `request.json`。状态查询与其它更新操作在慢上传期间不再被阻塞。
+2. **输入幂等表只增不删**
+   - 位置：`agent/cmd/terminal-control/handlers.go`：`inputRequests` 在持 `inputLock` 时按 10 分钟保留期清理过期项，防止服务长期运行时内存增长。
+3. **在线安装脚本与 ISO 资产漂移**
+   - 位置：`install-screen.sh`。
+   - 修复：删除过期的内嵌 `screen-kiosk-session`（缺 `screen-display-mode`/缩放/locale 处理）和内嵌 openbox 配置，改为安装 `iso-build/assets/` 的同一份 `screen-kiosk-session`、`screen-display-mode`、`screen-type`、`screen-validate-url`、`close-config-on-browser-focus`、`openbox-rc.xml`、`xorg-kiosk.conf`；systemd 单元补齐 `Conflicts=getty@tty1.service`、中文 locale 环境变量、`ExecStop` 停止 xinit 与 `TimeoutStopSec=15`；依赖补 `zenity unclutter-xfixes wmctrl x11vnc locales`（与 `kiosk.list.chroot` 对齐）。
+4. **PXE 仓库内 `grub.cfg` 过期且构建不生成**
+   - 位置：`pxe-build/build-pxe.sh`、`pxe-build/grub.cfg`、`iso-build/check-output-path.py`、`docs/BUILD-AND-RELEASE.md`、`pxe-build/README.md`。
+   - 修复：`build-pxe.sh` 按本次 `screen_version` 与 `kiosk.url` 生成 `grub.cfg`（使用 `${net_default_server}`，不写死 IP/旧域名），并纳入 `SHA256SUMS` 与输出白名单；仓库模板去掉写死的 `bucea` 网址与 `v1.0.0`。文档文件数 7→8 并说明直接复制生成的 `grub.cfg`。`check-output-path.py` 的 pxe 白名单加 `grub.cfg`（兼容既有输出目录中不存在的旧文件）。
+5. **`manual-package.sh` 复用已有 ROOTFS 时只刷新两个文件**
+   - 修复：改为把 `$BUILD/config/includes.chroot/.` 全量同步进 `ROOTFS`（脚本、服务、Agent 二进制、`/etc` 默认值），再刷新 `/home/screen/.config/openbox/rc.xml`，避免复用 chroot 时新旧脚本混版。
+6. **`offline-kit/repack-url.sh` 校验过弱、依赖 cwd、任意路径清理**
+   - 修复：按 `screen-validate-url` 同等规则检查 URL（http/https、非空主机、拒绝空白/控制字符），输出必须 `.iso` 且不得为符号链接/目录，`stage` 基于脚本目录定位。
+7. **备份脚本缺 `.env`（含 `SSH_SECRET_KEY`）、目录权限与半成品**
+   - 位置：`server-go/backup.sh`、`server-go/BACKUP-RESTORE.md`。
+   - 修复：`umask 077`；先在 `$OUT.partial-$$` 临时目录写入并校验 dump 非空，成功后整体改名；存在 `$ROOT/.env` 时以 0600 一并备份，并在恢复文档说明同一 `SSH_SECRET_KEY` 才能解密已保存的 SSH 凭据。
+8. **`deploy-offline.sh` 通过 argv 传 SSH 密钥**
+   - 修复：密钥校验改为环境变量传入（不出现在进程参数中）；`.env` 权限不是 600/400 时给出 warning。
+9. **脚本执行位**：`agent/build.sh`、`install-screen.sh`、`iso-build/build.sh`、`iso-build/manual-package.sh`、`iso-build/verify-iso.sh`、`offline-kit/repack-url.sh`、`pxe-build/build-pxe.sh`、`server-go/backup.sh`、`server-go/build-offline-bundle.sh`、`server-go/deploy-offline.sh` 在 git 索引中改为 100755。
+10. **文档与行尾**：`docs/BUILD-AND-RELEASE.md` 更新 Go 版本要求（Agent 1.27.4、Server 1.23，说明 `GOTOOLCHAIN=auto` 会联网下载工具链）；`.gitattributes` 为 `pxe-build/grub.cfg` 增加 `text eol=lf`，避免 Windows 检出 CRLF 影响 GRUB 读取。
+
+### 二、明确忽略（用户确认的有意取舍，本次未修改）
+
+1. 固定 root 密码 `zyxkj1688` + `PermitRootLogin yes` + openssh-server，同时作为维护热点固定 PSK（`iso-build/assets/0100-kiosk-config.hook.chroot`、`kiosk.list.chroot`、`agent/screen-maintenance.py`）。
+2. 终端本地控制面 `:80` 无认证（`agent/cmd/terminal-control/main.go`），配合固定热点密码等同于对局域网开放。
+3. 无人值守擦盘的重装保护与安装目标各自计算（`iso-build/assets/auto-install`、`kiosk-install`）。
+
+### 三、未修复 / 建议
+
+1. **Agent 不认证服务端、允许明文 `ws://`**（`agent/cmd/agent/main.go`、`headscale_enrollment.go`、`internal/httpaddress/address.go`）：现网以 `http://<IP>:18080` 为主，强制 TLS 会破坏现有部署与测试。建议后续增加可选开关：TLS 连接下校验服务端证书/公钥固定或服务端签名，并把身份 ACK 中 `Bound`/`AllowedNetworks`/`HeadscaleURL` 的来源约束写入文档与迁移指南。
+2. **桌面 VNC 端口预留 TOCTOU**（`agent/cmd/terminal-control/desktop.go`）：预留端口关闭后再由 x11vnc 绑定，但连接后校验 `RFB ` banner 并使用随机一次性密码认证，被其它本地进程抢占时无法通过认证，风险可控，本次未改。
+3. **本地维护网络接口**（`network.go` 的 confirm token GET、`networkApply` 持锁执行 nmcli）属于已确认忽略的本地无认证控制面范畴，记录不修；如未来改变本地控制面认证策略，再同步收紧。
+4. **升级失败自动回滚**：`deploy-online.sh` / `deploy-offline.sh` 在 `up -d` 或健康检查失败时没有自动切回旧镜像；建议后续在部署脚本保存上一镜像并在失败时回滚。
+5. **离线/TLS Compose 的固定 `remote_ops:remote_ops`**：`test_offline_bundle.py` 明确断言该值且老卷按旧密码初始化，改动需要迁移方案，保持现状（与后端小节一致）。
+
+### 四、验证范围与未验证范围
+
+- `agent`：`go build ./...`、`go vet ./...` 通过；`go test -count=1 ./cmd/agent` 通过；`cmd/terminal-control` 的更新上传/输入/远程相关用例在本机通过。`cmd/terminal-control` 的 `TestDesktopPasswordFileIsPrivateAndCompatible` 与 `internal/updates` 的 4 个用例为 Linux 专用，在 Windows 失败，需 Linux/CI 复测。
+- 脚本：`sh -n`/`bash -n` 校验通过；`offline-kit/repack-url.sh` 已手测非法 URL 与非法输出路径拒绝；`iso-build/tests` 中 `test_release_versions`、`test_pxe_source`、`test_screen_url` 与 `server-go/tests/test_backup_script.py` 通过（其余 iso-build 测试依赖 Linux/GTK/Xvfb，见 backend 小节）。
+- 未在 Debian 13 上实际执行 `install-screen.sh`、`iso-build/build.sh`、`manual-package.sh`、`build-pxe.sh` 与 PXE/UEFI 启动，未在实机验证在线安装后的 kiosk 会话与 PXE 生成的 `grub.cfg`。建议 Gemini/Codex 下一次 Debian 13 构建时优先验证：`install-screen.sh` 新资产与 systemd 单元、`build-pxe.sh` 产出的 `grub.cfg` 内容与 `SHA256SUMS`、`manual-package.sh` 复用 ROOTFS 的资产一致性。
+
+
 ## Headscale 交叉复核 be134c1
 
 **Gemini 与 Codex 已完成至 `0ba68fe` 的交叉复核闭环，无阻断项。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..0ba68fe`。最新结论见下方 [Gemini 确认 0ba68fe](#gemini-确认-2a779b00ba68fe-无阻断项)。

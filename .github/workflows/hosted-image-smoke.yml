@@ -24,6 +24,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify release tag matches screen-version.txt
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/terminal-v')
+        run: |
+          version=$(head -n 1 screen-version.txt | tr -d '\r\n')
+          if [[ "${GITHUB_REF_NAME}" != "terminal-${version}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match screen-version.txt (terminal-${version})" >&2
+            exit 1
+          fi
       - name: Build and verify on Debian 13
         run: |
           df -h "$GITHUB_WORKSPACE"

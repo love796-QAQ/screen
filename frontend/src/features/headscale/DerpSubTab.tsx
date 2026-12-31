@@ -86,6 +86,7 @@ export function DerpSubTab() {
       } else if (payload.action !== 'enable') {
         setChecks(new Map());
       }
+      return true;
     } catch (err) {
       if (isProbe && typeof payload.id === 'number') {
         setChecks((prev) => {
@@ -95,6 +96,7 @@ export function DerpSubTab() {
         });
       }
       toast.error(getErrorMessage(err, '中继操作失败'));
+      return false;
     }
   };
 
@@ -138,7 +140,7 @@ export function DerpSubTab() {
     }
     setSaving(true);
     try {
-      await postAction({
+      const ok = await postAction({
         action: 'save',
         regions: [
           {
@@ -150,8 +152,10 @@ export function DerpSubTab() {
           },
         ],
       });
-      toast.success('外部中继已保存');
-      setModal(null);
+      if (ok) {
+        toast.success('外部中继已保存');
+        setModal(null);
+      }
     } finally {
       setSaving(false);
     }

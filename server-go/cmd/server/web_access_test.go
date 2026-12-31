@@ -83,7 +83,7 @@ func TestTLSUpgradeIsBoundToCurrentProxyPathAndDevice(t *testing.T) {
 	if got, ok := validTLSUpgradeReturn(origin, good); !ok || got != good {
 		t.Fatalf("valid return = %q, %v", got, ok)
 	}
-	for _, bad := range []string{"https://evil.example/", "/admin", "/__remote_ops/web/other/", "//evil.example/"} {
+	for _, bad := range []string{"https://evil.example/", "/admin", "/__remote_ops/web/other/", "//evil.example/", "/\\evil.example/", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/../../admin", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/..", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/x\r\nSet-Cookie: a=b"} {
 		if _, ok := validTLSUpgradeReturn(origin, bad); ok {
 			t.Fatalf("accepted unsafe return %q", bad)
 		}

@@ -16,6 +16,18 @@ export function hasPermissionGrant(
   if (isPlatformAdmin || summary?.platformAdmin) return true;
   if (!summary) return false;
 
+  // The backend lets an unrestricted org_admin (accessDepartmentIds=null) act
+  // as organization administrator without explicit permission rows, except for
+  // the Headscale TCP grants reserved to platform administration.
+  if (
+    summary.accessDepartmentIds == null &&
+    (summary.roles || []).some((role) => role.systemKey === 'org_admin') &&
+    action !== 'gateway.headscale_tcp' &&
+    action !== 'device.headscale_tcp'
+  ) {
+    return true;
+  }
+
   const noDepartmentAccess =
     Array.isArray(summary.accessDepartmentIds) && summary.accessDepartmentIds.length === 0;
 

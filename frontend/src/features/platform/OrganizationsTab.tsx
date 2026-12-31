@@ -16,7 +16,7 @@ export function OrganizationsTab() {
 
   const [modal, setModal] = React.useState<{ mode: 'create' | 'edit'; org?: Organization } | null>(null);
   const [name, setName] = React.useState('');
-  const [state, setState] = React.useState<'active' | 'disabled'>('active');
+  const [state, setState] = React.useState<'active' | 'suspended'>('active');
   const [saving, setSaving] = React.useState(false);
 
   const [deleteTarget, setDeleteTarget] = React.useState<Organization | null>(null);
@@ -30,7 +30,7 @@ export function OrganizationsTab() {
 
   const openEdit = (org: Organization) => {
     setName(org.name);
-    setState(org.state === 'disabled' ? 'disabled' : 'active');
+    setState(org.state === 'suspended' ? 'suspended' : 'active');
     setModal({ mode: 'edit', org });
   };
 
@@ -102,7 +102,7 @@ export function OrganizationsTab() {
                     <Building2 className="h-4 w-4 text-blue-500 shrink-0" />
                     <span className="text-sm font-semibold text-[var(--text-primary)] break-words">{org.name}</span>
                   </div>
-                  <Badge tone={org.state === 'disabled' ? 'danger' : 'success'} dot>
+                  <Badge tone={org.state === 'suspended' ? 'danger' : 'success'} dot>
                     {STATE_LABELS[org.state || 'active'] || '正常'}
                   </Badge>
                 </div>
@@ -158,9 +158,9 @@ export function OrganizationsTab() {
           </Field>
           {modal?.mode === 'edit' && (
             <Field label="状态">
-              <Select value={state} onChange={(e) => setState(e.target.value as 'active' | 'disabled')}>
+              <Select value={state} onChange={(e) => setState(e.target.value as 'active' | 'suspended')}>
                 <option value="active">正常</option>
-                <option value="disabled">已禁用</option>
+                <option value="suspended">已暂停</option>
               </Select>
             </Field>
           )}

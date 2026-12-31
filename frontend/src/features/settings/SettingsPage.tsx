@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { FolderTree, KeyRound, Shield, Trash2, Users } from 'lucide-react';
 import { Tabs, type TabItem } from '@/components/ui/Tabs';
+import { Card } from '@/components/ui/Primitives';
 import { useOrg } from '@/context/OrgContext';
 import { SETTINGS_TABS, type SettingsTab, writeHashRoute } from '@/lib/router';
 import { DepartmentsTab } from './DepartmentsTab';
@@ -18,7 +19,17 @@ const TAB_ITEMS: TabItem<SettingsTab>[] = [
 ];
 
 export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
-  const { activeOrgId } = useOrg();
+  const { activeOrgId, canGrant } = useOrg();
+  const canManageOrg = canGrant('organization.manage');
+  const canReadIdentities = canGrant('ssh.identity.read') || canGrant('ssh.identity.manage');
+  const visibleTabs = React.useMemo(
+    () =>
+      TAB_ITEMS.filter((item) => {
+        if (item.key === 'identities') return canManageOrg || canReadIdentities;
+        return canManageOrg;
+      }),
+    [canManageOrg, canReadIdentities],
+  );
   const [tab, setTab] = React.useState<SettingsTab>(() =>
     initialTab && SETTINGS_TABS.includes(initialTab as SettingsTab) ? (initialTab as SettingsTab) : 'organization',
   );
@@ -30,12 +41,28 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
   }, [initialTab]);
 
   React.useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((item) => item.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
+  React.useEffect(() => {
     writeHashRoute('settings', { tab, org: activeOrgId || undefined }, true);
   }, [tab, activeOrgId]);
 
+  if (visibleTabs.length === 0) {
+    return (
+      <div className="mx-auto max-w-[1440px]">
+        <Card>
+          <p className="px-5 py-8 text-center text-xs text-[var(--text-muted)]">当前角色没有组织管理权限。</p>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-[1440px] space-y-5">
-      <Tabs items={TAB_ITEMS} value={tab} onChange={setTab} />
+      <Tabs items={visibleTabs} value={tab} onChange={setTab} />
       {tab === 'organization' && <DepartmentsTab />}
       {tab === 'members' && <MembersTab />}
       {tab === 'roles' && <RolesTab />}

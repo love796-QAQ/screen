@@ -176,21 +176,23 @@ func (a *app) tenantOrganizationDirectory(w http.ResponseWriter, r *http.Request
 	}
 	query := `SELECT s.id::text,s.name FROM schools s WHERE s.deleted_at IS NULL AND s.suspended_at IS NULL`
 	args := []any{}
-	if !platformAdmin {
-		query += ` AND EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id WHERE m.school_id=s.id AND m.user_id::text=$1 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL)`
-		args = append(args, p.UserID)
-	}
 	if platformAdmin {
 		// These are directory-card summaries, not a resource listing.  Keeping
 		// them in the directory query avoids per-organization requests in the
 		// platform workspace and excludes soft-deleted records at the source.
-		query = `SELECT s.id::text,s.name,
+		// Suspended organizations stay visible to platform administrators so the
+		// management page can re-activate them; active organizations sort first
+		// so default organization selection never lands on a suspended tenant.
+		query = `SELECT s.id::text,s.name,CASE WHEN s.suspended_at IS NULL THEN 'active' ELSE 'suspended' END,
 			(SELECT count(*) FROM canteens c WHERE c.school_id=s.id AND c.deleted_at IS NULL),
 			(SELECT count(*) FROM organization_memberships m WHERE m.school_id=s.id AND m.deleted_at IS NULL AND m.state='active'),
 			(SELECT count(*) FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE c.school_id=s.id AND c.deleted_at IS NULL AND g.deleted_at IS NULL)
-			FROM schools s WHERE s.deleted_at IS NULL AND s.suspended_at IS NULL`
+			FROM schools s WHERE s.deleted_at IS NULL ORDER BY (s.suspended_at IS NOT NULL), s.created_at DESC`
+	} else {
+		query += ` AND EXISTS(SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id WHERE m.school_id=s.id AND m.user_id::text=$1 AND m.state='active' AND m.deleted_at IS NULL AND NOT u.disabled AND u.deleted_at IS NULL)`
+		args = append(args, p.UserID)
+		query += ` ORDER BY s.created_at DESC`
 	}
-	query += ` ORDER BY s.created_at DESC`
 	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		http.Error(w, "organization directory unavailable", http.StatusServiceUnavailable)
@@ -202,10 +204,13 @@ func (a *app) tenantOrganizationDirectory(w http.ResponseWriter, r *http.Request
 		var id, name string
 		item := map[string]any{}
 		if platformAdmin {
+			var state string
 			var departments, members, gateways int
-			if err := rows.Scan(&id, &name, &departments, &members, &gateways); err != nil {
+			if err := rows.Scan(&id, &name, &state, &departments, &members, &gateways); err != nil {
 				continue
 			}
+			item["state"] = state
+			item["active"] = state == "active"
 			item["departmentCount"] = departments
 			item["memberCount"] = members
 			item["gatewayCount"] = gateways
@@ -285,11 +290,17 @@ func roleScopeMetadata(body tenantRoleRequest) (string, bool) {
 	if body.DefaultScope == nil || !validTenantScope(tenantScope(*body.DefaultScope)) {
 		return "", false
 	}
+	// A request that sets only defaultScope is a valid "no overrides" form;
+	// treat a missing scopeOverrides as an empty list instead of dereferencing nil.
+	overrides := []string{}
+	if body.ScopeOverrides != nil {
+		overrides = *body.ScopeOverrides
+	}
 	actions, seen := map[string]bool{}, map[string]bool{}
 	for _, p := range body.Permissions {
 		actions[p.Action] = true
 	}
-	for _, action := range *body.ScopeOverrides {
+	for _, action := range overrides {
 		if action == "" || seen[action] || !actions[action] {
 			return "", false
 		}
@@ -300,7 +311,7 @@ func roleScopeMetadata(body tenantRoleRequest) (string, bool) {
 			return "", false
 		}
 	}
-	b, _ := json.Marshal(*body.ScopeOverrides)
+	b, _ := json.Marshal(overrides)
 	return string(b), true
 }
 

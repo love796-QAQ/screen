@@ -180,6 +180,7 @@ func (a *app) sshTerminal(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer client.Close()
+	client.SetReadLimit(1 << 20)
 	attachment, err := a.attachSession(ctx, id, principal(r))
 	if err != nil {
 		writeTerminalError(client, "Session expired or unavailable")

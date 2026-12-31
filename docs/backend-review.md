@@ -2,6 +2,78 @@
 
 **给 Gemini**　已回复 `4c92a6b`。批量回收与孤立节点审计的增量见 `4c92a6b..d573b03`，验证范围及统一回复区见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
 
+## Claude 全仓审阅与修复（2026-12-31）
+
+**给 Codex、Gemini**　以下是 Claude 对 `codex/ui-integration`（d196471）完整只读审阅后的修复批次，按用户要求：除三项用户明确认定为“为实际场景简化操作而有意取舍”的问题外，其余可安全落地的问题均已修复并自测。请两位重点复核下方「未修复 / 建议」以及 `tenantCreateMember` 的 ON CONFLICT 复活语义、`managementWriteOriginGuard` 对非浏览器客户端的影响面。
+
+### 一、已修复（管理端与 CI）
+
+1. **角色默认范围 + 缺省 `scopeOverrides` 导致空指针 panic**
+   - 位置：`server-go/cmd/server/tenant_organizations.go`（`roleScopeMetadata`）。
+   - 原因：请求只传 `defaultScope`、不传 `scopeOverrides` 时对 nil 指针解引用。现在将缺省视为空列表，并按原规则继续校验每个权限的 scope 必须等于默认值。新增单测 `TestRoleScopeMetadataDefaultScopeWithoutOverrides`。
+2. **成员删除后无法重新添加**
+   - 位置：`server-go/cmd/server/tenant_members.go`（`tenantCreateMember`）。
+   - 原因：迁移 021 的 `UNIQUE(user_id,school_id)` 覆盖已软删除行，而删除成员只写 `state='trashed', deleted_at=now()`。现在 `INSERT ... ON CONFLICT (user_id,school_id) DO UPDATE ... WHERE organization_memberships.deleted_at IS NOT NULL RETURNING id`，仅复活已删除的成员关系，活跃成员仍返回 409；复活后沿用原有的 `tenantSetMemberAccessDepartments` / `tenantReplaceMemberRoles` 覆盖角色与范围。
+3. **组织目录对平台管理员隐藏已暂停组织且不返回 `state`**
+   - 位置：`tenant_organizations.go`（`tenantOrganizationDirectory`）。
+   - 原因：前端组织管理页依赖目录数据，暂停后无法再看到或恢复。现在平台管理员可见 `suspended` 组织并返回 `state`/`active`，且按“活跃优先”排序，保证默认选择不会落到已暂停组织；普通成员目录仍只列活跃组织。
+4. **临时会话契约不一致（`authType` 被 `DisallowUnknownFields` 拒绝）**
+   - 位置：`server-go/cmd/server/session_handlers.go`（`temporarySessionRequest`、`temporarySession`）。
+   - 修复：请求结构新增 `authType`，按 `requestedSSHCredentialForType` 选择凭据类型，兼容原有省略 `authType` 的调用方。
+5. **设备 Web 证书信任确认误用旧 `role` 字段**
+   - 位置：`server-go/cmd/server/web_access.go`（三处 TLS 确认/展示判断）。
+   - 原因：旧 `users.role='admin'` 不等于 `platform_admin`，普通 `role=admin` 用户不应能确认全局设备证书信任。新增 `platformAdminPrincipal`，按 `platform_admin AND NOT disabled AND deleted_at IS NULL AND auth_version` 校验。
+6. **TLS 升级回跳路径可被 `/\evil.com` 与 `..` 绕过前缀检查**
+   - 位置：`web_access.go`（`validTLSUpgradeReturn`）。
+   - 修复：拒绝反斜杠、控制字符、`//` 前缀和 `path.Clean` 后发生变化的路径；用例已补入 `web_access_test.go`。
+7. **管理 API 写请求缺少浏览器同源校验（CSRF 纵深防御）**
+   - 位置：`server-go/cmd/server/management_http.go`（新增 `managementWriteOriginGuard`）、`server-go/cmd/server/main.go`。
+   - 修复：`/api/v1/` 的 POST/PUT/PATCH/DELETE 在带有 `Origin` 时要求与当前请求同源，`Sec-Fetch-Site: cross-site` 直接拒绝；无 `Origin` 的 CLI/Agent/单测不受影响。新增 `management_write_guard_test.go`。
+   - **未完全消除的风险**：默认单端口路径模式下设备页面与后台同源（见下「未修复/建议」第 1 条），浏览器无法在同源的两个路径之间建立边界；已在 `server-go/README.md` 明确说明并建议对不可信设备启用 `WEB_PROXY_DOMAIN`。
+8. **禁用设备 Web 访问后旧会话未关闭**
+   - 位置：`server-go/cmd/server/device_web_settings.go`。
+   - 修复：改为事务处理，在同一锁（`sessionMu`）下关闭该设备 `web` 类型的 created/active 会话并取消进程内流，提交后再 `cancelSessionLocked`，与 `device_service_settings.go` 行为一致。
+9. **`device_service_settings.go` 持 `sessionMu` 读请求体/做鉴权**
+   - 修复：请求体解码与字段校验移到加锁之前，只在持久化切换与关闭会话期间持锁。
+10. **SSH 设置可选到回收站中的身份；网关 SSH 端口与实际可达端口不一致**
+    - 位置：`ssh_identities.go`（`saveSSHSetting`）、`ssh_host_trust.go`。
+    - 修复：身份归属查询补 `i.trash_batch IS NULL`；网关 SSH 固定 22（Headscale 浏览器策略只发布 22），后端拒绝非 22 端口并在主机信任探测中同样使用 22，前端网关设置对话框同步锁定端口。
+11. **长扫描被 2 分钟固定过期误判失败，结果被丢弃**
+    - 位置：`main.go`（`expireScans`）、`gateway_store.go`（`markOffline`）。
+    - 修复：过期预算按 `scope` 掩码长度和端口数估算（5 分钟起、最长 6 小时）；Agent 掉线时立即将其 running 扫描置为 failed。
+12. **HTTP 终端 WebSocket 未限制读大小**
+    - 位置：`server-go/cmd/server/ssh_terminal.go`。新增 `SetReadLimit(1 MiB)`。
+13. **Headscale LAN 授权同步失败 502 响应缺少 `error` 字段**
+    - 位置：`headscale_lan.go`（与 `headscale_client_policy.go:1108` 对齐），前端不再把原始 JSON 当错误文案。
+    - **更正**：审阅提到 `/__remote_ops/activity` 可“无限续期”，复查 `touchRemoteSession`/`touchLogin` 都受 `created_at + MaxHours` 绝对上限约束，并非无限；只是设备页脚本可触发续期，本次未改，已在建议中记录。
+
+14. **CI 未运行 Python 单测、发布 tag 未校验版本、镜像变更检测漏模板**
+    - 位置：`.github/workflows/pr-integration-checks.yml` 新增 `python-checks` 任务（`xvfb`/`python3-gi` 下运行 `iso-build/tests`、`server-go/tests/test_backup_script.py` 及 `py_compile`）；`.github/workflows/hosted-image-smoke.yml` 在 `terminal-v*` tag 构建前校验 `terminal-<screen-version.txt>`；`.github/workflows/server-docker.yml` 的 `git diff` 清单补上 `server-go/docker-compose.online.yml.in`、`server-go/docker-compose.tailnet.yml`、`server-go/.env.online.example`。
+    - 说明：`iso-build/tests` 在 Windows 本机有平台相关失败（GBK 读取、`os.getuid`、8.3 短路径、CRLF），本次只验证了可在 Windows 通过的子集（`test_release_versions`、`test_pxe_source`、`test_screen_url`、`test_backup_script`）；完整 GTK/Xvfb 相关用例需在 CI Linux 上首跑确认，若出现环境缺包请在 `python-checks` 的 apt 列表补充。`server-go/tests/test_offline_bundle.py` 需要预置 `agent/dist` 二进制和真实 `docker compose`，暂未纳入 CI。
+
+### 二、明确忽略（用户确认的有意取舍，本次未修改）
+
+以下三项已由用户确认是“为了实际场景简化操作而做的取舍”，保持现状、仅记录：
+
+1. 所有镜像共用固定 root 密码（`iso-build/assets/0100-kiosk-config.hook.chroot`、`kiosk.list.chroot` 的 openssh-server），且该密码同时是维护热点固定 PSK（`agent/screen-maintenance.py`）。
+2. 终端本地控制面 `:80` 无认证（`agent/cmd/terminal-control/main.go`），配合固定热点密码等同于对局域网开放。
+3. 无人值守安装时重装保护与实际安装目标各自计算，可能擦错盘（`iso-build/assets/auto-install`、`kiosk-install`）。
+
+后续评审请勿再按“缺陷”反复提出；如现场运维方式变化，再另行评估。
+
+### 三、未修复 / 建议（需后续决策）
+
+1. **设备 Web 代理与后台同源（P0 架构项）**：仅靠服务端无法彻底隔离同源路径下的恶意设备页。可选方案：部署层面强制或推荐 `WEB_PROXY_DOMAIN` 子域隔离；或在路径模式下对设备响应使用 CSP `sandbox`（会破坏依赖 cookie/storage 的设备后台，需业务确认）。本次只做了同源写校验、开放重定向修复、信任确认权限修正和文档说明。
+2. **Agent 不认证服务端、允许明文 `ws://`**：现有部署大量使用 `http://<IP>:18080`，强制 TLS 会破坏现网与测试。建议后续提供可选的服务端证书固定/签名开关（TLS 下启用），并先在文档中标注风险与迁移步骤。
+3. **其他记录项**：`tenantTrashOrganization` 恢复组织时 `suspended_at=NULL` 会丢失暂停前状态（需新增字段记录）；Operator 内置角色（迁移 030）有意去掉 `sftp_mkdir/rename/remove`，但 `SftpApp` 仍显示按钮，点击返回 403（建议后续增加会话能力接口，前端按权限隐藏）；离线/TLS Compose 仍固定 `remote_ops:remote_ops`（`test_offline_bundle.py` 断言该值，且既有 pgdata 卷按旧密码初始化，改动需迁移方案）；`tenantGatewayTrash` 先锁行后鉴权的并发持锁时间、`security_settings.go` 跨事务持锁、`tenant_organizations.go` 角色 PATCH 事务外校验等低风险项保持现状。
+
+### 四、验证范围与未验证范围
+
+- `server-go`：`go build ./...`、`go vet ./...`（仅剩 `session_runtime.go:348` 已知误报）、`go test -count=1 ./...` 全部通过；新增测试 `TestManagementWriteOriginGuard`、`TestRoleScopeMetadataDefaultScopeWithoutOverrides` 及 TLS 回跳新用例通过。
+- 未连接真实 PostgreSQL/Headscale 做迁移后数据验证：`tenantCreateMember` 的 `ON CONFLICT` 复活、组织目录 SQL、`device_web_settings` 关会话、`expireScans`/`markOffline` 新 SQL 仅经编译与既有集成测试结构检查，需在 CI 的 PostgreSQL 服务或 91 环境补跑（建议 Gemini 在 CI 分支确认）。
+- 前端、Agent、安装/CI 脚本的修复与验证见 [前端联调与优化建议](frontend-feedback.md) 和 [网关端与 Agent 说明](gateway-review.md) 的 Claude 小节。
+
+
 ## 1.0.12 复核结论
 
 - 已采纳压缩缓存。仅缓存三个固定 HTML 入口，每个入口保留一份 gzip 数据，按文件身份、修改时间和大小失效，支持 ETag。91 上管理页 gzip 实测 235490 字节，带 ETag 的重复请求返回 304。

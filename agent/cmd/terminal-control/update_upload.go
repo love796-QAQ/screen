@@ -9,7 +9,9 @@ import (
 	"time"
 )
 
-// Called with updateControl held, so uploads and other update requests serialize.
+// The request body is written to disk before updateControl is acquired; the
+// final busy check, request.json write and service start stay serialized with
+// every other update action.
 func uploadLocalUpdate(w http.ResponseWriter, r *http.Request) {
 	const limit = 256 << 20
 	if r.ContentLength > limit {
@@ -51,11 +53,18 @@ func uploadLocalUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, _ := json.Marshal(map[string]string{"id": id, "action": "import", "source": "local"})
+	updateControl.Lock()
+	defer updateControl.Unlock()
+	if updateBusy(updateState()) {
+		http.Error(w, "已有更新任务正在执行", 409)
+		return
+	}
 	if err = writeBytesAtomic(filepath.Join(updateDirectory, "request.json"), data, 0644); err != nil {
 		http.Error(w, "无法保存更新请求", 500)
 		return
 	}
 	if err = updateStarter(); err != nil {
+		_ = os.Remove(filepath.Join(updateDirectory, "request.json"))
 		http.Error(w, err.Error(), 503)
 		return
 	}

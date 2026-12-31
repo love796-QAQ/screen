@@ -40,6 +40,20 @@ const (
 var inputLock sync.Mutex
 var inputRequests sync.Map
 
+// inputRequests remembers handled Idempotency-Key values so retries do not
+// repeat keystrokes. Entries only need to outlive a client retry window; the
+// pruner keeps the map from growing for the lifetime of the service.
+const inputRequestRetention = 10 * time.Minute
+
+func pruneInputRequests(now time.Time) {
+	inputRequests.Range(func(key, value any) bool {
+		if at, ok := value.(time.Time); !ok || now.Sub(at) > inputRequestRetention {
+			inputRequests.Delete(key)
+		}
+		return true
+	})
+}
+
 func (s *service) installHandlers(mux *http.ServeMux, internal bool) {
 	installNetworkHandlers(mux, internal)
 	s.installUpdateHandlers(mux, internal)
@@ -529,6 +543,7 @@ func (s *service) input(w http.ResponseWriter, r *http.Request) {
 	}
 	inputLock.Lock()
 	defer inputLock.Unlock()
+	pruneInputRequests(time.Now())
 	remoteActionLock.Lock()
 	allowed := (!desktopActive.Load() || desktopInputOwner != "" && desktopInputOwner == req.Session) &&
 		(remoteStreamOwner == "" || remoteStreamOwner == req.Session) &&

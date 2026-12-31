@@ -28,11 +28,10 @@ export function SshIdentitiesTab() {
   const [saving, setSaving] = React.useState(false);
 
   const load = React.useCallback(async () => {
+    if (!activeOrgId) return;
     setLoading(true);
     try {
-      const url = activeOrgId
-        ? `/api/v1/ssh-identities?organizationId=${encodeURIComponent(activeOrgId)}`
-        : '/api/v1/ssh-identities';
+      const url = `/api/v1/ssh-identities?organizationId=${encodeURIComponent(activeOrgId)}`;
       const data = await apiJSON<SSHIdentity[] | { items?: SSHIdentity[] }>(url);
       setItems(unwrapList(data));
     } catch (err) {

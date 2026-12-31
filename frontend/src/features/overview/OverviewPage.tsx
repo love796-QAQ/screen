@@ -43,7 +43,7 @@ export function OverviewPage({
 
   const auditsQuery = useQuery({
     queryKey: ['org', userKey, activeOrgId, 'audits'],
-    enabled: Boolean(userKey),
+    enabled: Boolean(userKey && activeOrgId),
     queryFn: async ({ signal }) => {
       const url = activeOrgId
         ? `/api/v1/audits?organizationId=${encodeURIComponent(activeOrgId)}`

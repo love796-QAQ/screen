@@ -23,6 +23,7 @@ type sessionRequest struct {
 }
 type temporarySessionRequest struct {
 	Username       string `json:"username"`
+	AuthType       string `json:"authType"`
 	Password       string `json:"password"`
 	PrivateKey     string `json:"privateKey"`
 	Host           string `json:"host"`
@@ -380,7 +381,7 @@ func (a *app) temporarySession(w http.ResponseWriter, r *http.Request, gatewayID
 	var directType string
 	var directSealed []byte
 	if req.Type == "ssh" && sshIdentityID == "" {
-		kind, secret, valid := chooseSSHCredential(req.Username, req.Password, req.PrivateKey)
+		kind, secret, valid, _ := requestedSSHCredentialForType(req.Username, req.AuthType, req.Password, req.PrivateKey)
 		if !valid || a.sshCipher == nil {
 			http.Error(w, "provide username and a valid password or private key", 400)
 			return

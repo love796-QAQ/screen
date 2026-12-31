@@ -20,11 +20,6 @@ func (a *app) deviceServiceSettings(w http.ResponseWriter, r *http.Request, id s
 		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	// Session creation and in-process stream cancellation share sessionUses.
-	// Hold the same mutex used by the session handlers across the persisted
-	// transition so a just-created SSH stream cannot escape a disable request.
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
 	p := principal(r)
 	allowed, err := a.tenantDeviceAllowed(r.Context(), p.UserID, id, "device.settings.manage")
 	if err != nil {
@@ -51,6 +46,8 @@ func (a *app) deviceServiceSettings(w http.ResponseWriter, r *http.Request, id s
 			PrivateKey string `json:"privateKey"`
 		} `json:"ssh"`
 	}
+	// Read and validate the body before taking sessionMu so a slow upload
+	// cannot block every session start and cancel in the process.
 	if !decodeManagementJSON(w, r, &req) {
 		return
 	}
@@ -78,6 +75,11 @@ func (a *app) deviceServiceSettings(w http.ResponseWriter, r *http.Request, id s
 			return
 		}
 	}
+	// Session creation and in-process stream cancellation share sessionUses.
+	// Hold the same mutex used by the session handlers across the persisted
+	// transition so a just-created SSH stream cannot escape a disable request.
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		http.Error(w, "service settings unavailable", 503)

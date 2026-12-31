@@ -52,21 +52,24 @@ export function SftpApp() {
   const lastActivityRef = React.useRef(0);
   const loadGenRef = React.useRef(0);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const uploadFolderRef = React.useRef('/tmp');
 
   const [target, setTarget] = React.useState('SFTP');
   const [connState, setConnState] = React.useState<'connecting' | 'connected' | 'reconnecting' | 'stopped'>('connecting');
   const [connText, setConnText] = React.useState('正在连接…');
   const [notice, setNotice] = React.useState<{ tone: 'info' | 'error' | 'success'; text: string } | null>(null);
 
-  const [pathInput, setPathInput] = React.useState(() => {
+  const initialPath = (() => {
     try {
       return sessionStorage.getItem(storageKey) || '/tmp';
     } catch {
       return '/tmp';
     }
-  });
-  const [loadedPath, setLoadedPath] = React.useState('/tmp');
+  })();
+  const uploadFolderRef = React.useRef(initialPath);
+  const [pathInput, setPathInput] = React.useState(initialPath);
+  // Start from the remembered directory so the first listing matches the path
+  // shown in the address bar after a reconnect/reload.
+  const [loadedPath, setLoadedPath] = React.useState(initialPath);
   const [entries, setEntries] = React.useState<SftpEntry[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [busy, setBusy] = React.useState(false);

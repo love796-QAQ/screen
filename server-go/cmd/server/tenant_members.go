@@ -277,7 +277,13 @@ func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organiz
 		return false
 	}
 	var membershipID string
-	err = tx.QueryRowContext(r.Context(), `INSERT INTO organization_memberships(user_id,school_id,department_id,state,deleted_at) VALUES($1::uuid,$2::uuid,NULLIF($3,'')::uuid,'active',NULL) RETURNING id::text`, userID, organizationID, departmentID).Scan(&membershipID)
+	// (user_id, school_id) is unique across trashed rows too.  Revive a
+	// previously deleted membership so removing a member is reversible; an
+	// existing live membership still conflicts because the WHERE clause fails.
+	err = tx.QueryRowContext(r.Context(), `INSERT INTO organization_memberships(user_id,school_id,department_id,state,deleted_at) VALUES($1::uuid,$2::uuid,NULLIF($3,'')::uuid,'active',NULL)
+		ON CONFLICT (user_id,school_id) DO UPDATE SET state='active',deleted_at=NULL,trash_batch=NULL,department_id=EXCLUDED.department_id,updated_at=now()
+		WHERE organization_memberships.deleted_at IS NOT NULL
+		RETURNING id::text`, userID, organizationID, departmentID).Scan(&membershipID)
 	if err != nil {
 		http.Error(w, "membership already exists or could not be created", http.StatusConflict)
 		return false

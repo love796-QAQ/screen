@@ -195,7 +195,7 @@ func (a *app) adminHeadscaleLANGrants(w http.ResponseWriter, r *http.Request) {
 		status, syncErr := a.syncHeadscaleClientPolicy(ctx)
 		if syncErr != nil {
 			w.WriteHeader(http.StatusBadGateway)
-			jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status})
+			jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status, "error": syncErr.Error()})
 			return
 		}
 		jsonOut(w, map[string]any{"saved": true, "verified": true, "status": status})
@@ -246,7 +246,7 @@ func (a *app) adminHeadscaleLANGrants(w http.ResponseWriter, r *http.Request) {
 	status, syncErr := a.syncHeadscaleClientPolicy(ctx)
 	if syncErr != nil {
 		w.WriteHeader(http.StatusBadGateway)
-		jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status})
+		jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status, "error": syncErr.Error()})
 		return
 	}
 	jsonOut(w, map[string]any{"saved": true, "verified": true, "gatewayId": gatewayID, "status": status})

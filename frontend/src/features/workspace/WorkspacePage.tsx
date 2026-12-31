@@ -319,6 +319,7 @@ export function WorkspacePage({
         <div className={cn('min-w-0', !showDetailOnMobile && 'hidden lg:block')}>
           {activeGateway ? (
             <GatewayDetail
+              key={activeGateway.gatewayId}
               gateway={activeGateway}
               devices={devices}
               onBackMobile={() => {

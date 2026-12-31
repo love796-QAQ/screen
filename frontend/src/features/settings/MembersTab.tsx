@@ -51,7 +51,7 @@ export function MembersTab() {
   const [password, setPassword] = React.useState('');
   const [departmentId, setDepartmentId] = React.useState('');
   const [roleIds, setRoleIds] = React.useState<string[]>([]);
-  const [state, setState] = React.useState<'active' | 'disabled'>('active');
+  const [state, setState] = React.useState<'active' | 'suspended'>('active');
   const [scopeMode, setScopeMode] = React.useState<'role' | 'departments'>('role');
   const [accessDeptIds, setAccessDeptIds] = React.useState<string[]>([]);
   const [origRoleIds, setOrigRoleIds] = React.useState<string[]>([]);
@@ -102,7 +102,7 @@ export function MembersTab() {
     setDepartmentId(m.departmentId || '');
     setRoleIds(rIds);
     setOrigRoleIds(rIds);
-    setState(m.state === 'disabled' ? 'disabled' : 'active');
+    setState(m.state === 'suspended' ? 'suspended' : 'active');
     const customDepts = m.accessDepartmentIds ?? null;
     setOrigAccessDepts(customDepts);
     if (Array.isArray(customDepts)) {
@@ -257,7 +257,7 @@ export function MembersTab() {
                       部门：{m.departmentName || departments.find((d) => d.id === m.departmentId)?.name || '—'}
                     </div>
                   </div>
-                  <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot className="shrink-0">
+                  <Badge tone={m.state === 'suspended' ? 'danger' : 'success'} dot className="shrink-0">
                     {STATE_LABELS[m.state || 'active'] || '正常'}
                   </Badge>
                 </div>
@@ -326,7 +326,7 @@ export function MembersTab() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <Badge tone={m.state === 'disabled' ? 'danger' : 'success'} dot>
+                      <Badge tone={m.state === 'suspended' ? 'danger' : 'success'} dot>
                         {STATE_LABELS[m.state || 'active'] || '正常'}
                       </Badge>
                     </td>
@@ -411,9 +411,9 @@ export function MembersTab() {
             </Field>
             {modal?.mode === 'edit' && (
               <Field label="组织内状态">
-                <Select value={state} onChange={(e) => setState(e.target.value as 'active' | 'disabled')}>
+                <Select value={state} onChange={(e) => setState(e.target.value as 'active' | 'suspended')}>
                   <option value="active">正常</option>
-                  <option value="disabled">已禁用</option>
+                  <option value="suspended">已暂停</option>
                 </Select>
               </Field>
             )}

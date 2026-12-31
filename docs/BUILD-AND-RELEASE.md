@@ -17,7 +17,7 @@ sudo apt-get install -y git golang-go live-build debootstrap xorriso isolinux sy
 go version
 ```
 
-Go 必须满足 `agent/go.mod`（当前最低 1.23）；R3 使用 Go 1.24.4。Go 模块下载也需要网络。构建时只需要源码、依赖包和网络，不需要旧 ISO、offline-kit 或本机缓存。建议从刚提交的 commit 创建干净 checkout，记录 `git rev-parse HEAD`。
+Go 必须满足 `agent/go.mod`（Agent 当前要求 Go 1.27.4；`server-go/go.mod` 为 Go 1.23）。Go 1.21+ 默认 `GOTOOLCHAIN=auto`，构建机自带的 `golang-go` 版本较旧时会自动下载所需工具链，因此 Go 工具链下载和 Go 模块下载都需要网络；完全离线构建须预先准备对应工具链和模块缓存。构建时只需要源码、依赖包和网络，不需要旧 ISO、offline-kit 或本机缓存。建议从刚提交的 commit 创建干净 checkout，记录 `git rev-parse HEAD`。
 
 ## 2. 从仓库根目录构建
 
@@ -48,7 +48,7 @@ PXE 第二个参数应与期望的预配置网址一致；空参数表示未配�
 
 ## 3. 新建 UEFI Secure Boot PXE 服务
 
-PXE 构建输出 7 个内容文件，不包含固件引导链。`boot.ipxe` 是 iPXE 启动配置，不能代替以下 Secure Boot 链。已有 ServaRoot 升级应先完整备份，再替换本次生成的内容，保留已验证的签名文件和模块。
+PXE 构建输出 8 个内容文件（含按本次版本和网址生成的 `grub.cfg`），不包含固件引导链。`boot.ipxe` 是 iPXE 启动配置，`grub.cfg` 可直接复制为 TFTP/HTTP 根目录及 `grub/` 下的 GRUB 配置（已使用 `${net_default_server}` 与本次 `kiosk.url=`），不能代替以下 Secure Boot 链。已有 ServaRoot 升级应先完整备份，再替换本次生成的内容，保留已验证的签名文件和模块。
 
 首次准备 TFTP/HTTP 公共根目录时，在 Debian 构建机获取配套的签名文件和模块：
 
@@ -59,7 +59,7 @@ sudo mkdir -p /var/tmp/screen-pxe-release/grub
 sudo cp -a /usr/lib/grub/x86_64-efi /var/tmp/screen-pxe-release/grub/
 ```
 
-这里必须使用签名的 **grubnetx64**，重命名为 `grubx64.efi` 供 shim 加载，不能拿 ISO 的磁盘版 GRUB 替代。shim、GRUB、模块来自同一套构建机软件包。创建 `grub/grub.cfg`，并在根目录复制同一份 `grub.cfg` 以兼容不同前缀：
+这里必须使用签名的 **grubnetx64**，重命名为 `grubx64.efi` 供 shim 加载，不能拿 ISO 的磁盘版 GRUB 替代。shim、GRUB、模块来自同一套构建机软件包。`build-pxe.sh` 已将本次 `kiosk.url=` 和版本写入输出目录的 `grub.cfg`（使用 `${net_default_server}`，不写死服务器 IP），把它复制为 `grub/grub.cfg` 并在根目录放同一份以兼容不同前缀即可。自建配置时参考以下形式（需与本次构建的 `screen-kiosk-url.txt` 一致）：
 
 ```grub
 set timeout=0
@@ -73,7 +73,7 @@ menuentry 'Screen Kiosk Installer' {
 }
 ```
 
-替换示例服务器 IP、HTTP 端口及路径；TFTP/HTTP 指向同一目录，UEFI DHCP/ProxyDHCP 启动文件设为 **shimx64.efi**，next-server 为物理局域网地址。不要直接设 grubx64.efi，不要替换为未签名 ipxe.efi。新增这些文件后要重新生成整个部署包的外层校验清单，原 SHA256SUMS 仅覆盖 7 个构建输出文件。
+替换示例服务器 IP、HTTP 端口及路径；TFTP/HTTP 指向同一目录，UEFI DHCP/ProxyDHCP 启动文件设为 **shimx64.efi**，next-server 为物理局域网地址。不要直接设 grubx64.efi，不要替换为未签名 ipxe.efi。新增这些文件后要重新生成整个部署包的外层校验清单，原 SHA256SUMS 仅覆盖 8 个构建输出文件。
 
 Serva 绑定物理网卡地址；TUN/虚拟网卡、Windows 防火墙和 DHCP 冲突会影响发现，不能因为启动失败就修改镜像。先根据日志确定卡在 DHCP、TFTP、GRUB、HTTP 下载还是系统安装。
 

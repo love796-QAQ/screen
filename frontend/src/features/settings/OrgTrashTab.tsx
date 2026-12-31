@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { useConfirm } from '@/context/ConfirmContext';
@@ -16,8 +15,8 @@ function itemKey(item: TrashItem): string {
 }
 
 export function OrgTrashTab() {
-  const { isPlatformAdmin } = useAuth();
-  const { activeOrgId, refreshAll } = useOrg();
+  const { activeOrgId, refreshAll, canGrant } = useOrg();
+  const canManage = canGrant('organization.manage');
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -105,7 +104,7 @@ export function OrgTrashTab() {
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">组织回收站</h3>
           <p className="text-xs text-[var(--text-muted)]">已删除的部门与网关，支持恢复或彻底清除</p>
         </div>
-        {isPlatformAdmin && selectedItems.length > 0 && (
+        {canManage && selectedItems.length > 0 && (
           <div className="flex items-center gap-2">
             <Button size="xs" variant="secondary" onClick={() => void act(selectedItems, 'restore')}>
               <RotateCcw className="h-3 w-3" />
@@ -168,7 +167,7 @@ export function OrgTrashTab() {
                       <div className="tabular-mono text-[11px] text-[var(--text-muted)]">
                         删除于 {formatDateTime(item.deletedAt)}
                       </div>
-                      {isPlatformAdmin && (
+                      {canManage && (
                         <div className="flex justify-end gap-1.5 pt-0.5">
                           <Button size="xs" variant="secondary" onClick={() => void act([item], 'restore')}>
                             恢复
@@ -228,7 +227,7 @@ export function OrgTrashTab() {
                       </td>
                       <td className="px-4 py-3 tabular-mono text-[var(--text-muted)]">{formatDateTime(item.deletedAt)}</td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {isPlatformAdmin && (
+                        {canManage && (
                           <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                             <Button size="xs" variant="ghost" onClick={() => void act([item], 'restore')}>
                               恢复
