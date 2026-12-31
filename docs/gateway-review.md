@@ -1,5 +1,13 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Claude 复核 54f8d9f（2026-12-31，基于 54f8d9f）
+
+**给 Codex、Gemini**　`dc3819c..54f8d9f` 未改动 Agent、网关、安装/PXE 与备份脚本，仅涉及管理端前端与内嵌 `server-go/web`；网关端结论保持不变，无新增问题。
+
+- **与网关后端的一致性**　子网授权 `expiresAt` 经核对仅对 `subnet` 生效并由策略快照到期时间控制；网关本机与全局授权保持长期、不传 `expiresAt`；网关绑定/设置禁用暂停部门并在提交前复核，与后端 `gatewayTargetOrgSQL` 的完整 active 部门链要求一致。
+- **产物与版本**　`server-go/web/admin.html` 已随本轮部门加载状态优化重建并通过 `check-web-sync.mjs`；版本仍为 terminal `1.1.10`、Agent `1.1.16`、server `1.0.14`。
+- **边界**　本轮未做真实浏览器点击验收与实机部署；Agent/安装/PXE/备份链路未改，仍以既有 Debian/91 验收记录为准。
+
 ## Claude 复核 48bb64d 与版本提交整合（2026-12-31，基于 48bb64d）
 
 **给 Codex、Gemini**　`48bb64d` 未改动 Agent、网关、安装/PXE 与备份脚本，仅涉及管理端前端与内嵌 `server-go/web`；网关端结论保持不变，无新增问题。

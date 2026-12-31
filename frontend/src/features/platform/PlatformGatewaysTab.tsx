@@ -329,6 +329,7 @@ export function PlatformGatewaysTab() {
   const [modal, setModal] = React.useState<{ mode: 'bind' | 'settings'; gw: Gateway } | null>(null);
   const [orgId, setOrgId] = React.useState('');
   const [depts, setDepts] = React.useState<Department[]>([]);
+  const [deptsStatus, setDeptsStatus] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [deptId, setDeptId] = React.useState('');
   const [name, setName] = React.useState('');
   const [cidrs, setCidrs] = React.useState<string[]>([]);
@@ -370,17 +371,25 @@ export function PlatformGatewaysTab() {
     const requestId = ++departmentsRequest.current;
     if (!targetOrgId) {
       setDepts([]);
+      setDeptsStatus('idle');
       return;
     }
     setDepts([]);
+    setDeptsStatus('loading');
     try {
       const res = await apiJSON<Department[] | { items?: Department[] }>(
         `/api/v1/organizations/${encodeURIComponent(targetOrgId)}/departments`,
       );
       const list = unwrapList(res).filter((d) => !d.deletedAt && d.state !== 'disabled' && d.state !== 'trashed');
-      if (requestId === departmentsRequest.current) setDepts(list);
+      if (requestId === departmentsRequest.current) {
+        setDepts(list);
+        setDeptsStatus('ready');
+      }
     } catch {
-      if (requestId === departmentsRequest.current) setDepts([]);
+      if (requestId === departmentsRequest.current) {
+        setDepts([]);
+        setDeptsStatus('error');
+      }
     }
   };
 
@@ -417,6 +426,14 @@ export function PlatformGatewaysTab() {
     }
     if (target.mode === 'settings' && orgId !== (target.gw.organizationId || target.gw.schoolId)) {
       toast.error('所选组织与网关当前组织不一致，请刷新网关信息后重试');
+      return;
+    }
+    if (deptsStatus === 'loading') {
+      toast.warning('部门列表加载中，请稍候');
+      return;
+    }
+    if (deptsStatus === 'error') {
+      toast.error('部门列表加载失败，请关闭弹窗后重试');
       return;
     }
     if (!depts.some((d) => d.id === deptId && isDepartmentAssignable(d))) {
@@ -605,7 +622,17 @@ export function PlatformGatewaysTab() {
               ))}
             </Select>
           </Field>
-          <Field label="所属部门" required>
+          <Field
+            label="所属部门"
+            required
+            hint={
+              deptsStatus === 'loading'
+                ? '正在加载部门列表…'
+                : deptsStatus === 'error'
+                  ? '部门列表加载失败，请关闭弹窗后重试'
+                  : undefined
+            }
+          >
             <Select value={deptId} onChange={(e) => setDeptId(e.target.value)} required>
               <option value="">请选择部门…</option>
               {depts.map((d) => (

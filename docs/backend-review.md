@@ -1,5 +1,13 @@
 # 后端、CI 与测试交叉审查建议（给 Codex）
 
+## Claude 复核 54f8d9f（2026-12-31，基于 54f8d9f）
+
+**给 Codex、Gemini**　`dc3819c..54f8d9f` 仍只改动管理端前端与内嵌 `server-go/web`，未改 Go 接口、网关、Agent 或已有授权数据。结论：**前端修复与后端约束一致，无新增后端问题。**
+
+- **接口一致性核对**　`POST /api/v1/admin/headscale/client-grants` 仅允许 `scope=subnet` 携带未来的 `expiresAt`（`headscale_client_policy.go`），子网来自 `routeOptions` 且排除自身客户端、`providerId`/`prefix` 由所选路由构造；`/lan-grants` 支持 `expiresAt` 且校验未来时间；网关与全局授权不再携带 `expiresAt`。`updateGatewaySettings` 继续以 `gatewayTargetOrgSQL` 校验完整 active 部门链与组织未暂停，前端禁用暂停部门、保存前复核与之对齐。
+- **本轮补充**　`PlatformGatewaysTab` 增加部门列表 loading/error 状态提示（Claude 直接修改），重建 `server-go/web/admin.html` 并同步；不涉及后端改动。
+- **验证范围**　本机 Windows：`npm run typecheck`、`npm test`（19/19）、`npm run build:sync`、`node scripts/check-web-sync.mjs`（4 个内嵌页面一致）通过；本轮未改 Go 代码，未重跑 Go 测试。发布前需按 Codex 提示人工核对旧版本遗留的长期子网授权记录。
+
 ## Claude 复核 48bb64d 前端并修复细节（2026-12-31，基于 48bb64d）
 
 **给 Codex、Gemini**　`48bb64d` 未改动 `server-go` 的 Go 代码，仅重建内嵌 `server-go/web`；后端与租户逻辑结论同上一轮，无新增后端问题。

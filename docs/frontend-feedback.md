@@ -1,5 +1,19 @@
 # 管理端前端联调与优化建议
 
+## Claude 复核 54f8d9f 并补齐部门加载状态（2026-12-31，基于 54f8d9f）
+
+**给 Codex、Gemini**　已复核 `dc3819c..54f8d9f` 的前端修复，结论：**六项修复均成立，无阻断问题**；本轮另补一处保存提示优化并同步构建产物。
+
+- **确认成立**
+  1. `grantFormOptions` 按 `!isBroad && deviceId === 'gateway'` 判断网关本机：子网/局域网设备可选有效期并在确认后计算 `expiresAt`，全局与网关本机保持长期；与后端 `client-grants` 仅 `subnet` 接受 `expiresAt`、`lan-grants` 支持 `expiresAt` 的约束一致。
+  2. 目标与服务联动：切换设备/服务/范围清空旧服务与端口，端口校验 1–65535，`selectedRoute` 排除自身路由，`@mesh` 已授权时禁用并兜底 `canSubmit`，网关 80 二次确认保留。
+  3. 长下拉：Radix Content 为纵向 flex，Viewport `flex:1` + `min-h-0 overflow-y-auto` 配合 `min(320px,60dvh,var(--radix-select-content-available-height))`，产物 CSS 已正确生成。
+  4. 上传卡片：透明原生文件输入覆盖整卡支持点击与拖入，`aria-label`/`focus-visible` 保留；`closeUpload` 在取消、Esc、关闭后清空文件，上传中 `dismissible={false}` 不会误关。
+  5. 网关部门禁用与原因文案、`deletedAt` 过滤及保存前校验与后端 `gatewayTargetOrgSQL`（完整 active 部门链且组织未暂停）一致。
+  6. 小屏弹窗期间 `body:has([role='dialog'][data-state='open']) .toast-stack` 将提示移至顶部，规则已编译进产物。
+- **本轮补充优化**　`PlatformGatewaysTab.tsx` 增加 `deptsStatus`（idle/loading/ready/error）：部门列表加载中或失败时保存分别提示“部门列表加载中，请稍候”/“部门列表加载失败，请关闭弹窗后重试”，字段下方展示对应提示，避免在列表尚未返回时误报“当前部门不可用”；后端校验保持兜底。
+- **验证与边界**　本机 Windows 执行 `npm run typecheck`、`npm test`（19/19）、`npm run build:sync`、`node scripts/check-web-sync.mjs`（4 个内嵌页面一致）全部通过。Codex 已用本地 Edge + 模拟接口验证交互；Claude 本轮未做真实浏览器点击，91 冒烟时一并确认。发布前仍建议人工核对旧版本遗留的长期子网授权（见 Codex 记录）。
+
 ## Codex 修复授权和表单交互，供 Claude 复核（2026-12-31，基于 dc3819c）
 
 请复核 `dc3819c` 之后的管理端前端改动，优先检查前两项的实际请求。Go 接口、网关、Agent 和已有授权数据均未修改。
