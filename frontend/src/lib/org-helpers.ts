@@ -1,4 +1,27 @@
-import type { Organization, TrashItem } from '@/types/api';
+import type { Department, Organization, TrashItem } from '@/types/api';
+
+// Compare with the values shown when the editor opened, even if a background
+// refresh has since brought in another administrator's changes.
+export function buildDirectoryPatch(
+  original: Pick<Organization, 'name' | 'state'>,
+  name: string,
+  state: 'active' | 'suspended',
+) {
+  const initialState = original.state === 'suspended' ? 'suspended' : 'active';
+  return {
+    ...(name.trim() !== original.name ? { name: name.trim() } : {}),
+    ...(state !== initialState ? { state } : {}),
+  };
+}
+
+export function isDepartmentAssignable(dept: Pick<Department, 'state' | 'effectiveActive' | 'deletedAt'>) {
+  return !dept.deletedAt && (!dept.state || dept.state === 'active') && dept.effectiveActive !== false;
+}
+
+export function departmentOptionLabel(dept: Department) {
+  if (isDepartmentAssignable(dept)) return dept.name;
+  return dept.name + (dept.state === 'active' ? '（上级已暂停）' : '（已暂停）');
+}
 
 export function isOrganizationActive(org: Pick<Organization, 'state' | 'active'>): boolean {
   return org.state !== 'suspended' && org.state !== 'disabled' && org.active !== false;

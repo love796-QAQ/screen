@@ -6,8 +6,11 @@ import { auth, AuthError } from '../src/lib/auth';
 import { buildDeviceSharePayload, buildDeviceShareExpiryPayload } from '../src/lib/device-share';
 import { hasPermissionGrant } from '../src/lib/permissions';
 import {
+  buildDirectoryPatch,
   buildOrgTrashActionRequest,
   canActOnOrgTrashItem,
+  departmentOptionLabel,
+  isDepartmentAssignable,
   isOrganizationActive,
   pickActiveOrganizationId,
 } from '../src/lib/org-helpers';
@@ -231,6 +234,23 @@ describe('my-role-summary permissionGrants', () => {
 });
 
 describe('organization active filtering & org trash routing', () => {
+  it('sends only edited directory fields so a rename cannot undo a concurrent suspension', () => {
+    const org = { name: '旧名称', state: 'active' };
+    assert.deepEqual(buildDirectoryPatch(org, ' 新名称 ', 'active'), { name: '新名称' });
+    assert.deepEqual(buildDirectoryPatch(org, org.name, 'suspended'), { state: 'suspended' });
+    assert.deepEqual(buildDirectoryPatch({ ...org, state: 'suspended' }, '新名称', 'suspended'), { name: '新名称' });
+    assert.deepEqual(buildDirectoryPatch({ name: '已有名称' }, '已有名称', 'active'), {});
+  });
+
+  it('distinguishes a paused parent from the department’s own state', () => {
+    const child = { id: 'a', name: '一层', state: 'active', effectiveActive: false };
+    assert.equal(departmentOptionLabel(child), '一层（上级已暂停）');
+    assert.equal(isDepartmentAssignable(child), false);
+    assert.equal(isDepartmentAssignable({ state: 'suspended' }), false);
+    assert.equal(isDepartmentAssignable({ state: 'active' }), true);
+    assert.equal(isDepartmentAssignable({ ...child, effectiveActive: true }), true);
+  });
+
   it('filters suspended organizations and never picks them as active', () => {
     const suspended = { id: 'org-s', name: '已暂停学校', state: 'suspended', active: false };
     const activeA = { id: 'org-a', name: '学校 A', state: 'active', active: true };

@@ -209,6 +209,9 @@ func TestSuspendGatewayRoutesPostgres(t *testing.T) {
 		if w.Code != code || writes.Load() != wantWrites || (len(a.headscalePolicyWake) > 0) != wake {
 			t.Fatalf("state %s: %d %s, writes=%d wake=%d", state, w.Code, w.Body, writes.Load(), len(a.headscalePolicyWake))
 		}
+		if code == http.StatusServiceUnavailable && !strings.Contains(w.Body.String(), "更改未保存") {
+			t.Fatalf("route withdrawal failure must report unsaved changes: %s", w.Body)
+		}
 		if wake {
 			<-a.headscalePolicyWake
 		}
@@ -265,6 +268,7 @@ func TestSuspendGatewayRoutesPostgres(t *testing.T) {
 	patch(dept, "active", 200, 1, true)
 	checkAccess(1)
 	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "72")
+	patch(dept, "suspended", 503, 1, false)
 	patch(org, "suspended", 503, 1, false)
 	checkAccess(1)
 	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")

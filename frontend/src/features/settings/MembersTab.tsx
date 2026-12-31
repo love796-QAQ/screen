@@ -5,6 +5,7 @@ import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
+import { departmentOptionLabel, isDepartmentAssignable } from '@/lib/org-helpers';
 import { ROLE_LABELS, STATE_LABELS } from '@/lib/labels';
 import type { OrgMember, OrgRole } from '@/types/api';
 import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
@@ -56,6 +57,7 @@ export function MembersTab() {
   const [accessDeptIds, setAccessDeptIds] = React.useState<string[]>([]);
   const [origRoleIds, setOrigRoleIds] = React.useState<string[]>([]);
   const [origAccessDepts, setOrigAccessDepts] = React.useState<string[] | null>(null);
+  const editingExplicitScope = modal?.mode === 'edit' && Array.isArray(origAccessDepts);
   const [saving, setSaving] = React.useState(false);
 
   const [pwdTarget, setPwdTarget] = React.useState<OrgMember | null>(null);
@@ -88,7 +90,7 @@ export function MembersTab() {
     setUsername('');
     setDisplayName('');
     setPassword('');
-    setDepartmentId(departments[0]?.id || '');
+    setDepartmentId(departments.find(isDepartmentAssignable)?.id || '');
     const defaultRole = roles.find((r) => r.systemKey === 'operator')?.id || roles[0]?.id || '';
     setRoleIds(defaultRole ? [defaultRole] : []);
     setState('active');
@@ -130,12 +132,9 @@ export function MembersTab() {
       toast.warning('组织管理员默认管理整个组织，不能同时指定自定义部门范围');
       return;
     }
-    if (scopeMode === 'departments' && accessDeptIds.length === 0) {
-      const wasEmpty = modal?.mode === 'edit' && Array.isArray(origAccessDepts) && origAccessDepts.length === 0;
-      if (!wasEmpty) {
-        toast.warning('请至少选择一个可访问部门');
-        return;
-      }
+    if (scopeMode === 'departments' && accessDeptIds.length === 0 && !editingExplicitScope) {
+      toast.warning('请至少选择一个可访问部门');
+      return;
     }
     if (scopeMode === 'role' && !hasOrgAdminRole && !departmentId) {
       toast.warning('非组织管理员需要选择主属部门');
@@ -158,10 +157,9 @@ export function MembersTab() {
         });
         toast.success('已新建账号并加入组织');
       } else if (modal?.member) {
-        const body: Record<string, unknown> = {
-          departmentId: departmentId || null,
-          state,
-        };
+        const body: Record<string, unknown> = {};
+        if (departmentId !== (modal.member.departmentId || '')) body.departmentId = departmentId || null;
+        if (state !== (modal.member.state === 'suspended' ? 'suspended' : 'active')) body.state = state;
         const rolesChanged =
           roleIds.length !== origRoleIds.length || roleIds.some((id) => !origRoleIds.includes(id));
         if (rolesChanged) body.roleIds = roleIds;
@@ -170,11 +168,13 @@ export function MembersTab() {
         const accessChanged = JSON.stringify(nextAccess) !== JSON.stringify(origAccessDepts);
         if (accessChanged) body.accessDepartmentIds = nextAccess;
 
-        await apiJSON(
-          `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/members/${encodeURIComponent(modal.member.userId)}`,
-          { method: 'PATCH', json: body },
-        );
-        toast.success('成员信息已更新');
+        if (Object.keys(body).length) {
+          await apiJSON(
+            `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/members/${encodeURIComponent(modal.member.userId)}`,
+            { method: 'PATCH', json: body },
+          );
+          toast.success('成员信息已更新');
+        }
       }
       setModal(null);
       await load();
@@ -403,8 +403,8 @@ export function MembersTab() {
               <Select value={departmentId} onChange={(e) => setDepartmentId(e.target.value)}>
                 <option value="">不指定</option>
                 {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
+                  <option key={d.id} value={d.id} disabled={!isDepartmentAssignable(d)}>
+                    {departmentOptionLabel(d)}
                   </option>
                 ))}
               </Select>
@@ -445,12 +445,16 @@ export function MembersTab() {
 
           {scopeMode === 'departments' && !hasOrgAdminRole && (
             <div className="max-h-40 space-y-2 overflow-y-auto rounded-xl border border-[var(--border-subtle)] p-3">
+              {editingExplicitScope && accessDeptIds.length === 0 && (
+                <p className="text-xs text-[var(--text-muted)]">保存后，该成员将无法访问任何部门。</p>
+              )}
               {departments.map((d) => (
                 <Checkbox
                   key={d.id}
                   checked={accessDeptIds.includes(d.id)}
+                  disabled={!isDepartmentAssignable(d) && !accessDeptIds.includes(d.id)}
                   onChange={(c) => toggleAccessDept(d.id, c)}
-                  label={d.name}
+                  label={departmentOptionLabel(d)}
                 />
               ))}
             </div>

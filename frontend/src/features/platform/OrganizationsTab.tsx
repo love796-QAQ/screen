@@ -3,6 +3,8 @@ import { Building2, Edit3, Plus, Trash2 } from 'lucide-react';
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { apiJSON, getErrorMessage } from '@/lib/api';
+import { AuthError } from '@/lib/auth';
+import { buildDirectoryPatch } from '@/lib/org-helpers';
 import { STATE_LABELS } from '@/lib/labels';
 import type { Organization } from '@/types/api';
 import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
@@ -43,16 +45,20 @@ export function OrganizationsTab() {
         await apiJSON('/api/v1/organizations', { method: 'POST', json: { name: name.trim() } });
         toast.success('组织已创建');
       } else if (modal?.org) {
-        await apiJSON(`/api/v1/organizations/${encodeURIComponent(modal.org.id)}`, {
-          method: 'PATCH',
-          json: { name: name.trim(), state },
-        });
-        toast.success('组织已更新');
+        const json = buildDirectoryPatch(modal.org, name, state);
+        if (Object.keys(json).length) {
+          await apiJSON(`/api/v1/organizations/${encodeURIComponent(modal.org.id)}`, { method: 'PATCH', json });
+          toast.success('组织已更新');
+        }
       }
       setModal(null);
       await refreshOrgMeta();
     } catch (err) {
       toast.error(getErrorMessage(err, '保存组织失败'));
+      if (err instanceof AuthError && err.code === 'access_refresh_failed') {
+        setModal(null);
+        await refreshOrgMeta();
+      }
     } finally {
       setSaving(false);
     }

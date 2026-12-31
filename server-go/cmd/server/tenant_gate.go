@@ -230,9 +230,10 @@ func (a *app) revokeUnauthorizedOrganizationSessions(ctx context.Context, organi
 }
 
 func (a *app) requireTenantOrganizationAdmin(w http.ResponseWriter, r *http.Request, organizationID string) bool {
-	if !a.auth(w, r) {
-		return false
-	}
+	return a.auth(w, r) && a.authorizeOrganizationManagement(w, r, organizationID)
+}
+
+func (a *app) authorizeOrganizationManagement(w http.ResponseWriter, r *http.Request, organizationID string) bool {
 	ok, err := a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "organization.manage")
 	if err != nil {
 		http.Error(w, "tenant authorization unavailable", 503)

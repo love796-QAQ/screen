@@ -32,16 +32,25 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "invalid organization state", 400)
 		return
 	}
-	// A suspended organization fails the ordinary active-tenant gate. Only
-	// platform administrators can change its state. Deleted rows stay excluded.
-	if body.State != nil {
-		if !a.requireTenantPlatformAdmin(w, r) {
-			return
-		}
-	} else if !a.requireTenantOrganizationAdmin(w, r, id) {
+	if !a.auth(w, r) {
 		return
 	}
 	ctx := r.Context()
+	platform, err := a.platformAdminPrincipal(ctx, principal(r))
+	if err != nil {
+		http.Error(w, "tenant authorization unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	// Only this edit endpoint allows platform admins to rename suspended organizations.
+	if !platform {
+		if body.State != nil {
+			http.Error(w, "platform administrator role required", http.StatusForbidden)
+			return
+		}
+		if !a.authorizeOrganizationManagement(w, r, id) {
+			return
+		}
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		http.Error(w, "organization update unavailable", 503)
@@ -66,18 +75,22 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		}
 		stateChanged = suspended != (*body.State == "suspended")
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE schools SET name=CASE WHEN $2='' THEN name ELSE $2 END,suspended_at=CASE WHEN $3::text='suspended' THEN COALESCE(suspended_at, now()) WHEN $3::text='active' THEN NULL ELSE suspended_at END WHERE id::text=$1 AND deleted_at IS NULL`, id, name, body.State)
+	var savedState string
+	err = tx.QueryRowContext(ctx, `UPDATE schools SET name=CASE WHEN $2='' THEN name ELSE $2 END,
+		suspended_at=CASE WHEN $3::text='suspended' THEN COALESCE(suspended_at, now()) WHEN $3::text='active' THEN NULL ELSE suspended_at END
+		WHERE id::text=$1 AND deleted_at IS NULL AND (suspended_at IS NULL OR $4)
+		RETURNING name,CASE WHEN suspended_at IS NULL THEN 'active' ELSE 'suspended' END`, id, name, body.State, platform).Scan(&name, &savedState)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, "organization update failed", 503)
 		return
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		http.NotFound(w, r)
-		return
-	}
 	if stateChanged && *body.State == "suspended" {
 		if err := retireGatewayBindings(ctx, tx, withdrawGatewayRoutes, schoolBindings, id); err != nil {
-			http.Error(w, "organization gateway routes could not be revoked", 503)
+			managementError(w, "网关路由未能全部撤回，组织更改未保存。请检查 Headscale 和网关绑定后重试。", http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -89,11 +102,18 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		a.wakeHeadscaleClientPolicy()
 		err := errors.Join(a.revokeUnauthorizedOrganizationSessions(ctx, id), a.scheduleTenantHeadscaleRefresh(ctx, id, ""))
 		if err != nil {
-			http.Error(w, "organization updated but access refresh failed", 503)
+			tenantAccessRefreshFailed(w, "组织")
 			return
 		}
 	}
-	jsonOut(w, map[string]any{"id": id, "name": name, "state": body.State})
+	jsonOut(w, map[string]any{"id": id, "name": name, "state": savedState})
+}
+
+func tenantAccessRefreshFailed(w http.ResponseWriter, target string) {
+	tenantJSONStatus(w, http.StatusServiceUnavailable, map[string]string{
+		"code":  "access_refresh_failed",
+		"error": target + "更改已保存，权限刷新未全部完成。请核对现有会话和网关访问状态。",
+	})
 }
 
 type tenantDepartmentRequest struct {
@@ -117,8 +137,7 @@ func (a *app) requireTenantPlatformAdmin(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "tenant authorization pending", http.StatusServiceUnavailable)
 		return false
 	}
-	var ok bool
-	if err := a.db.QueryRowContext(r.Context(), `SELECT platform_admin AND NOT disabled AND deleted_at IS NULL FROM users WHERE id::text=$1 AND auth_version=$2`, principal(r).UserID, principal(r).Version).Scan(&ok); err != nil || !ok {
+	if ok, err := a.platformAdminPrincipal(r.Context(), principal(r)); err != nil || !ok {
 		http.Error(w, "platform administrator role required", http.StatusForbidden)
 		return false
 	}
@@ -270,7 +289,8 @@ func (a *app) tenantDepartments(w http.ResponseWriter, r *http.Request, organiza
 		// The management tree is the active directory.  Trashed departments are
 		// deliberately exposed only through the separate trash endpoint, so a
 		// soft-deleted row can never occupy both views after a refresh.
-		rows, err := a.db.QueryContext(r.Context(), `SELECT id::text,name,COALESCE(parent_id::text,''),state,sort_order,deleted_at FROM canteens WHERE school_id=$1::uuid AND deleted_at IS NULL AND state IN ('active','suspended') ORDER BY sort_order,created_at`, organizationID)
+		rows, err := a.db.QueryContext(r.Context(), `SELECT c.id::text,c.name,COALESCE(c.parent_id::text,''),c.state,c.sort_order,`+activeDepartmentSQL+`
+			FROM canteens c WHERE c.school_id=$1::uuid AND c.deleted_at IS NULL AND c.state IN ('active','suspended') ORDER BY c.sort_order,c.created_at`, organizationID)
 		if err != nil {
 			http.Error(w, "departments unavailable", 503)
 			return
@@ -280,17 +300,20 @@ func (a *app) tenantDepartments(w http.ResponseWriter, r *http.Request, organiza
 		for rows.Next() {
 			var id, name, parent, state string
 			var sort int
-			var deleted sql.NullTime
-			if rows.Scan(&id, &name, &parent, &state, &sort, &deleted) == nil {
-				item := map[string]any{"id": id, "organizationId": organizationID, "name": name, "state": state, "sortOrder": sort}
-				if parent != "" {
-					item["parentId"] = parent
-				}
-				if deleted.Valid {
-					item["deletedAt"] = deleted.Time
-				}
-				out = append(out, item)
+			var active bool
+			if err := rows.Scan(&id, &name, &parent, &state, &sort, &active); err != nil {
+				http.Error(w, "departments unavailable", 503)
+				return
 			}
+			item := map[string]any{"id": id, "organizationId": organizationID, "name": name, "state": state, "sortOrder": sort, "effectiveActive": active}
+			if parent != "" {
+				item["parentId"] = parent
+			}
+			out = append(out, item)
+		}
+		if rows.Err() != nil {
+			http.Error(w, "departments unavailable", 503)
+			return
 		}
 		jsonOut(w, out)
 	case http.MethodPost:
@@ -592,7 +615,7 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 	}
 	if wasActive && !active {
 		if err := retireGatewayBindings(r.Context(), tx, withdrawGatewayRoutes, tenantGatewayScope, orgID, id); err != nil {
-			http.Error(w, "department gateway routes could not be revoked", 503)
+			managementError(w, "网关路由未能全部撤回，部门更改未保存。请检查 Headscale 和网关绑定后重试。", http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -608,7 +631,7 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 		err = errors.Join(err, a.scheduleTenantHeadscaleRefresh(r.Context(), orgID, id))
 	}
 	if err != nil {
-		http.Error(w, "department updated but access refresh failed", http.StatusServiceUnavailable)
+		tenantAccessRefreshFailed(w, "部门")
 		return
 	}
 	jsonOut(w, map[string]any{"id": id, "organizationId": orgID})

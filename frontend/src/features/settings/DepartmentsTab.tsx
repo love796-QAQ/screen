@@ -3,6 +3,8 @@ import { Building2, ChevronRight, Edit3, FolderTree, Plus, Trash2 } from 'lucide
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
+import { AuthError } from '@/lib/auth';
+import { buildDirectoryPatch } from '@/lib/org-helpers';
 import { STATE_LABELS } from '@/lib/labels';
 import type { Department, OrgMember, OrgRole } from '@/types/api';
 import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
@@ -106,16 +108,20 @@ export function DepartmentsTab() {
         });
         toast.success('部门已创建');
       } else if (editModal?.dept) {
-        await apiJSON(`/api/v1/departments/${encodeURIComponent(editModal.dept.id)}`, {
-          method: 'PATCH',
-          json: { name: formName.trim(), state: formState },
-        });
-        toast.success('部门已更新');
+        const json = buildDirectoryPatch(editModal.dept, formName, formState);
+        if (Object.keys(json).length) {
+          await apiJSON(`/api/v1/departments/${encodeURIComponent(editModal.dept.id)}`, { method: 'PATCH', json });
+          toast.success('部门已更新');
+        }
       }
       setEditModal(null);
       await refreshOrgMeta();
     } catch (err) {
       toast.error(getErrorMessage(err, '保存部门失败'));
+      if (err instanceof AuthError && err.code === 'access_refresh_failed') {
+        setEditModal(null);
+        await refreshOrgMeta();
+      }
     } finally {
       setSaving(false);
     }

@@ -31,6 +31,7 @@ export interface Organization {
 
 export interface Department {
   id: string;
+  effectiveActive?: boolean;
   schoolId?: string;
   organizationId?: string;
   name: string;

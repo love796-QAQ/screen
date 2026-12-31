@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -132,7 +133,7 @@ func (a *app) tenantCreateMemberAccount(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	departmentID := optionalID(body.DepartmentID)
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	tx, err := a.beginMemberAssignment(r.Context())
 	if err != nil {
 		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
 		return
@@ -152,7 +153,7 @@ func (a *app) tenantCreateMemberAccount(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "membership could not be created", http.StatusServiceUnavailable)
 		return
 	}
-	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, body.AccessDepartmentIDs, body.RoleIDs) {
+	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, body.AccessDepartmentIDs, body.RoleIDs, nil) {
 		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
 		return
 	}
@@ -265,8 +266,21 @@ ORDER BY u.username,ro.name,ro.id`, organizationID)
 	jsonOut(w, out)
 }
 
+// Hold the department tree stable from assignment checks through commit.
+func (a *app) beginMemberAssignment(ctx context.Context) (*sql.Tx, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, tenantStructureLock); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organizationID, userID, departmentID string, roleIDs, accessDepartmentIDs []string) bool {
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	tx, err := a.beginMemberAssignment(r.Context())
 	if err != nil {
 		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
 		return false
@@ -288,7 +302,7 @@ func (a *app) tenantCreateMember(w http.ResponseWriter, r *http.Request, organiz
 		http.Error(w, "membership already exists or could not be created", http.StatusConflict)
 		return false
 	}
-	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs) {
+	if !tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs, nil) {
 		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
 		return false
 	}
@@ -419,7 +433,7 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 		http.Error(w, "invalid member roles", http.StatusBadRequest)
 		return
 	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	tx, err := a.beginMemberAssignment(r.Context())
 	if err != nil {
 		http.Error(w, "members unavailable", http.StatusServiceUnavailable)
 		return
@@ -452,12 +466,15 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 			return
 		}
 	}
-	var accessDepartmentIDs []string
+	var previousAccess, accessDepartmentIDs []string
+	if err := json.Unmarshal(currentAccessDepartments, &previousAccess); err != nil {
+		http.Error(w, "member access departments unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	accessSet := len(body.AccessDepartmentIDs) != 0
 	if !accessSet {
-		body.AccessDepartmentIDs = currentAccessDepartments
-	}
-	if json.Unmarshal(body.AccessDepartmentIDs, &accessDepartmentIDs) != nil {
+		accessDepartmentIDs = previousAccess
+	} else if json.Unmarshal(body.AccessDepartmentIDs, &accessDepartmentIDs) != nil {
 		http.Error(w, "invalid member access departments", http.StatusBadRequest)
 		return
 	}
@@ -465,7 +482,12 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 	if body.State != nil {
 		state = *body.State
 	}
-	if !tenantMemberTargetsValid(r, tx, organizationID, userID, departmentID, roleIDs) {
+	// A paused subtree must not prevent suspending a member or reducing their scope.
+	newDepartment := departmentID
+	if departmentID == currentDepartment {
+		newDepartment = ""
+	}
+	if !tenantMemberTargetsValid(r, tx, organizationID, userID, newDepartment, roleIDs) {
 		http.Error(w, "user, department, or role is unavailable in this organization", http.StatusBadRequest)
 		return
 	}
@@ -478,7 +500,7 @@ func (a *app) tenantPatchMember(w http.ResponseWriter, r *http.Request, organiza
 		return
 	}
 	if (accessSet || (rolesSet && accessDepartmentIDs != nil)) &&
-		!tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs) {
+		!tenantSetMemberAccessDepartments(r, tx, membershipID, organizationID, accessDepartmentIDs, roleIDs, previousAccess) {
 		http.Error(w, "invalid member access departments or roles", http.StatusBadRequest)
 		return
 	}
@@ -539,7 +561,7 @@ func tenantMemberTargetsValid(r *http.Request, tx *sql.Tx, organizationID, userI
 		return false
 	}
 	if departmentID != "" {
-		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM canteens WHERE id::text=$1 AND school_id::text=$2 AND state='active' AND deleted_at IS NULL)`, departmentID, organizationID).Scan(&valid); err != nil || !valid {
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM canteens c WHERE c.id::text=$1 AND c.school_id::text=$2 AND `+activeDepartmentSQL+`)`, departmentID, organizationID).Scan(&valid); err != nil || !valid {
 			return false
 		}
 	}
@@ -553,7 +575,7 @@ func tenantMemberTargetsValid(r *http.Request, tx *sql.Tx, organizationID, userI
 
 // An explicit scope caps every assigned role. Legacy organization administrators
 // keep their existing shortcut and cannot be assigned a departmental scope.
-func tenantSetMemberAccessDepartments(r *http.Request, tx *sql.Tx, membershipID, organizationID string, departmentIDs, roleIDs []string) bool {
+func tenantSetMemberAccessDepartments(r *http.Request, tx *sql.Tx, membershipID, organizationID string, departmentIDs, roleIDs, previous []string) bool {
 	if !tenantUniqueIDs(departmentIDs) {
 		return false
 	}
@@ -561,10 +583,10 @@ func tenantSetMemberAccessDepartments(r *http.Request, tx *sql.Tx, membershipID,
 	if departmentIDs != nil {
 		var valid bool
 		err := tx.QueryRowContext(ctx, `
-SELECT (SELECT count(*) FROM canteens WHERE school_id::text=$1 AND id::text=ANY($2::text[])
-        AND state='active' AND deleted_at IS NULL)=cardinality($2::text[])
+SELECT (SELECT count(*) FROM canteens c WHERE c.school_id::text=$1 AND c.id::text=ANY($2::text[])
+        AND ((`+activeDepartmentSQL+`) OR (c.deleted_at IS NULL AND c.id::text=ANY($4::text[]))))=cardinality($2::text[])
   AND NOT EXISTS(SELECT 1 FROM organization_roles WHERE id::text=ANY($3::text[]) AND system_key='org_admin')`,
-			organizationID, departmentIDs, roleIDs).Scan(&valid)
+			organizationID, departmentIDs, roleIDs, previous).Scan(&valid)
 		if err != nil || !valid {
 			return false
 		}
