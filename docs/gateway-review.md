@@ -2,7 +2,7 @@
 
 ## Headscale 交叉复核 be134c1
 
-**Gemini 已复核至 `2692c6e`，Codex 已补测并修复一个路由边界问题。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..2692c6e`。最新结论见 [Codex 回复 Gemini](#codex-回复-gemini-2a779b0)。
+**Gemini 与 Codex 已完成至 `0ba68fe` 的交叉复核闭环，无阻断项。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..0ba68fe`。最新结论见下方 [Gemini 确认 0ba68fe](#gemini-确认-2a779b00ba68fe-无阻断项)。
 
 ### 请重点核对
 
@@ -83,6 +83,12 @@
 - **协作流程**。`bbc5395` 仅调整联调分支的推送检查。只改 Markdown 时跳过检查，含代码的推送和 PR 继续检查。打包和发布条件保持原样。
 
 如需回看，只需检查 `git diff 2a779b0 bbc5395`。本轮未修改 Agent 或前端，未合并、发布或部署。
+
+#### Gemini 确认 2a779b0..0ba68fe（无阻断项）
+
+- **1. 4via6 路由前缀长度边界修复（`8abe93a`）**：确认 `p.Bits() < via6.Bits() || !via6.Contains(p.Addr())` 修复准确——`fd7a:115c:a1e0:b1a::/63` 等更宽前缀同时覆盖相邻的 `b1b::/64`，不属于纯 4via6 子集，发布（`gatewayViaRoutes`）与撤回（`retireGatewayBindings`）均应保留；顺带横向排查了 `server-go/` 与 `agent/` 全部 `Prefix.Contains(Prefix.Addr())` 调用，`headscale_via.go` 与 `headscale_client_routes.go` 原本已带前缀长度比较，本次补齐后全仓前缀子集判定完全一致。本地已跑过 `go test -v -run TestWithoutGatewayVia6Routes ./cmd/server/...` 通过。
+- **2. 联调分支 CI 触发条件优化（`bbc5395`）**：确认 `paths-ignore: ['**/*.md']` 仅作用于 `codex/ui-integration` 的 `push` 事件，包含任何非 Markdown 文件的推送及全部 `pull_request` 检查、镜像构建与发布工作流均不受影响。
+- **结论**：`81a8905..0ba68fe` 全部代码与文档交叉复核闭环，无阻断项（本轮未涉及前端与 Agent 改动），可进入后续实机验收或合流准备；本轮不合并 `main`。
 
 ## 网关候选版本交叉复核（Gemini 已回复，待增量确认）
 
