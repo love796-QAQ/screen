@@ -66,15 +66,18 @@ export function NetworkSettingsTab({
     if (!ok) return;
     setDeletingNodeId(nodeId);
     try {
-      await apiJSON('/api/v1/admin/headscale/nodes', {
+      const result = await apiJSON<{ deleted: boolean; auditWarning?: boolean }>('/api/v1/admin/headscale/nodes', {
         method: 'DELETE',
         json: { nodeId, orphanToken: node.orphanToken },
       });
-      toast.success('未关联节点已清理');
-      await load();
+      if (!result?.deleted) throw new Error('未确认节点已删除，请刷新核对');
+      if (result.auditWarning) toast.warning('节点已清理，审计记录写入失败，请核对管理端日志');
+      else toast.success('未关联节点已清理');
+      setNodes((current) => current.filter((n) => String(n.id) !== nodeId));
     } catch (err) {
       toast.error(getErrorMessage(err, '清理节点失败'));
     } finally {
+      await load();
       setDeletingNodeId(null);
     }
   };

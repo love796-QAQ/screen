@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -12,32 +13,46 @@ import (
 	"time"
 )
 
-// Only delete an exact binding on the configured control plane. A timeout
-// cannot tell us whether DeleteNode committed, so always read the result.
-func (cfg headscaleClientConfig) deleteBoundHeadscaleNode(ctx context.Context, nodeID, machineKey string) error {
+func validHeadscaleBinding(nodeID, machineKey string) bool {
 	id, err := strconv.ParseUint(nodeID, 10, 64)
-	if err != nil || id == 0 || strconv.FormatUint(id, 10) != nodeID || strings.TrimSpace(machineKey) == "" ||
-		nodeID == strings.TrimSpace(os.Getenv("HEADSCALE_BROWSER_NODE_ID")) || cfg.apiKey == "" {
+	return err == nil && id > 0 && strconv.FormatUint(id, 10) == nodeID && strings.TrimSpace(machineKey) != "" &&
+		nodeID != strings.TrimSpace(os.Getenv("HEADSCALE_BROWSER_NODE_ID"))
+}
+
+// A missing binding is safe to retry. A reused ID or machine key is not.
+func matchHeadscaleBinding(nodes []headscaleNodeDetails, nodeID, machineKey string) (*headscaleNodeDetails, error) {
+	var found *headscaleNodeDetails
+	for i := range nodes {
+		n := &nodes[i]
+		if n.ID != nodeID && n.MachineKey != machineKey {
+			continue
+		}
+		if found != nil || n.ID != nodeID || n.MachineKey != machineKey {
+			return nil, errHeadscaleClientConflict
+		}
+		found = n
+	}
+	return found, nil
+}
+
+func (cfg headscaleClientConfig) deleteBoundHeadscaleNode(ctx context.Context, nodeID, machineKey string) error {
+	if cfg.apiKey == "" || !validHeadscaleBinding(nodeID, machineKey) {
 		return errHeadscaleClientConflict
 	}
-	present := func() (bool, error) {
-		nodes, err := cfg.routeNodes(ctx)
-		if err != nil {
-			return false, errHeadscaleClientUnavailable
-		}
-		found := false
-		for _, n := range nodes {
-			if n.ID != nodeID && n.MachineKey != machineKey {
-				continue
-			}
-			if found || n.ID != nodeID || n.MachineKey != machineKey {
-				return false, errHeadscaleClientConflict
-			}
-			found = true
-		}
-		return found, nil
+	nodes, err := cfg.routeNodes(ctx)
+	if err != nil {
+		return errHeadscaleClientUnavailable
 	}
-	if exists, err := present(); err != nil || !exists {
+	return cfg.deleteFromSnapshot(ctx, nodes, nodeID, machineKey)
+}
+
+// Use the same fresh snapshot for orphan eligibility and identity checks.
+// A timeout cannot tell us whether DeleteNode committed, so always read back.
+func (cfg headscaleClientConfig) deleteFromSnapshot(ctx context.Context, nodes []headscaleNodeDetails, nodeID, machineKey string) error {
+	if cfg.apiKey == "" || !validHeadscaleBinding(nodeID, machineKey) {
+		return errHeadscaleClientConflict
+	}
+	if n, err := matchHeadscaleBinding(nodes, nodeID, machineKey); err != nil || n == nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, cfg.origin+"/api/v1/node/"+nodeID, nil)
@@ -49,7 +64,11 @@ func (cfg headscaleClientConfig) deleteBoundHeadscaleNode(ctx context.Context, n
 	if err == nil {
 		resp.Body.Close()
 	}
-	if exists, err := present(); err != nil || exists {
+	nodes, err = cfg.routeNodes(ctx)
+	if err != nil {
+		return errHeadscaleClientUnavailable
+	}
+	if n, err := matchHeadscaleBinding(nodes, nodeID, machineKey); err != nil || n != nil {
 		return errHeadscaleClientUnavailable
 	}
 	return nil
@@ -138,17 +157,22 @@ func (a *app) deleteOrphanNode(w http.ResponseWriter, r *http.Request) {
 		if n.ID != in.NodeID {
 			continue
 		}
-		if err = cfg.deleteBoundHeadscaleNode(ctx, n.ID, n.MachineKey); err != nil {
+		if err = cfg.deleteFromSnapshot(ctx, nodes, n.ID, n.MachineKey); err != nil {
 			http.Error(w, "未确认节点已删除，请刷新核对", 502)
 			return
 		}
-		_, err = a.db.ExecContext(ctx, `INSERT INTO audit_logs(user_id,action,outcome,result,started_at,ended_at)
- VALUES($1::uuid,'headscale_orphan_delete','success',$2,now(),now())`, principal(r).UserID, "node="+n.ID)
+		a.wakeHeadscaleClientPolicy()
+		// A disconnected browser must not cancel the audit of a completed delete.
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		actor := principal(r).UserID
+		_, err = a.db.ExecContext(auditCtx, `INSERT INTO audit_logs(user_id,action,outcome,result,started_at,ended_at)
+ VALUES($1::uuid,'headscale_orphan_delete','success',$2,now(),now())`, actor, "node="+n.ID)
 		if err != nil {
-			http.Error(w, "节点已清理，审计记录写入失败", 500)
+			slog.Error("headscale_orphan_audit_failed", "node_id", n.ID, "actor_id", actor, "error", err)
+			jsonOut(w, map[string]bool{"deleted": true, "auditWarning": true})
 			return
 		}
-		a.wakeHeadscaleClientPolicy()
 		jsonOut(w, map[string]bool{"deleted": true})
 		return
 	}
