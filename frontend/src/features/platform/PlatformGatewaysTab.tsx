@@ -335,6 +335,13 @@ export function PlatformGatewaysTab() {
   const [cidrs, setCidrs] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
   const departmentsRequest = React.useRef(0);
+  const deptsReady = deptsStatus === 'ready' && depts.length > 0;
+  const deptPlaceholder = {
+    idle: '请先选择组织',
+    loading: '正在加载部门列表…',
+    error: '部门列表加载失败',
+    ready: depts.length ? '请选择部门…' : '该组织暂无可选部门',
+  }[deptsStatus];
 
   // Share the verified gateway list with the workspace. Pending inventory
   // stays platform-only and a failed refresh keeps the last good result.
@@ -369,16 +376,16 @@ export function PlatformGatewaysTab() {
 
   const loadDepts = async (targetOrgId: string) => {
     const requestId = ++departmentsRequest.current;
+    setDepts([]);
     if (!targetOrgId) {
-      setDepts([]);
       setDeptsStatus('idle');
       return;
     }
-    setDepts([]);
     setDeptsStatus('loading');
     try {
       const res = await apiJSON<Department[] | { items?: Department[] }>(
         `/api/v1/organizations/${encodeURIComponent(targetOrgId)}/departments`,
+        { timeoutMs: 12_000 },
       );
       const list = unwrapList(res).filter((d) => !d.deletedAt && d.state !== 'disabled' && d.state !== 'trashed');
       if (requestId === departmentsRequest.current) {
@@ -386,10 +393,7 @@ export function PlatformGatewaysTab() {
         setDeptsStatus('ready');
       }
     } catch {
-      if (requestId === departmentsRequest.current) {
-        setDepts([]);
-        setDeptsStatus('error');
-      }
+      if (requestId === departmentsRequest.current) setDeptsStatus('error');
     }
   };
 
@@ -419,6 +423,7 @@ export function PlatformGatewaysTab() {
 
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (saving || !deptsReady) return;
     const target = modal;
     if (!target || !orgId || !deptId || !name.trim()) {
       toast.warning('请完整填写组织、部门与网关名称');
@@ -426,14 +431,6 @@ export function PlatformGatewaysTab() {
     }
     if (target.mode === 'settings' && orgId !== (target.gw.organizationId || target.gw.schoolId)) {
       toast.error('所选组织与网关当前组织不一致，请刷新网关信息后重试');
-      return;
-    }
-    if (deptsStatus === 'loading') {
-      toast.warning('部门列表加载中，请稍候');
-      return;
-    }
-    if (deptsStatus === 'error') {
-      toast.error('部门列表加载失败，请关闭弹窗后重试');
       return;
     }
     if (!depts.some((d) => d.id === deptId && isDepartmentAssignable(d))) {
@@ -597,7 +594,7 @@ export function PlatformGatewaysTab() {
             <Button variant="secondary" disabled={saving} onClick={() => setModal(null)}>
               取消
             </Button>
-            <Button variant="primary" loading={saving} type="submit" form="gwBindForm">
+            <Button variant="primary" loading={saving} disabled={!deptsReady} type="submit" form="gwBindForm">
               保存
             </Button>
           </>
@@ -622,25 +619,33 @@ export function PlatformGatewaysTab() {
               ))}
             </Select>
           </Field>
-          <Field
-            label="所属部门"
-            required
-            hint={
-              deptsStatus === 'loading'
-                ? '正在加载部门列表…'
-                : deptsStatus === 'error'
-                  ? '部门列表加载失败，请关闭弹窗后重试'
-                  : undefined
-            }
-          >
-            <Select value={deptId} onChange={(e) => setDeptId(e.target.value)} required>
-              <option value="">请选择部门…</option>
-              {depts.map((d) => (
-                <option key={d.id} value={d.id} disabled={!isDepartmentAssignable(d)}>
-                  {departmentOptionLabel(d)}
-                </option>
-              ))}
-            </Select>
+          <Field label="所属部门" required>
+            <div className="flex items-center gap-2" aria-live="polite">
+              <Select
+                aria-label="所属部门"
+                value={deptsReady ? deptId : ''}
+                onValueChange={setDeptId}
+                disabled={!deptsReady}
+                wrapperClassName="flex-1"
+                className={deptsStatus === 'error'
+                  ? 'disabled:opacity-100 data-[placeholder]:text-rose-700 dark:data-[placeholder]:text-rose-400'
+                  : 'disabled:opacity-100 disabled:data-[placeholder]:text-[var(--text-secondary)]'}
+                required
+              >
+                <option value="">{deptPlaceholder}</option>
+                {depts.map((d) => (
+                  <option key={d.id} value={d.id} disabled={!isDepartmentAssignable(d)}>
+                    {departmentOptionLabel(d)}
+                  </option>
+                ))}
+              </Select>
+              {deptsStatus === 'error' && (
+                <Button variant="secondary" onClick={() => void loadDepts(orgId)}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重试
+                </Button>
+              )}
+            </div>
           </Field>
           <Field label="网关名称" required>
             <Input value={name} onChange={(e) => setName(e.target.value)} required />
