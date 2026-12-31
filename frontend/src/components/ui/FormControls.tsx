@@ -94,9 +94,16 @@ interface SelectControlProps {
   id?: string;
   name?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  ariaLabelledBy?: string;
+  ariaInvalid?: React.AriaAttributes['aria-invalid'];
+  ariaRequired?: boolean;
   title?: string;
   required?: boolean;
   disabled?: boolean;
+  triggerRef?: React.Ref<HTMLButtonElement>;
+  onBlur?: React.FocusEventHandler<HTMLButtonElement>;
+  onFocus?: React.FocusEventHandler<HTMLButtonElement>;
   triggerClassName?: string;
   contentClassName?: string;
   mapEmptyOption?: boolean;
@@ -111,9 +118,16 @@ function SelectControl({
   id,
   name,
   ariaLabel,
+  ariaDescribedBy,
+  ariaLabelledBy,
+  ariaInvalid,
+  ariaRequired,
   title,
   required,
   disabled = false,
+  triggerRef,
+  onBlur,
+  onFocus,
   triggerClassName,
   contentClassName,
   mapEmptyOption = true,
@@ -141,8 +155,15 @@ function SelectControl({
       onValueChange={(v) => onValueChange?.(mapEmptyOption && v === EMPTY_OPTION_VALUE ? '' : v)}
     >
       <SelectPrimitive.Trigger
+        ref={triggerRef}
         id={id}
         aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
+        aria-labelledby={ariaLabelledBy}
+        aria-invalid={ariaInvalid}
+        aria-required={ariaRequired ?? required ?? undefined}
+        onBlur={onBlur}
+        onFocus={onFocus}
         title={title ?? selectedOpt?.label}
         className={cn(
           'inline-flex h-9.5 w-full min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-sm text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] data-[state=open]:border-[var(--border-strong)] data-[state=open]:ring-2 data-[state=open]:ring-[var(--accent-soft)] data-[placeholder]:text-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
@@ -199,6 +220,8 @@ export interface SelectProps {
   defaultValue?: string | number | readonly string[];
   onChange?: (e: React.ChangeEvent<HTMLSelectElement>) => void;
   onValueChange?: (next: string) => void;
+  onBlur?: React.FocusEventHandler<HTMLButtonElement>;
+  onFocus?: React.FocusEventHandler<HTMLButtonElement>;
   disabled?: boolean;
   required?: boolean;
   name?: string;
@@ -206,29 +229,42 @@ export interface SelectProps {
   title?: string;
   placeholder?: string;
   'aria-label'?: string;
+  'aria-describedby'?: string;
+  'aria-labelledby'?: string;
+  'aria-invalid'?: React.AriaAttributes['aria-invalid'];
+  'aria-required'?: boolean;
   className?: string;
   wrapperClassName?: string;
   contentClassName?: string;
   children?: React.ReactNode;
 }
 
-export function Select({
-  value,
-  defaultValue,
-  onChange,
-  onValueChange,
-  disabled,
-  required,
-  name,
-  id,
-  title,
-  placeholder,
-  'aria-label': ariaLabel,
-  className,
-  wrapperClassName,
-  contentClassName,
-  children,
-}: SelectProps) {
+export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(function Select(
+  {
+    value,
+    defaultValue,
+    onChange,
+    onValueChange,
+    onBlur,
+    onFocus,
+    disabled,
+    required,
+    name,
+    id,
+    title,
+    placeholder,
+    'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedBy,
+    'aria-labelledby': ariaLabelledBy,
+    'aria-invalid': ariaInvalid,
+    'aria-required': ariaRequired,
+    className,
+    wrapperClassName,
+    contentClassName,
+    children,
+  },
+  ref,
+) {
   const rawOptions = React.useMemo(() => extractSelectOptions(children), [children]);
   const emptyOption = rawOptions.find((o) => o.value === '');
   const omitEmptyForRequired = Boolean(emptyOption && required);
@@ -255,8 +291,15 @@ export function Select({
         name={name}
         title={title}
         ariaLabel={ariaLabel}
+        ariaDescribedBy={ariaDescribedBy}
+        ariaLabelledBy={ariaLabelledBy}
+        ariaInvalid={ariaInvalid}
+        ariaRequired={ariaRequired}
         required={required}
         disabled={disabled}
+        triggerRef={ref}
+        onBlur={onBlur}
+        onFocus={onFocus}
         triggerClassName={className}
         contentClassName={contentClassName}
         onValueChange={(actual) => {
@@ -272,7 +315,8 @@ export function Select({
       />
     </div>
   );
-}
+});
+Select.displayName = 'Select';
 
 export function RichSelect({
   value,

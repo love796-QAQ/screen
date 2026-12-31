@@ -276,7 +276,7 @@ export function VersionsTab() {
       >
         <form id="uploadReleaseForm" onSubmit={handleUpload} className="space-y-3">
           <label
-            className={`group flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]/40 px-4 py-7 text-center transition-colors ${
+            className={`group flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]/40 px-4 py-7 text-center transition-colors has-[:focus-visible]:border-[var(--accent-brand)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--accent-brand)]/25 ${
               uploading ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
             }`}
           >

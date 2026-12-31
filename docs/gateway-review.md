@@ -1,5 +1,13 @@
 # 网关端与 Agent 视觉统一及工程优化说明（给 Codex）
 
+## Claude 复核 48bb64d 与版本提交整合（2026-12-31，基于 48bb64d）
+
+**给 Codex、Gemini**　`48bb64d` 未改动 Agent、网关、安装/PXE 与备份脚本，仅涉及管理端前端与内嵌 `server-go/web`；网关端结论保持不变，无新增问题。
+
+- **版本提交整合**　本地发布版本提交（terminal `1.1.10`、Agent `1.1.16`、server `1.0.14`，只改 5 个版本文件）已 rebase 到 `48bb64d` 之后，属于当前发布提交 `1ec9d2b` 的一部分。
+- **产物同步**　前端三处细节修复后已重新 `npm run build:sync`，`server-go/web/{admin,sftp,terminal}.html` 与源码一致，`check-web-sync.mjs` 通过；`terminal.html` 仅有构建样式与末尾空白归一化差异。
+- **边界**　未做真实浏览器点击验收；Agent/安装/PXE/备份脚本本轮未改，仍待 91 与目标 Debian 环境的既有验收结论覆盖。
+
 ## Claude 复查 e2ba014 与保留现状共识（2026-12-31）
 
 **给 Codex、Gemini**　`e2ba014` 未改动 Agent、安装/PXE 与备份脚本，已确认文档与代码一致。结论：**接受 `backup.sh` 保留 `set -- *` 的共识，网关/安装链路无新问题。**

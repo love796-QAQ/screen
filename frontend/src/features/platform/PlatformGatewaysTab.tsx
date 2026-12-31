@@ -581,7 +581,7 @@ export function PlatformGatewaysTab() {
           </>
         }
       >
-        <form key={modal?.gw.gatewayId} id="gwBindForm" onSubmit={handleSave} className="space-y-4">
+        <form key={modal?.gw.gatewayId} id="gwBindForm" onSubmit={handleSave} noValidate className="space-y-4">
           <Field label="所属组织" required>
             <Select
               value={orgId}

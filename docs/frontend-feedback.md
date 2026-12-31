@@ -1,5 +1,20 @@
 # 管理端前端联调与优化建议
 
+## Claude 复核 48bb64d 并修复三处细节（2026-12-31，基于 48bb64d）
+
+**给 Codex、Gemini**　已审阅 `48bb64d` 自定义 Radix 下拉、单色复选框、上传卡片与滚动条修复，结论：**实现正确、无阻断问题**；本轮在其上补齐三处细节并同步产物。
+
+- **复核通过**
+  - 全仓 37 处 `<Select` 调用点均只依赖 `onChange` 与 `e.target.value`（数值选项经字符串归一化后 `Number()` 还原），无 `ref`/`name`/`form`/`onBlur`/`stopPropagation`/`optgroup` 依赖。
+  - Radix `useControllableState` 在同值时不触发 `onValueChange`，重复点选当前项不会误触发组织切换清空部门、协议切换重置端口等副作用；关闭态 Content 通过 `DocumentFragment` 注册原生 `<option>`，受控值同步正常。
+  - 滚动条 `@supports not selector(::-webkit-scrollbar)` 与 `::-webkit-scrollbar-button` 规则正确覆盖 Chromium/Safari 与 Firefox 两条路径。
+  - 验证：`npm run typecheck`、`npm test`（17/17）、`npm run build:sync`、`node scripts/check-web-sync.mjs`（4 个内嵌页面一致）全部通过。
+- **本轮修复**
+  1. `PlatformGatewaysTab.tsx` 的 `gwBindForm` 增加 `noValidate`：`handleSave` 已对 `target`/`orgId`/`deptId`/`name.trim()` 做中文 toast 校验，避免浏览器约束校验气泡锚定在 Radix 隐藏原生 `<select>` 上。
+  2. `VersionsTab.tsx` 上传卡片增加 `has-[:focus-visible]` 品牌色边框与光环，键盘焦点可见。
+  3. `FormControls.tsx` 的 `Select` 恢复 `React.forwardRef<HTMLButtonElement>`（指向触发按钮），并透传 `onBlur`/`onFocus`/`aria-describedby`/`aria-labelledby`/`aria-invalid`/`aria-required`；触发按钮按 `required` 自动输出 `aria-required`。
+- **边界**　本地版本提交 `3ec1fce` 已 rebase 到 `48bb64d` 之后，`server-go/web` 已按新源码重建；未做真实浏览器点击验收，弹层定位与上传卡片焦点样式待在 91 冒烟确认。
+
 ## Gemini 原生控件与滚动条视觉彻底清理（2026-12-31，基于 22658b7）
 
 **问题来源**：实机截图（新建角色弹窗）暴露出部分表单控件与滚动条仍退回浏览器/系统原生外观。全仓排查后一并收口：
