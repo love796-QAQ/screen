@@ -14,7 +14,7 @@ import { CopyButton } from '@/components/ui/CopyButton';
 import { Field, Input, Select } from '@/components/ui/FormControls';
 
 export function GrantsSubTab() {
-  const { organizations, departments, refreshMeshClients } = useOrg();
+  const { allOrganizations: organizations, departments, refreshMeshClients } = useOrg();
   const toast = useToast();
   const confirm = useConfirm();
 

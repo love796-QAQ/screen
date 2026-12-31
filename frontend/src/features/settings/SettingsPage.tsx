@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { FolderTree, KeyRound, Shield, Trash2, Users } from 'lucide-react';
 import { Tabs, type TabItem } from '@/components/ui/Tabs';
-import { Card } from '@/components/ui/Primitives';
+import { Card, Spinner } from '@/components/ui/Primitives';
 import { useOrg } from '@/context/OrgContext';
 import { SETTINGS_TABS, type SettingsTab, writeHashRoute } from '@/lib/router';
 import { DepartmentsTab } from './DepartmentsTab';
@@ -19,7 +19,7 @@ const TAB_ITEMS: TabItem<SettingsTab>[] = [
 ];
 
 export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
-  const { activeOrgId, canGrant } = useOrg();
+  const { activeOrgId, canGrant, roleLoading } = useOrg();
   const canManageOrg = canGrant('organization.manage');
   const canReadIdentities = canGrant('ssh.identity.read') || canGrant('ssh.identity.manage');
   const visibleTabs = React.useMemo(
@@ -49,6 +49,19 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
   React.useEffect(() => {
     writeHashRoute('settings', { tab, org: activeOrgId || undefined }, true);
   }, [tab, activeOrgId]);
+
+  if (visibleTabs.length === 0 && roleLoading) {
+    return (
+      <div className="mx-auto max-w-[1440px]">
+        <Card>
+          <div className="flex items-center justify-center gap-2 px-5 py-8 text-xs text-[var(--text-muted)]">
+            <Spinner className="h-4 w-4 text-blue-600" />
+            <span>正在加载权限信息…</span>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   if (visibleTabs.length === 0) {
     return (

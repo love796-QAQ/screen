@@ -11,7 +11,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Field, Input, Select } from '@/components/ui/FormControls';
 
 export function OrganizationsTab() {
-  const { organizations, refreshOrgMeta } = useOrg();
+  const { allOrganizations: organizations, refreshOrgMeta } = useOrg();
   const toast = useToast();
 
   const [modal, setModal] = React.useState<{ mode: 'create' | 'edit'; org?: Organization } | null>(null);

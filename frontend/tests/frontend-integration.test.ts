@@ -5,6 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { auth, AuthError } from '../src/lib/auth';
 import { buildDeviceSharePayload, buildDeviceShareExpiryPayload } from '../src/lib/device-share';
 import { hasPermissionGrant } from '../src/lib/permissions';
+import {
+  buildOrgTrashActionRequest,
+  canActOnOrgTrashItem,
+  isOrganizationActive,
+  pickActiveOrganizationId,
+} from '../src/lib/org-helpers';
 import { navigateRemotePage, validateWebLaunchURL } from '../src/lib/remote-window';
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/features/auth/LoginPage';
@@ -188,6 +194,73 @@ describe('my-role-summary permissionGrants', () => {
       accessDepartmentIds: null,
     };
     assert.equal(hasPermissionGrant(nullRoots, 'gateway.scan', false), true);
+
+    const unrestrictedOrgAdmin: MyRoleSummary = {
+      platformAdmin: false,
+      roles: [{ id: 'r1', name: 'Admin', systemKey: 'org_admin' }],
+      accessDepartmentIds: null,
+      permissionGrants: [],
+    };
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'organization.manage', false), true);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'ssh.identity.manage', false), true);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'gateway.headscale_tcp', false), false);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'device.headscale_tcp', false), false);
+
+    const scopedOrgAdmin: MyRoleSummary = {
+      platformAdmin: false,
+      roles: [{ id: 'r1', name: 'Admin', systemKey: 'org_admin' }],
+      accessDepartmentIds: ['d1'],
+      permissionGrants: [],
+    };
+    assert.equal(hasPermissionGrant(scopedOrgAdmin, 'organization.manage', false), false);
+    assert.equal(hasPermissionGrant(scopedOrgAdmin, 'ssh.identity.manage', false), false);
+  });
+});
+
+describe('organization active filtering & org trash routing', () => {
+  it('filters suspended organizations and never picks them as active', () => {
+    const suspended = { id: 'org-s', name: '已暂停学校', state: 'suspended', active: false };
+    const activeA = { id: 'org-a', name: '学校 A', state: 'active', active: true };
+    const legacy = { id: 'org-l', name: '旧接口组织' };
+
+    assert.equal(isOrganizationActive(suspended), false);
+    assert.equal(isOrganizationActive(activeA), true);
+    assert.equal(isOrganizationActive(legacy), true);
+
+    const activeList = [suspended, activeA, legacy].filter(isOrganizationActive);
+    assert.deepEqual(activeList.map((o) => o.id), ['org-a', 'org-l']);
+
+    assert.equal(pickActiveOrganizationId(activeList, 'org-s', 'org-s', 'org-s'), 'org-a');
+    assert.equal(pickActiveOrganizationId(activeList, '', 'org-l', 'org-a'), 'org-l');
+    assert.equal(pickActiveOrganizationId(activeList, '', null, 'org-l'), 'org-l');
+    assert.equal(pickActiveOrganizationId([], 'org-s', 'org-s', 'org-s'), '');
+  });
+
+  it('routes org trash actions and gates gateway entries to platform admins', () => {
+    const dept = { kind: 'department', id: 'dept/1' };
+    const gw = { kind: 'gateway', gatewayId: 'gw/01' };
+
+    assert.equal(canActOnOrgTrashItem(dept, true, false), true);
+    assert.equal(canActOnOrgTrashItem(dept, false, false), false);
+    assert.equal(canActOnOrgTrashItem(gw, true, false), false);
+    assert.equal(canActOnOrgTrashItem(gw, false, true), true);
+
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', dept, 'restore'), {
+      url: '/api/v1/organizations/org%2F1/trash/department/dept%2F1/restore',
+      method: 'POST',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', dept, 'purge'), {
+      url: '/api/v1/organizations/org%2F1/trash/department/dept%2F1/purge',
+      method: 'DELETE',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', gw, 'restore'), {
+      url: '/api/v1/gateways/gw%2F01/restore',
+      method: 'POST',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', gw, 'purge'), {
+      url: '/api/v1/gateways/gw%2F01/purge',
+      method: 'DELETE',
+    });
   });
 });
 

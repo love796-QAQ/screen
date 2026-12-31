@@ -12,7 +12,8 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Field, Input, Select, Textarea } from '@/components/ui/FormControls';
 
 export function SshIdentitiesTab() {
-  const { activeOrgId } = useOrg();
+  const { activeOrgId, canGrant } = useOrg();
+  const canManage = canGrant('ssh.identity.manage');
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -46,6 +47,7 @@ export function SshIdentitiesTab() {
   }, [load]);
 
   const openCreate = () => {
+    if (!canManage) return;
     setName('');
     setUsername('root');
     setAuthType('password');
@@ -55,6 +57,7 @@ export function SshIdentitiesTab() {
   };
 
   const openEdit = (item: SSHIdentity) => {
+    if (!canManage) return;
     setName(item.name);
     setUsername(item.username);
     setAuthType(item.authType);
@@ -118,10 +121,12 @@ export function SshIdentitiesTab() {
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">SSH 身份库</h3>
           <p className="text-xs text-[var(--text-muted)]">集中管理复用的 SSH 账号与凭据，密钥/密码保存后不再明文回显</p>
         </div>
-        <Button size="sm" variant="primary" onClick={openCreate}>
-          <Plus className="h-3.5 w-3.5" />
-          新建身份
-        </Button>
+        {canManage && (
+          <Button size="sm" variant="primary" onClick={openCreate}>
+            <Plus className="h-3.5 w-3.5" />
+            新建身份
+          </Button>
+        )}
       </div>
 
       {items.length === 0 ? (
@@ -129,7 +134,11 @@ export function SshIdentitiesTab() {
           <EmptyState
             icon={<KeyRound className="h-5 w-5" />}
             title={loading ? '正在加载身份库…' : '暂无 SSH 身份'}
-            description="点击「新建身份」创建可复用的密码或私钥凭据。"
+            description={
+              canManage
+                ? '点击「新建身份」创建可复用的密码或私钥凭据。'
+                : '当前账号仅具查看权限，如需新建或修改身份请联系管理员。'
+            }
           />
         </Card>
       ) : (
@@ -148,16 +157,18 @@ export function SshIdentitiesTab() {
                   <Badge tone="neutral">{item.authType === 'private_key' ? 'SSH 私钥' : '密码'}</Badge>
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] pt-3">
-                <Button size="xs" variant="secondary" onClick={() => openEdit(item)}>
-                  <Edit3 className="h-3 w-3" />
-                  编辑
-                </Button>
-                <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(item)}>
-                  <Trash2 className="h-3 w-3" />
-                  删除
-                </Button>
-              </div>
+              {canManage && (
+                <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] pt-3">
+                  <Button size="xs" variant="secondary" onClick={() => openEdit(item)}>
+                    <Edit3 className="h-3 w-3" />
+                    编辑
+                  </Button>
+                  <Button size="xs" variant="danger-ghost" onClick={() => void handleDelete(item)}>
+                    <Trash2 className="h-3 w-3" />
+                    删除
+                  </Button>
+                </div>
+              )}
             </Card>
           ))}
         </div>

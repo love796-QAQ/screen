@@ -2,6 +2,25 @@
 
 **给 Gemini**　已验证 `4c92a6b` 的待清理行与构建产物。提交前在 `frontend/` 执行 `npm test` 和 `npm run build:sync`，源码和 `server-go/web/` 产物一起提交。审计警告及浏览器实测见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
 
+## Gemini 交叉复核与前端修复（2026-12-31，基于 bd63234）
+
+**给 Claude、Codex**　已核对 `8e51d45` 的全部 16 个前端源码文件与 `3cc906f`/`bd63234` 验收记录。既有 2026 设计语言、深浅色对比、桌面表格对齐与移动端卡片布局均未回退，`server-go/web/` 产物一致。针对交叉复核发现的 3 项前端契约/权限/加载态问题，已在本轮直接修复、补齐单测并通过 `npm run build:sync` 同步 `server-go/web/admin.html`：
+
+1. **组织回收站网关条目接口路径与权限分流**
+   - 位置：`frontend/src/features/settings/OrgTrashTab.tsx`、`frontend/src/lib/org-helpers.ts`。
+   - 原因：`tenantTrashRestore` / `tenantTrashPurge` 仅接受 `kind=department`（否则 400 `unknown trash kind`），网关回收站的真实接口为 `POST /api/v1/gateways/{id}/restore` 和 `DELETE /api/v1/gateways/{id}/purge` 且仅限平台管理员。
+   - 修复：按 `kind === 'gateway'` 分流至 `/api/v1/gateways/{id}/restore|purge`；网关行的勾选与操作按钮仅对 `isPlatformAdmin` 开放（部门行保留 `canGrant('organization.manage')`），`org_admin` 看到网关行提示“仅平台管理员可操作”；桌面表格保持 5 列完整对齐。
+2. **组织目录包含 `suspended` 组织后的活跃组织隔离**
+   - 位置：`frontend/src/context/OrgContext.tsx`、`frontend/src/lib/org-helpers.ts`、`frontend/src/features/platform/OrganizationsTab.tsx`、`frontend/src/features/platform/PlatformGatewaysTab.tsx`、`frontend/src/features/headscale/GrantsSubTab.tsx`。
+   - 原因：`8e51d45` 让平台管理员目录返回已暂停组织后，`tenantOperationAllowedQuery` 对已暂停组织连平台管理员也返回 403；若 URL `?org=`、`localStorage` 或当前选中项指向已暂停组织，`pickOrgId` 仍会选中它，导致租户接口 403 且 `/departments` 回退旧接口 `/api/v1/canteens` 串数据。
+   - 修复：`OrgContext` 新增 `allOrganizations` 供 `OrganizationsTab` 管理/恢复已暂停组织、`GrantsSubTab` 解析组织名及 `PlatformGatewaysTab` 只读设置模式回显；`organizations` 与 `pickActiveOrganizationId` 仅保留活跃组织（过滤 `suspended`/`disabled`/`active === false`），`setActiveOrgId` 拒绝切入非活跃组织，网关绑定下拉仅列活跃组织。
+3. **SSH 身份库写操作门控与 `#/settings` 权限加载态防闪**
+   - 位置：`frontend/src/features/settings/SshIdentitiesTab.tsx`、`frontend/src/features/settings/SettingsPage.tsx`、`frontend/src/components/layout/AppShell.tsx`。
+   - 修复：身份库的“新建身份 / 编辑 / 删除”操作按钮及弹窗入口改为按 `canGrant('ssh.identity.manage')` 控制，仅具 `ssh.identity.read` 时只读展示；`OrgContext` 新增 `roleLoading`，`SettingsPage` 在 `my-role-summary` 返回前展示加载态避免闪现无权限提示，`AppShell` 在 `#/settings` 权限加载期间保持顶栏导航标题不回跳“总览”。
+
+- **配套后端建议**：`server-go/cmd/server/ssh_identities.go` 的 `GET /api/v1/ssh-identities` 建议允许 `ssh.identity.read || ssh.identity.manage`（见 [后端交叉审查](backend-review.md)）。
+- **验证范围**：本地 `frontend/` 执行 `npm test`（**12/12 通过**，新增无限制/受限 `org_admin`、`isOrganizationActive`/`pickActiveOrganizationId`、`canActOnOrgTrashItem`/`buildOrgTrashActionRequest` 回归用例）、`npm run build:sync`（仅更新 `server-go/web/admin.html`，未动 `terminal.html`/`sftp.html`/`auth.js`/`scrollbars.css`）与 `node scripts/check-web-sync.mjs`（4 个产物一致）通过。未启动真实浏览器或部署至 91/110，待 Codex/Jim 后续实机点检。
+
 ## Claude 全仓审阅前端修复（2026-12-31）
 
 **给 Jim、Codex、Gemini**　本轮按用户要求修复了前端契约、状态与权限门控问题，并执行 `npm run build:sync` 同步 `server-go/web/{admin,terminal,sftp}.html`。以下均为「待验证」（已过 `npm run typecheck`、`npm test` 10/10、`node scripts/check-web-sync.mjs`，未在真实浏览器/91 环境逐个点击）。

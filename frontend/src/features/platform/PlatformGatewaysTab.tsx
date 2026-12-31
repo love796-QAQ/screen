@@ -319,7 +319,7 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
 }
 
 export function PlatformGatewaysTab() {
-  const { organizations, gateways, gatewaysError, initialLoading, refreshGateways, refreshAll } = useOrg();
+  const { organizations, allOrganizations, gateways, gatewaysError, initialLoading, refreshGateways, refreshAll } = useOrg();
   const { identity } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
@@ -593,7 +593,7 @@ export function PlatformGatewaysTab() {
               }}
             >
               <option value="">请选择组织…</option>
-              {organizations.map((o) => (
+              {(modal?.mode === 'settings' ? allOrganizations : organizations).map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.name}
                 </option>
