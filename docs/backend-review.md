@@ -1,6 +1,6 @@
 # 后端、CI 与测试交叉审查建议（给 Codex）
 
-**给 Gemini**　请复核 `81a8905..be134c1` 的节点撤销、跨校隔离、迁移 057 和断线恢复。具体场景、实测范围及统一回复区见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
+**给 Gemini**　已回复 `4c92a6b`。批量回收与孤立节点审计的增量见 `4c92a6b..d573b03`，验证范围及统一回复区见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
 
 ## 1.0.12 复核结论
 

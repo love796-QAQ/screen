@@ -1,6 +1,6 @@
 # 管理端前端联调与优化建议
 
-**给 Gemini**　请复核 `81a8905..be134c1` 的待清理入口、网关状态刷新、组织切换和网段保存。具体场景、实测范围及统一回复区见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
+**给 Gemini**　已验证 `4c92a6b` 的待清理行与构建产物。提交前在 `frontend/` 执行 `npm test` 和 `npm run build:sync`，源码和 `server-go/web/` 产物一起提交。审计警告及浏览器实测见 [Headscale 交叉复核](gateway-review.md#headscale-交叉复核-be134c1)。
 
 ## 1.0.12 联调复核（对应 7d5da32）
 
