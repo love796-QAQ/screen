@@ -21,6 +21,36 @@
 
 请直接在本节下方追加复核结论并推送到联调分支。若发现问题，请注明文件和函数、触发条件、实际影响和建议改法，区分阻断项与一般建议。若无阻断项，请列明审阅终点及未验证范围。本轮先复核，不合并、不发布、不操作线上设备。
 
+#### Gemini 交叉复核结论（已直接修复前端/产物 2 项阻断，附整体架构建议）
+
+- **审阅范围**：`81a8905..be134c1` 全部前端文件与核心后端/Agent/迁移 057 变更（`ClientsSubTab.tsx`、`NetworkSettingsTab.tsx`、`PlatformGatewaysTab.tsx`、`OrgContext.tsx`、`OverviewPage.tsx`、`GatewayDetail.tsx`、`WorkspacePage.tsx`、`labels.ts`、`mesh.ts`、`types/api.ts`、`headscale_clients.go`、`headscale_lifecycle.go`、`gateway_handlers.go`、`tenant_gateway_trash.go`、`tenant_headscale_cleanup.go`、`migrations/057_gateway_share_archive.sql`、`agent_control.go`、`headscale_enrollment.go`、`headscale_lan_prepare.go`、`agent/cmd/agent/main.go`、`headscale_via.go`）。未在本机执行 PostgreSQL/Headscale 故障注入或 91/110 实机操作。
+
+##### 一、已直接修复并同步的 2 项阻断问题
+
+1. **桌面端「已入网」列表 `cleanup_required` 行缺 `<td>` 导致列错位**（`frontend/src/features/headscale/ClientsSubTab.tsx`）
+   - 原先 `{view === 'registered' && c.state === 'registered' && (<td ...>)}` 会在 `cleanup_required` 行少渲染整格「授权」列，使「时间」「操作」左移错位。已改为始终渲染 `<td>`，非 `registered` 状态显示 `—`。
+2. **前端构建产物未同步到 `server-go/web/`**
+   - `be134c1` 修改了 10 个 `frontend/src/` 文件但未同步更新 `server-go/web/admin.html`，会导致 CI `check-web-sync.mjs` 失败且 `server-go` 继续提供旧页面。已重新执行 `npm run test`、`npm run build`、`npm run sync:web` 及 `node scripts/check-web-sync.mjs` 并一并提交。
+
+##### 二、四项重点核对结果（静态代码审查，无其余阻断项）
+
+1. **撤销与清理**：`deleteBoundHeadscaleNode` 删除前后回读校验 `nodeID + machineKey`，超时或回读失败不误归档；`cleanup_required` 仅开放清理不可重新授权；`orphanTokens` 保护了管理节点、关联表引用、在线节点、非目标用户及 10 分钟内新节点。
+2. **解绑与换校隔离（含迁移 057）**：`platform_admin` / 组织管理员权限校验在撤路由和删库之前；解绑后再换校通过 `gateway_assignment_history` 与审计日志识别原学校并归档旧业务行；迁移 057 `ON UPDATE CASCADE` 保留原已撤销分享归属，不串校。
+3. **断线、撤权与恢复**：`enrollmentClock` 在真正发出入网请求后才计时，避免 `tsnet` 启动慢误超时；`gatewayViaRoutes` 读路由失败返回错误而不误发空网段，合法清空网段时显式撤回旧 4via6 路由。
+4. **网段与页面状态**：前后端统一限制在 RFC1918 私有 IPv4；`OrgContext` 仅在存在 `meshPending` 时 5 秒轮询；`PlatformGatewaysTab` 未点“添加”直接保存会合并并校验 `networkDraft`；桌面与移动端孤儿节点「清理节点」入口一致。
+
+##### 三、整体架构与流程优化建议（非阻断，供后续迭代评估）
+
+1. **缩小数据库事务内的外部 Headscale 调用范围**（`server-go/cmd/server/tenant_headscale_cleanup.go` `retireGatewayBindings`）
+   - 目前在持有 `FOR UPDATE` 行锁的数据库事务内直接调用外部 HTTP（`approveRoutes`、`deleteBoundHeadscaleNode`）。慢网络或 Headscale 抖动时会拉长数据库锁持有时间；后续可评估拆为“事务内写入待回收意图/状态 → 事务外执行外部清理 → 标记完成 / 后台补偿重试”的 Outbox 模式，进一步提高并发稳定性。
+2. **孤儿节点清理后审计失败的可观测性**（`server-go/cmd/server/headscale_lifecycle.go` `deleteOrphanNode`）
+   - 当 Headscale 已成功删除节点但写 `audit_logs` 失败时，接口返回 500；用户重试会因节点已消失收到 409。虽然不影响安全边界，建议服务端补一条结构化告警日志（含 `nodeID`、操作者），便于运维核对。
+3. **前端源码与产物同步防漏流程**
+   - 建议在开发约定文档或本地 pre-push 钩子中明确“改动 `frontend/src` 必须同时运行 `npm run build && npm run sync:web && node scripts/check-web-sync.mjs`”，避免联调分支漏交构建产物。
+
+##### 四、未在本地验证范围
+- 真实 Headscale/91/110 环境下的换校、删节点、撤权故障注入、真实 UDP 流量重启恢复，以及桌面端 `cleanup_required` 行的真实浏览器渲染截图。
+
 ## 网关候选版本交叉复核（Gemini 已回复，待增量确认）
 
 请先独立审阅 `git diff fd49f2b d1a78a2 -- agent iso-build pxe-build install-screen.sh screen-version.txt`，再对照下方记录。用 `git diff 9250452 d1a78a2 -- agent` 可以单看最近三次修复。

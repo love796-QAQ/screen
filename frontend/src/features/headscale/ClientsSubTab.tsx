@@ -493,22 +493,26 @@ export function ClientsSubTab({
                                 {CLIENT_STATE_LABELS[c.state] || c.state}
                               </Badge>
                             </td>
-                            {view === 'registered' && c.state === 'registered' && (
+                            {view === 'registered' && (
                               <td className="px-4 py-3 align-top">
-                                <div className="flex flex-wrap gap-1">
-                                  <Badge tone={hasMesh ? 'purple' : 'neutral'}>{hasMesh ? '完全互访' : '普通接入'}</Badge>
-                                  {hasAll && <Badge tone="info">全部可授权网关</Badge>}
-                                  {servingRoutes > 0 && <Badge tone="success">提供路由 {servingRoutes}</Badge>}
-                                  {shareCount > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenSharesForClient(c.id)}
-                                      className="cursor-pointer"
-                                    >
-                                      <Badge tone="info">有效分享 {shareCount}</Badge>
-                                    </button>
-                                  )}
-                                </div>
+                                {c.state === 'registered' ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    <Badge tone={hasMesh ? 'purple' : 'neutral'}>{hasMesh ? '完全互访' : '普通接入'}</Badge>
+                                    {hasAll && <Badge tone="info">全部可授权网关</Badge>}
+                                    {servingRoutes > 0 && <Badge tone="success">提供路由 {servingRoutes}</Badge>}
+                                    {shareCount > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenSharesForClient(c.id)}
+                                        className="cursor-pointer"
+                                      >
+                                        <Badge tone="info">有效分享 {shareCount}</Badge>
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[var(--text-muted)]">—</span>
+                                )}
                               </td>
                             )}
                             <td className="px-4 py-3 align-top tabular-mono text-[var(--text-muted)]">
