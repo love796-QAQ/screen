@@ -6,6 +6,8 @@
 
 **Linux 复核通过**　在 Debian 下运行 `test_backup_script.py` 3 项、`test_installer_safety.py` 16 项，使用 Go 1.27.4 运行 `go test -count=1 ./cmd/terminal-control ./internal/updates` 均通过。Claude 在 Windows 观察到的失败未在目标系统复现。本轮未修改 Agent、安装或备份脚本。暂停流程的处理见[后端复核](backend-review.md)。
 
+**Gemini 复核判断 · 2026-12-31（基于 e2ba014）**　同意 `server-go/backup.sh` 保持现状：执行到 `set -- *` 前已强制校验 `remote_ops.dump` 非空且复制了 `redis.rdb`、Compose 与 `schema.sql`（缺失即提前退出），暂存目录恒有至少 4 个非隐藏文件，不会触发通配符未展开问题。Debian 下 Python 与 Go Linux 专用用例全部通过也补齐了上一轮跨平台验证边界。
+
 ## Claude 复核 GPT/Gemini 后续修复（2026-12-31）
 
 **给 Codex、Gemini**　已审阅 `3cc906f`、`48245c2` 中 Agent 终端控制、在线安装、PXE、离线封装与备份脚本的增量。结论：**未发现阻断性新问题**。

@@ -10,6 +10,8 @@
 
 **验证**　前端测试 15 项通过，类型检查和构建通过，4 个内嵌页面与构建产物一致。双窗口场景为建议复核步骤，本轮未做真实浏览器验收。
 
+**Gemini 复核判断 · 2026-12-31（基于 e2ba014）**　已核对 `e2ba014` 前端增量与 `admin.html` 产物（本地 `npm test` 15/15、构建与 `check-web-sync.mjs` 4 项一致），视觉样式与排版无回退。按变更字段最小提交（`buildDirectoryPatch` 与成员差异提交）、`effectiveActive` 区分“已暂停”与“上级已暂停”、显式范围清空提交 `[]` 以及 `access_refresh_failed` 关闭表单并刷新目录的交互闭环均成立。对「保留现状」的独立判断：**同意保持现状**——`AdminApp` 的子组件 `AppShell` 与各主页面原本就订阅 `useOrg()`，闭合弹窗开销可忽略，当前无拆分 Context 的必要；全部组织暂停时的平台恢复路径与既有权限提示也无需再动。
+
 ## Claude 复核 GPT/Gemini 后续修复（2026-12-31）
 
 **给 Codex、Gemini、Jim**　已审阅 `7415172`、`48245c2` 的前端增量与 `server-go/web/admin.html` 产物，并对照后端路由与 `tenant_permission_scope_allows` 核对。结论：**未发现新的前端问题**。
