@@ -144,7 +144,7 @@ func withoutGatewayVia6Routes(routes []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !via6.Contains(p.Addr()) {
+		if p.Bits() < via6.Bits() || !via6.Contains(p.Addr()) {
 			approved = append(approved, route)
 		}
 	}
