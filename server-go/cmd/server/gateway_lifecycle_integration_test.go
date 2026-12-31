@@ -94,6 +94,7 @@ func TestCrossOrganizationBindKeepsOldGatewayBusinessIsolated(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	must(migrate(ctx, db))
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('rebind-a') RETURNING id::text`).Scan(&aID))
 	must(db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES('rebind-b') RETURNING id::text`).Scan(&bID))
 	defer func() {
@@ -101,7 +102,7 @@ func TestCrossOrganizationBindKeepsOldGatewayBusinessIsolated(t *testing.T) {
 		_, _ = db.ExecContext(ctx, `DELETE FROM users WHERE id::text=$1`, admin)
 		_, _ = db.ExecContext(ctx, `DELETE FROM devices WHERE id::text=$1`, oldDevice)
 		_, _ = db.ExecContext(ctx, `DELETE FROM gateways WHERE id::text=$1 OR canteen_id::text=$2`, gID, bDept)
-		_, _ = db.ExecContext(ctx, `DELETE FROM canteens WHERE id::text IN ($1,$2)`, aDept, bDept)
+		_, _ = db.ExecContext(ctx, `DELETE FROM canteens WHERE school_id::text IN ($1,$2)`, aID, bID)
 		_, _ = db.ExecContext(ctx, `DELETE FROM schools WHERE id::text IN ($1,$2)`, aID, bID)
 	}()
 	must(db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,'a') RETURNING id::text`, aID).Scan(&aDept))
@@ -136,6 +137,16 @@ func TestCrossOrganizationBindKeepsOldGatewayBusinessIsolated(t *testing.T) {
 	app := &app{db: db, memory: map[string]*Gateway{}, operatorTokens: map[string]loginSession{}}
 	must(db.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,role,platform_admin) VALUES($1,'x','admin',true) RETURNING id::text`, physicalID).Scan(&admin))
 	actor := context.WithValue(ctx, principalKey{}, loginSession{UserID: admin})
+	var blocked string
+	must(db.QueryRowContext(ctx, `WITH parent AS (
+		INSERT INTO canteens(school_id,name,state) VALUES($1,'paused','suspended') RETURNING id)
+		INSERT INTO canteens(school_id,name,parent_id) SELECT $1,'child',id FROM parent RETURNING id::text`, aID).Scan(&blocked))
+	if _, err = app.updateGatewaySettings(actor, physicalID, gatewaySettingsRequest{CanteenID: blocked, AllowedNetworks: []string{}}); err != gatewayInputError("target department is unavailable") {
+		t.Fatalf("move to child of suspended department: %v", err)
+	}
+	if _, err = app.bind(actor, physicalID, bindRequest{CanteenID: blocked}); err != gatewayInputError("target department is unavailable") {
+		t.Fatalf("bind to child of suspended department: %v", err)
+	}
 	_, err = db.ExecContext(ctx, `INSERT INTO device_shares(id,gateway,department,gateway_key,owner_id,owner_version,target,web_port,web_tls,ssh_port,secret_hash,web_hash)
 	VALUES($1,$1,$2,'key',$3,1,'gateway',0,false,22,'x','x')`, physicalID, aDept, admin)
 	must(err)

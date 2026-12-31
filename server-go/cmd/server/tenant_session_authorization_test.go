@@ -256,6 +256,25 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 		return sessionID, useCtx
 	}
 	sshID, sshCtx := newActive("ssh_terminal")
+	// Exercise a still-open session without relying on the suspension handler
+	// to have already closed it.
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET parent_id=$2 WHERE id=$1`, deptA, deptAOther)
+	must(err)
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET state='suspended' WHERE id=$1`, deptAOther)
+	must(err)
+	allowed, err := a.tenantSessionBusinessAllowed(ctx, user, sshID, "ssh_terminal")
+	must(err)
+	_, trustErr := a.sshTrustTarget(ctx, &remoteSession{GatewayID: suffix + "-ga", Port: 22, TargetType: "gateway_self"})
+	tx, err := db.BeginTx(ctx, nil)
+	must(err)
+	revoked, err := revokeSessions(ctx, tx, user, user, false, "")
+	must(tx.Rollback())
+	must(err)
+	if allowed || trustErr != sql.ErrNoRows || len(revoked) != 1 || revoked[0] != sshID {
+		t.Fatalf("suspended parent: allowed=%v SSH target=%v revoked=%v", allowed, trustErr, revoked)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET state='active',parent_id=NULL WHERE id IN ($1,$2)`, deptA, deptAOther)
+	must(err)
 	must(func() error {
 		_, e := db.ExecContext(ctx, `DELETE FROM organization_role_permissions WHERE role_id=$1::uuid AND action='ssh_terminal'`, role)
 		return e

@@ -43,7 +43,10 @@ func (a *app) sshTrustTarget(ctx context.Context, s *remoteSession) (sshHostTrus
 		ref = "gateway_self"
 	}
 	var t sshHostTrust
-	err := a.db.QueryRowContext(ctx, `SELECT g.id::text,g.gateway_id,c.school_id::text FROM gateways g JOIN canteens c ON c.id=g.canteen_id JOIN schools sc ON sc.id=c.school_id WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active' AND sc.deleted_at IS NULL AND sc.suspended_at IS NULL`, s.GatewayID).Scan(&t.GatewayRowID, &t.GatewayID, &t.OrganizationID)
+	err := a.db.QueryRowContext(ctx, `SELECT g.id::text,g.gateway_id,c.school_id::text FROM gateways g
+		JOIN canteens c ON c.id=g.canteen_id JOIN schools sc ON sc.id=c.school_id
+		WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND sc.deleted_at IS NULL
+		AND sc.suspended_at IS NULL AND `+activeDepartmentSQL, s.GatewayID).Scan(&t.GatewayRowID, &t.GatewayID, &t.OrganizationID)
 	t.TargetRef, t.Port = ref, s.Port
 	return t, err
 }

@@ -292,7 +292,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				return
 			}
 			var targetOrg string
-			if err := a.db.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, b.CanteenID).Scan(&targetOrg); err != nil {
+			if err := a.db.QueryRowContext(r.Context(), gatewayTargetOrgSQL, b.CanteenID).Scan(&targetOrg); err != nil {
 				managementError(w, "target department is unavailable", 400)
 				return
 			}
@@ -338,7 +338,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				return
 			}
 			var targetOrg string
-			if err = a.db.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, body.CanteenID).Scan(&targetOrg); err != nil {
+			if err = a.db.QueryRowContext(r.Context(), gatewayTargetOrgSQL, body.CanteenID).Scan(&targetOrg); err != nil {
 				managementError(w, "target department is unavailable", http.StatusBadRequest)
 				return
 			}

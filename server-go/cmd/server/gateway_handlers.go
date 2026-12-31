@@ -34,6 +34,10 @@ type gatewaySettingsRequest struct {
 
 const gatewayNameMaxLength = 160
 
+// Shared by the HTTP preflight and the locked assignment transaction.
+const gatewayTargetOrgSQL = `SELECT c.school_id::text FROM canteens c JOIN schools s ON s.id=c.school_id
+	WHERE c.id=$1::uuid AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND ` + activeDepartmentSQL
+
 type gatewayNameRequest struct {
 	Name string `json:"name"`
 }
@@ -94,7 +98,7 @@ func (a *app) bind(ctx context.Context, id string, r bindRequest) (*Gateway, err
 	}
 	// FOR SHARE keeps the target department stable through the assignment. The
 	// shared tenant structure lock above also covers the recursive delete path.
-	if e = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active' FOR SHARE`, r.CanteenID).Scan(&targetSchool); e != nil {
+	if e = tx.QueryRowContext(ctx, gatewayTargetOrgSQL+` FOR SHARE OF c`, r.CanteenID).Scan(&targetSchool); e != nil {
 		return nil, gatewayInputError("target department is unavailable")
 	}
 	// A gateway row owns devices, SSH settings, and audit relationships. Moving
@@ -253,7 +257,7 @@ func (a *app) updateGatewaySettings(ctx context.Context, id string, r gatewaySet
 	if err = tx.QueryRowContext(ctx, `SELECT g.id::text,c.school_id::text,c.id::text FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$1 AND g.deleted_at IS NULL FOR UPDATE OF g`, id).Scan(&dbID, &currentOrg, &currentDepartment); err != nil {
 		return nil, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active' FOR SHARE`, r.CanteenID).Scan(&targetOrg); err != nil {
+	if err = tx.QueryRowContext(ctx, gatewayTargetOrgSQL+` FOR SHARE OF c`, r.CanteenID).Scan(&targetOrg); err != nil {
 		return nil, gatewayInputError("target department is unavailable")
 	}
 	if currentOrg != targetOrg || (r.OrganizationID != "" && r.OrganizationID != currentOrg) {

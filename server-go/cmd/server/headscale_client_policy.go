@@ -217,6 +217,8 @@ func (a *app) headscalePolicyGrants(ctx context.Context, origin, autoNode string
 }
 
 func (a *app) gatewayGrantRows(ctx context.Context, origin, autoNode string, expand bool) ([]headscalePolicyGrant, error) {
+	// Only policy expansion ($3) requires active ancestors. Administrators
+	// must still be able to see and revoke saved grants during suspension.
 	rows, err := a.db.QueryContext(ctx, browserClientSQL+`, ports AS (
  SELECT client_id,gateway_db_id,port FROM headscale_client_gateway_grants
  UNION
@@ -228,8 +230,8 @@ func (a *app) gatewayGrantRows(ctx context.Context, origin, autoNode string, exp
 		JOIN gateways g ON g.id=p.gateway_db_id LEFT JOIN gateway_headscale_nodes n ON n.gateway_db_id=g.id AND n.origin=c.origin
 		WHERE c.origin=$1 AND c.revoked_at IS NULL AND g.deleted_at IS NULL AND g.canteen_id IS NOT NULL AND EXISTS(
    SELECT 1 FROM canteens c JOIN schools s ON s.id=c.school_id
-   WHERE c.id=g.canteen_id AND c.deleted_at IS NULL AND c.state='active'
-     AND s.deleted_at IS NULL AND s.suspended_at IS NULL)
+   WHERE c.id=g.canteen_id AND c.deleted_at IS NULL AND s.deleted_at IS NULL
+     AND (NOT $3 OR (s.suspended_at IS NULL AND `+activeDepartmentSQL+`)))
  ORDER BY c.id,g.gateway_id,p.port`, origin, autoNode, expand)
 	if err != nil {
 		return nil, err
@@ -665,6 +667,11 @@ func (a *app) publishHeadscaleClientPolicy(ctx context.Context, origin, key stri
 	return err
 }
 
+const recoveringGatewaysSQL = `SELECT COALESCE(string_agg(g.gateway_id,','),'') FROM gateway_headscale_nodes n
+ JOIN gateways g ON g.id=n.gateway_db_id JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id
+ WHERE n.origin=$1 AND n.node_id IS NOT NULL AND g.deleted_at IS NULL AND ` + activeDepartmentSQL + `
+ AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND g.last_heartbeat>now()-interval '90 seconds'`
+
 func (a *app) runHeadscaleClientPolicySync(ctx context.Context) {
 	if a.db == nil || !headscaleClientPolicyEnabled() {
 		return
@@ -675,8 +682,7 @@ func (a *app) runHeadscaleClientPolicySync(ctx context.Context) {
 	if headscaleUserspaceEnabled() && headscaleEnrollmentEnabled() {
 		var recovering string
 		var expiryPending bool
-		if a.db.QueryRowContext(ctx, `SELECT
-			(SELECT COALESCE(string_agg(g.gateway_id,','),'') FROM gateway_headscale_nodes n JOIN gateways g ON g.id=n.gateway_db_id JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id WHERE n.origin=$1 AND n.node_id IS NOT NULL AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active' AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND g.last_heartbeat>now()-interval '90 seconds'),
+		if a.db.QueryRowContext(ctx, `SELECT (`+recoveringGatewaysSQL+`),
 			EXISTS(SELECT 1 FROM headscale_subnet_grants WHERE expires_at<=now()+interval '20 seconds'
 			UNION ALL SELECT 1 FROM headscale_device_grants WHERE expires_at<=now()+interval '20 seconds'
 			UNION ALL SELECT 1 FROM device_shares WHERE revoked_at IS NULL AND expires_at<=now()+interval '20 seconds')`,

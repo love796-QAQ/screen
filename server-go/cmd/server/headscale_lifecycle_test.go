@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -166,17 +167,22 @@ func TestSuspendGatewayRoutesPostgres(t *testing.T) {
 		}
 	})
 	t.Setenv("HEADSCALE_MANAGE_CLIENT_POLICY", "true")
-	var org, dept, other, actor, gateway string
+	t.Setenv("HEADSCALE_USERSPACE_EXPERIMENTAL", "true")
+	t.Setenv("HEADSCALE_LAN_EXPERIMENTAL", "true")
+	var org, dept, other, actor, gateway, physicalID string
 	err := db.QueryRow(`WITH s AS (INSERT INTO schools(name) VALUES(gen_random_uuid()::text) RETURNING id),
  c AS (INSERT INTO canteens(school_id,name) SELECT id,'parent' FROM s RETURNING id),
  leaf AS (INSERT INTO canteens(school_id,parent_id,name) SELECT s.id,c.id,'with gateway' FROM s,c RETURNING id),
  d AS (INSERT INTO canteens(school_id,name) SELECT id,'other' FROM s RETURNING id),
  u AS (INSERT INTO users(username,password_hash,role,platform_admin) VALUES(gen_random_uuid()::text,'x','admin',true) RETURNING id),
- g AS (INSERT INTO gateways(gateway_id,canteen_id,public_key) SELECT gen_random_uuid()::text,id,'test' FROM leaf RETURNING id),
+ g AS (INSERT INTO gateways(gateway_id,canteen_id,public_key,last_heartbeat) SELECT gen_random_uuid()::text,id,'test',now() FROM leaf RETURNING id,gateway_id),
+ client AS (INSERT INTO headscale_client_enrollments(origin,user_id,node_id,machine_key,gateway_scope,application_state)
+ SELECT $1,id,'73','m73','mesh','registered' FROM u RETURNING id),
+ saved AS (INSERT INTO headscale_client_gateway_grants(client_id,gateway_db_id,port) SELECT client.id,g.id,22 FROM client,g),
  lan AS (INSERT INTO gateway_allowed_networks(gateway_id,cidr) SELECT id,'192.168.1.0/24' FROM g),
  b AS (INSERT INTO gateway_headscale_nodes(gateway_db_id,origin,node_id,machine_key,preauth_key_id,preauth_expires_at)
  SELECT id,$1,'72','m72','72',now() FROM g)
- SELECT s.id::text,c.id::text,d.id::text,u.id::text,g.id::text FROM s,c,d,u,g`, origin).Scan(&org, &dept, &other, &actor, &gateway)
+ SELECT s.id::text,c.id::text,d.id::text,u.id::text,g.id::text,g.gateway_id FROM s,c,d,u,g`, origin).Scan(&org, &dept, &other, &actor, &gateway, &physicalID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +192,7 @@ func TestSuspendGatewayRoutesPostgres(t *testing.T) {
 	defer db.Exec("DELETE FROM gateways WHERE id=$1", gateway)
 	defer db.Exec("DELETE FROM gateway_allowed_networks WHERE gateway_id=$1", gateway)
 	defer db.Exec("DELETE FROM gateway_headscale_nodes WHERE gateway_db_id=$1", gateway)
+	defer db.Exec("DELETE FROM headscale_client_enrollments WHERE origin=$1", origin)
 	a := &app{db: db, headscalePolicyWake: make(chan struct{}, 1), operatorTokens: map[string]loginSession{
 		credentialHash("suspend"): {UserID: actor, Role: "admin", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
 	}}
@@ -206,27 +213,64 @@ func TestSuspendGatewayRoutesPostgres(t *testing.T) {
 			<-a.headscalePolicyWake
 		}
 	}
-	checkRoutes := func(want int) {
+	// Keep the listeners ready even during suspension to exercise the policy
+	// checks independently of gateway disconnects and lease expiry.
+	until := time.Now().Add(time.Minute)
+	policy := &app{db: db, conns: map[string]*agentConn{physicalID: {headscaleLAN: headscaleLANPreparation{
+		userspace: true, address: netip.MustParseAddr("100.64.0.72"),
+		localReady: map[int]bool{22: true, 80: true}, readyUntil: map[int]time.Time{22: until, 80: until},
+	}}}}
+	checkAccess := func(want int) {
 		t.Helper()
+		ctx := context.Background()
 		node := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "72"}, MachineKey: "m72"}
-		routes, err := a.gatewayViaRoutes(context.Background(), origin, "test", gateway, node)
+		routes, err := a.gatewayViaRoutes(ctx, origin, "test", gateway, node)
 		if err != nil || len(routes) != want {
 			t.Fatalf("child routes=%v, want %d, err=%v", routes, want, err)
 		}
+		var recovering string
+		if err := db.QueryRowContext(ctx, recoveringGatewaysSQL, origin).Scan(&recovering); err != nil || (recovering == physicalID) != (want == 1) {
+			t.Fatalf("startup recovery gateway=%q, want %d, err=%v", recovering, want, err)
+		}
+		local, err := policy.headscalePolicyGrants(ctx, origin, browserAutoNode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lan, err := policy.headscaleLANPolicyGrants(ctx, origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants, err := policy.authorizedHeadscalePolicyGrants(ctx, origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authorized := 0
+		for _, grant := range grants {
+			if grant.GatewayID == physicalID {
+				authorized++
+			}
+		}
+		if len(local) != 2*want || len(lan) != want || authorized != 3*want {
+			t.Fatalf("child gateway: local=%d LAN=%d authorized=%d, want %d/%d/%d", len(local), len(lan), authorized, 2*want, want, 3*want)
+		}
+		saved, err := policy.gatewayGrantRows(ctx, origin, "", false)
+		if err != nil || len(saved) != 1 || saved[0].GatewayID != physicalID || saved[0].Port != 22 {
+			t.Fatalf("saved grant unavailable to admin: %v, err=%v", saved, err)
+		}
 	}
 	patch(other, "suspended", 200, 0, true)
-	checkRoutes(1)
+	checkAccess(1)
 	patch(dept, "suspended", 200, 1, true)
-	checkRoutes(0)
+	checkAccess(0)
 	patch(dept, "active", 200, 1, true)
-	checkRoutes(1)
+	checkAccess(1)
 	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "72")
 	patch(org, "suspended", 503, 1, false)
-	checkRoutes(1)
+	checkAccess(1)
 	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
 	patch(org, "suspended", 200, 2, true)
 	patch(org, "suspended", 200, 2, false)
-	checkRoutes(0)
+	checkAccess(0)
 	patch(org, "active", 200, 2, true)
-	checkRoutes(1)
+	checkAccess(1)
 }
