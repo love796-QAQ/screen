@@ -124,7 +124,7 @@ lsblk() { case "$*" in *PKNAME*) echo '';; *) echo 'vda disk 0';; esac; }
         block = script[script.index('grub_url='):script.index('cat > "$out/boot.ipxe"')]
         with tempfile.TemporaryDirectory() as out:
             for url in ('', 'https://example.org/view?a=1&b=2',
-                        'https://example.org/chef\'s-menu?q="$name"&path=a\\b'):
+                        "https://example.org/chef's-menu?q=%22$name%22&path=a%5Cb%60"):
                 with self.subTest(url=url):
                     env = dict(os.environ, url=url, out=out, screen_version='v1.1.9')
                     subprocess.run(['sh', '-ec', block], env=env, check=True)
@@ -134,6 +134,18 @@ lsblk() { case "$*" in *PKNAME*) echo '';; *) echo 'vda disk 0';; esac; }
                     self.assertEqual(arg, '"kiosk.url=' + url.replace('\\', '\\\\')
                                      .replace('"', '\\"').replace('$', '\\$') + '"')
                     self.assertEqual(shlex.split(arg.replace('\\$', '$')), ['kiosk.url=' + url])
+
+    def test_boot_scripts_reject_raw_delimiters_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            offline = Path(temp) / 'repack-url.sh'
+            shutil.copyfile(BASE.parent / 'offline-kit/repack-url.sh', offline)
+            for char in ('"', '\\', '`'):
+                url = 'https://example.org/show?a=1&b=' + char
+                for args in ([str(offline), url], [str(BASE.parent / 'pxe-build/build-pxe.sh'),
+                                                  'missing.iso', url, temp + '/out']):
+                    result = subprocess.run(['sh', *args], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('%22', result.stderr)
 
     def test_invalid_iso_does_not_delete_previous_pxe_output(self):
         with tempfile.TemporaryDirectory() as temp:

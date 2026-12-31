@@ -147,3 +147,86 @@ func TestRetireGatewayBatchPostgres(t *testing.T) {
 		t.Fatalf("got %d lists and %d route writes", reads.Load(), writes.Load())
 	}
 }
+
+func TestSuspendGatewayRoutesPostgres(t *testing.T) {
+	var writes atomic.Int32
+	db, origin := cleanupTestDB(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/node":
+			fmt.Fprint(w, `{"nodes":[{"id":"72","machineKey":"m72","approvedRoutes":["fd7a:115c:a1e0:b1a:0:1:c0a8:100/120","10.0.0.0/24"]}]}`)
+		case "POST /api/v1/node/72/approve_routes":
+			var in struct{ Routes []string }
+			if json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Routes) != 1 || in.Routes[0] != "10.0.0.0/24" {
+				t.Error("suspension should withdraw only 4via6 routes")
+			}
+			writes.Add(1)
+			jsonOut(w, struct{}{})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	t.Setenv("HEADSCALE_MANAGE_CLIENT_POLICY", "true")
+	var org, dept, other, actor, gateway string
+	err := db.QueryRow(`WITH s AS (INSERT INTO schools(name) VALUES(gen_random_uuid()::text) RETURNING id),
+ c AS (INSERT INTO canteens(school_id,name) SELECT id,'parent' FROM s RETURNING id),
+ leaf AS (INSERT INTO canteens(school_id,parent_id,name) SELECT s.id,c.id,'with gateway' FROM s,c RETURNING id),
+ d AS (INSERT INTO canteens(school_id,name) SELECT id,'other' FROM s RETURNING id),
+ u AS (INSERT INTO users(username,password_hash,role,platform_admin) VALUES(gen_random_uuid()::text,'x','admin',true) RETURNING id),
+ g AS (INSERT INTO gateways(gateway_id,canteen_id,public_key) SELECT gen_random_uuid()::text,id,'test' FROM leaf RETURNING id),
+ lan AS (INSERT INTO gateway_allowed_networks(gateway_id,cidr) SELECT id,'192.168.1.0/24' FROM g),
+ b AS (INSERT INTO gateway_headscale_nodes(gateway_db_id,origin,node_id,machine_key,preauth_key_id,preauth_expires_at)
+ SELECT id,$1,'72','m72','72',now() FROM g)
+ SELECT s.id::text,c.id::text,d.id::text,u.id::text,g.id::text FROM s,c,d,u,g`, origin).Scan(&org, &dept, &other, &actor, &gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DELETE FROM users WHERE id=$1", actor)
+	defer db.Exec("DELETE FROM schools WHERE id=$1", org)
+	defer db.Exec("DELETE FROM canteens WHERE school_id=$1", org)
+	defer db.Exec("DELETE FROM gateways WHERE id=$1", gateway)
+	defer db.Exec("DELETE FROM gateway_allowed_networks WHERE gateway_id=$1", gateway)
+	defer db.Exec("DELETE FROM gateway_headscale_nodes WHERE gateway_db_id=$1", gateway)
+	a := &app{db: db, headscalePolicyWake: make(chan struct{}, 1), operatorTokens: map[string]loginSession{
+		credentialHash("suspend"): {UserID: actor, Role: "admin", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
+	}}
+	patch := func(id, state string, code int, wantWrites int32, wake bool) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"state":"`+state+`"}`))
+		r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "suspend"})
+		w := httptest.NewRecorder()
+		if id == org {
+			a.tenantOrganizationDetail(w, r, id)
+		} else {
+			a.tenantDepartmentDetail(w, r, id, false)
+		}
+		if w.Code != code || writes.Load() != wantWrites || (len(a.headscalePolicyWake) > 0) != wake {
+			t.Fatalf("state %s: %d %s, writes=%d wake=%d", state, w.Code, w.Body, writes.Load(), len(a.headscalePolicyWake))
+		}
+		if wake {
+			<-a.headscalePolicyWake
+		}
+	}
+	checkRoutes := func(want int) {
+		t.Helper()
+		node := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "72"}, MachineKey: "m72"}
+		routes, err := a.gatewayViaRoutes(context.Background(), origin, "test", gateway, node)
+		if err != nil || len(routes) != want {
+			t.Fatalf("child routes=%v, want %d, err=%v", routes, want, err)
+		}
+	}
+	patch(other, "suspended", 200, 0, true)
+	checkRoutes(1)
+	patch(dept, "suspended", 200, 1, true)
+	checkRoutes(0)
+	patch(dept, "active", 200, 1, true)
+	checkRoutes(1)
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "72")
+	patch(org, "suspended", 503, 1, false)
+	checkRoutes(1)
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
+	patch(org, "suspended", 200, 2, true)
+	patch(org, "suspended", 200, 2, false)
+	checkRoutes(0)
+	patch(org, "active", 200, 2, true)
+	checkRoutes(1)
+}

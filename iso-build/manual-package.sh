@@ -16,7 +16,7 @@ for output_file in "$OUT" "$OUT.sha256"; do
 done
 test -s "$BUILD/binary/live/filesystem.squashfs"
 test -f "$BUILD/screen-kiosk-url.txt"
-python3 "$root_dir/assets/screen-validate-url" "$(cat "$BUILD/screen-kiosk-url.txt")" || { echo 'invalid screen URL' >&2; exit 1; }
+python3 "$root_dir/assets/screen-validate-url" --boot "$(cat "$BUILD/screen-kiosk-url.txt")" || { echo 'invalid screen URL (encode double quotes, backslashes and backticks as %22, %5C and %60)' >&2; exit 1; }
 python3 "$root_dir/check-output-path.py" iso "$STAGE" "$root_dir/.." "$ROOTFS" "$OUT" "$BUILD/binary"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/live" "$STAGE/boot/grub" "$STAGE/EFI/BOOT"

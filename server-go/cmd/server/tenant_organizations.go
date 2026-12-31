@@ -41,7 +41,32 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 	} else if !a.requireTenantOrganizationAdmin(w, r, id) {
 		return
 	}
-	res, err := a.db.ExecContext(r.Context(), `UPDATE schools SET name=CASE WHEN $2='' THEN name ELSE $2 END,suspended_at=CASE WHEN $3::text='suspended' THEN now() WHEN $3::text='active' THEN NULL ELSE suspended_at END WHERE id::text=$1 AND deleted_at IS NULL`, id, name, body.State)
+	ctx := r.Context()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "organization update unavailable", 503)
+		return
+	}
+	defer tx.Rollback()
+	stateChanged := false
+	if body.State != nil {
+		if err := lockTenantStructure(ctx, tx); err != nil {
+			http.Error(w, "organization update unavailable", 503)
+			return
+		}
+		var suspended bool
+		err = tx.QueryRowContext(ctx, `SELECT suspended_at IS NOT NULL FROM schools WHERE id::text=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&suspended)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "organization update unavailable", 503)
+			return
+		}
+		stateChanged = suspended != (*body.State == "suspended")
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE schools SET name=CASE WHEN $2='' THEN name ELSE $2 END,suspended_at=CASE WHEN $3::text='suspended' THEN COALESCE(suspended_at, now()) WHEN $3::text='active' THEN NULL ELSE suspended_at END WHERE id::text=$1 AND deleted_at IS NULL`, id, name, body.State)
 	if err != nil {
 		http.Error(w, "organization update failed", 503)
 		return
@@ -50,9 +75,21 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		http.NotFound(w, r)
 		return
 	}
-	if body.State != nil && *body.State == "suspended" {
-		if err := a.revokeUnauthorizedOrganizationSessions(r.Context(), id); err != nil {
-			http.Error(w, "organization updated but session revocation failed", http.StatusServiceUnavailable)
+	if stateChanged && *body.State == "suspended" {
+		if err := retireGatewayBindings(ctx, tx, withdrawGatewayRoutes, schoolBindings, id); err != nil {
+			http.Error(w, "organization gateway routes could not be revoked", 503)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "organization update failed", 503)
+		return
+	}
+	if stateChanged {
+		a.wakeHeadscaleClientPolicy()
+		err := errors.Join(a.revokeUnauthorizedOrganizationSessions(ctx, id), a.scheduleTenantHeadscaleRefresh(ctx, id, ""))
+		if err != nil {
+			http.Error(w, "organization updated but access refresh failed", 503)
 			return
 		}
 	}
@@ -527,7 +564,8 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	var orgID string
-	if err = tx.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended') FOR UPDATE`, id).Scan(&orgID); err != nil {
+	var wasActive, active bool
+	if err = tx.QueryRowContext(r.Context(), `SELECT c.school_id::text,`+activeDepartmentSQL+` FROM canteens c WHERE c.id::text=$1 AND c.deleted_at IS NULL AND c.state IN ('active','suspended') FOR UPDATE`, id).Scan(&orgID, &wasActive); err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -543,21 +581,34 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 		}
 	}
 	name := strings.TrimSpace(body.Name)
-	res, err := tx.ExecContext(r.Context(), `UPDATE canteens SET name=CASE WHEN $2='' THEN name ELSE $2 END,parent_id=CASE WHEN $3 THEN NULLIF($4,'')::uuid ELSE parent_id END,state=COALESCE($5,state),sort_order=COALESCE($6,sort_order) WHERE id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended')`, id, name, body.ParentID != nil, optionalID(body.ParentID), body.State, body.SortOrder)
+	err = tx.QueryRowContext(r.Context(), `UPDATE canteens c SET name=CASE WHEN $2='' THEN name ELSE $2 END,parent_id=CASE WHEN $3 THEN NULLIF($4,'')::uuid ELSE parent_id END,state=COALESCE($5,state),sort_order=COALESCE($6,sort_order) WHERE id::text=$1 AND deleted_at IS NULL AND state IN ('active','suspended') RETURNING `+activeDepartmentSQL, id, name, body.ParentID != nil, optionalID(body.ParentID), body.State, body.SortOrder).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "department changed while updating", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, "department update failed", 503)
 		return
 	}
-	if changed, _ := res.RowsAffected(); changed != 1 {
-		http.Error(w, "department changed while updating", http.StatusConflict)
-		return
+	if wasActive && !active {
+		if err := retireGatewayBindings(r.Context(), tx, withdrawGatewayRoutes, tenantGatewayScope, orgID, id); err != nil {
+			http.Error(w, "department gateway routes could not be revoked", 503)
+			return
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		http.Error(w, "department update failed", http.StatusServiceUnavailable)
 		return
 	}
-	if err := a.revokeUnauthorizedOrganizationSessions(r.Context(), orgID); err != nil {
-		http.Error(w, "department updated but session revocation failed", http.StatusServiceUnavailable)
+	if wasActive != active || body.ParentID != nil {
+		a.wakeHeadscaleClientPolicy()
+	}
+	err = a.revokeUnauthorizedOrganizationSessions(r.Context(), orgID)
+	if wasActive != active {
+		err = errors.Join(err, a.scheduleTenantHeadscaleRefresh(r.Context(), orgID, id))
+	}
+	if err != nil {
+		http.Error(w, "department updated but access refresh failed", http.StatusServiceUnavailable)
 		return
 	}
 	jsonOut(w, map[string]any{"id": id, "organizationId": orgID})

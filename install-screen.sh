@@ -61,6 +61,10 @@ apt-get install -y --no-install-recommends \
   ca-certificates fonts-noto-cjk xclip xdotool imagemagick dnsmasq-base nftables qrencode iproute2 polkitd \
   zenity unclutter-xfixes wmctrl x11vnc locales
 
+if ! LC_ALL=C locale -a | grep -Eix 'zh_CN\.utf-?8' >/dev/null; then
+  localedef -i zh_CN -f UTF-8 zh_CN.UTF-8
+fi
+
 systemctl enable NetworkManager
 if ! id "$SCREEN_USER" &>/dev/null; then
   adduser --disabled-password --gecos 'Public Screen Kiosk' "$SCREEN_USER"
@@ -69,7 +73,8 @@ usermod -aG video,audio,render "$SCREEN_USER"
 sh "$agent_dir/install-agent.sh"
 
 install -d -m 0755 /etc/xdg/openbox /etc/skel/.config/openbox
-install -d -m 0755 /home/screen/.config/openbox /home/screen/.config/gtk-3.0
+install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0700 /home/screen/.config
+install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0755 /home/screen/.config/openbox /home/screen/.config/gtk-3.0
 install -d -m 0755 /etc/X11/xorg.conf.d
 install -d -m 0755 /var/lib/screen-kiosk /usr/local/share/screen-kiosk
 install -m 0644 "$(dirname "$0")/iso-build/assets/unconfigured.html" /usr/local/share/screen-kiosk/unconfigured.html
@@ -88,9 +93,9 @@ install -m 0755 "$ASSETS/screen-kiosk-clear-cache" /usr/local/bin/screen-kiosk-c
 install -m 0755 "$ASSETS/open-network-settings" /usr/local/bin/open-network-settings
 install -m 0755 "$ASSETS/configure-display-url" /usr/local/bin/configure-display-url
 install -m 0755 "$ASSETS/close-config-on-browser-focus" /usr/local/bin/close-config-on-browser-focus
-install -m 0644 "$ASSETS/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
+install -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0644 "$ASSETS/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
 install -m 0644 "$ASSETS/openbox-rc.xml" /etc/skel/.config/openbox/rc.xml
-install -m 0644 "$ASSETS/openbox-rc.xml" /home/screen/.config/openbox/rc.xml
+install -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0644 "$ASSETS/openbox-rc.xml" /home/screen/.config/openbox/rc.xml
 install -m 0644 "$ASSETS/openbox-rc.xml" /etc/xdg/openbox/rc.xml
 install -m 0644 "$ASSETS/xorg-kiosk.conf" /etc/X11/xorg.conf.d/10-kiosk.conf
 printf '%s\nagent=%s\ninstall-mode=online\n' "$SCREEN_VERSION" "$AGENT_VERSION" > /var/lib/screen-kiosk/version

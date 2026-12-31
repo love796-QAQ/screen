@@ -7,8 +7,15 @@ import (
 	"net/netip"
 )
 
-func (a *app) scheduleTenantHeadscaleRefresh(ctx context.Context, organizationID string) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT g.gateway_id FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE c.school_id::text=$1`, organizationID)
+// An empty department selects the whole organization.
+const tenantGatewayScope = schoolBindings + ` AND ($2='' OR c.id IN (
+ WITH RECURSIVE tree AS (
+  SELECT id FROM canteens WHERE school_id::text=$1 AND id::text=$2
+  UNION SELECT d.id FROM canteens d JOIN tree t ON d.parent_id=t.id WHERE d.school_id::text=$1
+ ) SELECT id FROM tree))`
+
+func (a *app) scheduleTenantHeadscaleRefresh(ctx context.Context, organizationID, departmentID string) error {
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT g.gateway_id FROM gateways g JOIN canteens c ON c.id=g.canteen_id WHERE `+tenantGatewayScope, organizationID, departmentID)
 	if err != nil {
 		return err
 	}

@@ -230,7 +230,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
     },
-    [activeOrgId, qc, userKey],
+    [activeOrgId, organizations, qc, userKey],
   );
 
   const refreshMeshClients = React.useCallback(async () => {

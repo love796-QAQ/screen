@@ -6,7 +6,8 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 url=${1:?Usage: ./repack-url.sh <http(s)://display-url> [output.iso]}
 out=${2:-screen-kiosk-offline-installer-amd64.iso}
 case "$url" in http://?*|https://?*) ;; *) echo 'URL must start with http:// or https://' >&2; exit 2;; esac
-# Match screen-validate-url: reject whitespace, control characters and an empty authority.
+# Match screen-validate-url --boot without requiring Python in the offline kit.
+case "$url" in *'"'*|*'\'*|*'`'*) echo 'Encode double quotes, backslashes and backticks as %22, %5C and %60' >&2; exit 2;; esac
 case "$url" in *[[:space:]]*|*[[:cntrl:]]*) echo 'URL must not contain whitespace or control characters' >&2; exit 2;; esac
 authority=${url#*://}
 case "$authority" in ''|/*|'?'*|'#'*) echo 'URL must contain a host' >&2; exit 2;; esac

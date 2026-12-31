@@ -4,10 +4,13 @@ import sys
 from urllib.parse import urlsplit
 
 
-def valid_url(value):
+def valid_url(value, *, boot=False):
     if not value:
         return True
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    # Bootloader arguments need percent encoding. Keep existing kiosk settings readable.
+    if boot and any(char in value for char in ('"', '\\', '`')):
         return False
     try:
         parsed = urlsplit(value)
@@ -18,4 +21,5 @@ def valid_url(value):
 
 
 if __name__ == '__main__':
-    raise SystemExit(0 if len(sys.argv) == 2 and valid_url(sys.argv[1]) else 1)
+    boot = len(sys.argv) == 3 and sys.argv[1] == '--boot'
+    raise SystemExit(0 if (boot or len(sys.argv) == 2) and valid_url(sys.argv[-1], boot=boot) else 1)

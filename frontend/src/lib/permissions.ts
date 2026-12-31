@@ -36,6 +36,10 @@ export function hasPermissionGrant(
 
   return grants.some((grant) => {
     if (grant.action !== action) return false;
+    // These endpoints have no department target. Match tenant_permission_scope_allows.
+    if (action === 'organization.manage' || action === 'ssh.identity.read' || action === 'ssh.identity.manage') {
+      return grant.scope === 'organization' && summary.accessDepartmentIds == null;
+    }
     if (grant.scope === 'organization') return true;
     if (grant.scope === 'self_department' || grant.scope === 'subtree') {
       return !noDepartmentAccess;

@@ -4,7 +4,7 @@ iso=${1:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 url=${2-}
 out=${3:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 case "$url" in ""|http://*|https://*) ;; *) echo 'SCREEN_URL 必须为空或 http(s) URL' >&2; exit 2;; esac
-python3 "$(dirname "$0")/../iso-build/assets/screen-validate-url" "$url" || { echo 'invalid screen URL' >&2; exit 2; }
+python3 "$(dirname "$0")/../iso-build/assets/screen-validate-url" --boot "$url" || { echo 'invalid screen URL (encode double quotes, backslashes and backticks as %22, %5C and %60)' >&2; exit 2; }
 extract_iso() {
   if command -v 7z >/dev/null 2>&1; then
     7z x -y -o"$tmp" "$iso" >/dev/null
@@ -77,7 +77,7 @@ cp "$tmp/rootfs/etc/screen-kiosk-version" "$out/screen-kiosk-version.txt"
 rm -f "$out/filesystem.squashfs"
 mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend -processors "${SQUASHFS_PROCESSORS:-4}" >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
-# Keep this a single literal GRUB argument, including query strings and quotes.
+# Keep the query string and literal dollar signs in a single GRUB argument.
 grub_url=$(printf '%s' "$url" | sed 's/[\\"$]/\\&/g')
 cat > "$out/grub.cfg" <<EOF
 set timeout=0

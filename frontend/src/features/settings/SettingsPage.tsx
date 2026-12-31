@@ -19,13 +19,13 @@ const TAB_ITEMS: TabItem<SettingsTab>[] = [
 ];
 
 export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
-  const { activeOrgId, canGrant, roleLoading } = useOrg();
+  const { activeOrgId, canGrant, roleLoading, initialLoading } = useOrg();
   const canManageOrg = canGrant('organization.manage');
   const canReadIdentities = canGrant('ssh.identity.read') || canGrant('ssh.identity.manage');
   const visibleTabs = React.useMemo(
     () =>
       TAB_ITEMS.filter((item) => {
-        if (item.key === 'identities') return canManageOrg || canReadIdentities;
+        if (item.key === 'identities') return canReadIdentities;
         return canManageOrg;
       }),
     [canManageOrg, canReadIdentities],
@@ -40,17 +40,15 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
     }
   }, [initialTab]);
 
-  React.useEffect(() => {
-    if (visibleTabs.length > 0 && !visibleTabs.some((item) => item.key === tab)) {
-      setTab(visibleTabs[0].key);
-    }
-  }, [visibleTabs, tab]);
+  const currentTab = visibleTabs.some((item) => item.key === tab) ? tab : visibleTabs[0]?.key;
 
   React.useEffect(() => {
-    writeHashRoute('settings', { tab, org: activeOrgId || undefined }, true);
-  }, [tab, activeOrgId]);
+    // Keep the requested org in the URL until the directory has resolved it.
+    if (!activeOrgId || !currentTab) return;
+    writeHashRoute('settings', { tab: currentTab, org: activeOrgId }, true);
+  }, [currentTab, activeOrgId]);
 
-  if (visibleTabs.length === 0 && roleLoading) {
+  if ((!activeOrgId && initialLoading) || (!currentTab && roleLoading)) {
     return (
       <div className="mx-auto max-w-[1440px]">
         <Card>
@@ -63,11 +61,13 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
     );
   }
 
-  if (visibleTabs.length === 0) {
+  if (!activeOrgId || !currentTab) {
     return (
       <div className="mx-auto max-w-[1440px]">
         <Card>
-          <p className="px-5 py-8 text-center text-xs text-[var(--text-muted)]">当前角色没有组织管理权限。</p>
+          <p className="px-5 py-8 text-center text-xs text-[var(--text-muted)]">
+            {activeOrgId ? '当前角色没有组织管理权限。' : '暂无可用组织。'}
+          </p>
         </Card>
       </div>
     );
@@ -75,12 +75,14 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
 
   return (
     <div className="mx-auto max-w-[1440px] space-y-5">
-      <Tabs items={visibleTabs} value={tab} onChange={setTab} />
-      {tab === 'organization' && <DepartmentsTab />}
-      {tab === 'members' && <MembersTab />}
-      {tab === 'roles' && <RolesTab />}
-      {tab === 'identities' && <SshIdentitiesTab />}
-      {tab === 'trash' && <OrgTrashTab />}
+      <Tabs items={visibleTabs} value={currentTab} onChange={setTab} />
+      <React.Fragment key={activeOrgId}>
+        {currentTab === 'organization' && <DepartmentsTab />}
+        {currentTab === 'members' && <MembersTab />}
+        {currentTab === 'roles' && <RolesTab />}
+        {currentTab === 'identities' && <SshIdentitiesTab />}
+        {currentTab === 'trash' && <OrgTrashTab />}
+      </React.Fragment>
     </div>
   );
 }

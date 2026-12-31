@@ -30,20 +30,24 @@ export function OrgTrashTab() {
   const [items, setItems] = React.useState<TrashItem[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [loading, setLoading] = React.useState(false);
+  const scope = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async () => {
-    if (!activeOrgId) return;
+  const load = React.useCallback(async (signal: AbortSignal) => {
+    if (!activeOrgId || signal.aborted) return;
     setLoading(true);
     setSelected(new Set());
     try {
       const [dRes, gRes] = await Promise.allSettled([
         apiJSON<TrashItem[] | { items?: TrashItem[] }>(
           `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash?kind=department`,
+          { signal },
         ),
         apiJSON<TrashItem[] | { items?: TrashItem[] }>(
           `/api/v1/organizations/${encodeURIComponent(activeOrgId)}/trash?kind=gateway`,
+          { signal },
         ),
       ]);
+      if (signal.aborted) return;
       const combined: TrashItem[] = [];
       if (dRes.status === 'fulfilled') {
         combined.push(...unwrapList(dRes.value).map((x) => ({ ...x, kind: x.kind || 'department' })));
@@ -53,17 +57,21 @@ export function OrgTrashTab() {
       }
       setItems(combined);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [activeOrgId]);
 
-  React.useEffect(() => {
-    void load();
+  React.useLayoutEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const act = async (list: TrashItem[], op: 'restore' | 'purge') => {
     const targets = list.filter(canActItem);
-    if (!activeOrgId || targets.length === 0) return;
+    const signal = scope.current?.signal;
+    if (!activeOrgId || !signal || signal.aborted || targets.length === 0) return;
     const ok = await confirm({
       title: op === 'restore' ? '恢复回收站项目' : '彻底删除项目',
       message:
@@ -76,6 +84,8 @@ export function OrgTrashTab() {
     if (!ok) return;
     let success = 0;
     for (const item of targets) {
+      // The confirmation dialog can outlive this organization or tab.
+      if (signal.aborted) return;
       const id = item.id || item.gatewayId || '';
       try {
         const req = buildOrgTrashActionRequest(activeOrgId, item, op);
@@ -85,9 +95,9 @@ export function OrgTrashTab() {
         toast.error(`${item.name || id}: ${getErrorMessage(err)}`);
       }
     }
-    if (success > 0) {
+    if (success > 0 && !signal.aborted) {
       toast.success(`已${op === 'restore' ? '恢复' : '彻底删除'} ${success} 项`);
-      await load();
+      await load(signal);
       await refreshAll();
     }
   };

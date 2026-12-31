@@ -72,6 +72,26 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed,web_enabled,ssh_enabled) VALUES($1::uuid,'b','192.0.2.11',80,'online',true,true,true) RETURNING id::text`, gatewayB).Scan(&deviceB))
 
 	a := &app{db: db, operatorTokens: map[string]loginSession{credentialHash("tenant-session"): {UserID: user, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}}}
+	t.Run("SSH identity list accepts manage within organization only", func(t *testing.T) {
+		a.sshCipher = &sshCredentialCipher{}
+		defer func() { a.sshCipher = nil }()
+		check := func(org string, want int) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/ssh-identities?organizationId="+org, nil)
+			r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "tenant-session"})
+			w := httptest.NewRecorder()
+			a.sshIdentities(w, r)
+			if w.Code != want {
+				t.Fatalf("identity list: got %d, want %d", w.Code, want)
+			}
+		}
+		check(orgA, http.StatusForbidden)
+		_, err := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1,'ssh.identity.manage','organization')`, role)
+		must(err)
+		defer db.ExecContext(ctx, `DELETE FROM organization_role_permissions WHERE role_id=$1 AND action='ssh.identity.manage'`, role)
+		check(orgA, http.StatusOK)
+		check(orgB, http.StatusForbidden)
+	})
 	call := func(method, target string, body any) *httptest.ResponseRecorder {
 		payload, _ := json.Marshal(body)
 		r := httptest.NewRequest(method, "/", bytes.NewReader(payload))

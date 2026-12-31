@@ -130,7 +130,7 @@ func (a *app) enrollHeadscale(ctx context.Context, gatewayID string, mayIssue bo
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM gateways WHERE gateway_id=$1
         AND deleted_at IS NULL AND status='online' AND EXISTS (
  SELECT 1 FROM canteens c JOIN schools s ON s.id=c.school_id
- WHERE c.id=gateways.canteen_id AND c.deleted_at IS NULL AND c.state='active'
+ WHERE c.id=gateways.canteen_id AND `+activeDepartmentSQL+`
  AND s.deleted_at IS NULL AND s.suspended_at IS NULL) FOR UPDATE`, gatewayID).Scan(&gatewayDBID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
@@ -394,13 +394,18 @@ func (a *app) gatewayViaRoutes(ctx context.Context, origin, key, gateway string,
 		return nil, err
 	}
 	defer tx.Rollback()
+	// Enrollment released its lock before reading Headscale. Recheck the tenant
+	// under the same shared lock so a queued approval cannot undo a suspension.
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared($1)", tenantStructureLock); err != nil {
+		return nil, err
+	}
 	// A missing binding must not alter approvals. A bound gateway with
 	// no configured subnets must explicitly withdraw its old routes.
 	rows, err := tx.QueryContext(ctx, `SELECT n.via_site,COALESCE(x.cidr::text,'')
  FROM gateway_headscale_nodes n JOIN gateways g ON g.id=n.gateway_db_id
  JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id
  LEFT JOIN gateway_allowed_networks x ON x.gateway_id=g.id
- WHERE g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
+ WHERE g.deleted_at IS NULL AND `+activeDepartmentSQL+`
  AND s.deleted_at IS NULL AND s.suspended_at IS NULL
  AND n.gateway_db_id=$1 AND n.origin=$2 AND n.node_id=$3 AND n.machine_key=$4
  ORDER BY x.cidr FOR SHARE OF g,n`, gateway, origin, node.ID, node.MachineKey)

@@ -215,6 +215,19 @@ describe('my-role-summary permissionGrants', () => {
     assert.equal(hasPermissionGrant(scopedOrgAdmin, 'organization.manage', false), false);
     assert.equal(hasPermissionGrant(scopedOrgAdmin, 'ssh.identity.manage', false), false);
   });
+
+  it('requires an organization-wide grant for the SSH identity library', () => {
+    const role: MyRoleSummary = {
+      platformAdmin: false,
+      permissionGrants: [
+        { action: 'ssh.identity.manage', scope: 'organization' },
+        { action: 'ssh.identity.read', scope: 'self_department' },
+      ],
+    };
+    assert.equal(hasPermissionGrant(role, 'ssh.identity.manage', false), true);
+    assert.equal(hasPermissionGrant(role, 'ssh.identity.read', false), false);
+    assert.equal(hasPermissionGrant({ ...role, accessDepartmentIds: ['d1'] }, 'ssh.identity.manage', false), false);
+  });
 });
 
 describe('organization active filtering & org trash routing', () => {

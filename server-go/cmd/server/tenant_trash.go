@@ -356,7 +356,7 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 			return
 		}
 		a.wakeHeadscaleClientPolicy()
-		if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID); err != nil {
+		if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID, ""); err != nil {
 			http.Error(w, "organization restored but gateway refresh failed", 503)
 			return
 		}
@@ -429,7 +429,7 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 		a.cancelSessionLocked(id)
 	}
 	a.wakeHeadscaleClientPolicy()
-	if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID); err != nil {
+	if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID, ""); err != nil {
 		http.Error(w, "organization trashed but gateway refresh failed", 503)
 		return
 	}

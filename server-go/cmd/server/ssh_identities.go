@@ -205,6 +205,9 @@ func (a *app) sshIdentities(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		allowed, err := a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "ssh.identity.read")
+		if err == nil && !allowed {
+			allowed, err = a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "ssh.identity.manage")
+		}
 		if err != nil {
 			http.Error(w, "tenant authorization unavailable", 503)
 			return
