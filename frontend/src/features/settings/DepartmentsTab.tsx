@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { Building2, ChevronRight, Edit3, FolderTree, Plus, Trash2 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
+import { AuthError } from '@/lib/auth';
+import { buildDirectoryPatch } from '@/lib/org-helpers';
 import { STATE_LABELS } from '@/lib/labels';
 import type { Department, OrgMember, OrgRole } from '@/types/api';
 import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
@@ -38,7 +39,8 @@ function countDescendants(deptId: string, departments: Department[]): number {
 }
 
 export function DepartmentsTab() {
-  const { isPlatformAdmin } = useAuth();
+  const { canGrant } = useOrg();
+  const canManage = canGrant('organization.manage');
   const { activeOrgId, activeOrg, departments, refreshOrgMeta } = useOrg();
   const toast = useToast();
 
@@ -106,16 +108,20 @@ export function DepartmentsTab() {
         });
         toast.success('部门已创建');
       } else if (editModal?.dept) {
-        await apiJSON(`/api/v1/departments/${encodeURIComponent(editModal.dept.id)}`, {
-          method: 'PATCH',
-          json: { name: formName.trim(), state: formState },
-        });
-        toast.success('部门已更新');
+        const json = buildDirectoryPatch(editModal.dept, formName, formState);
+        if (Object.keys(json).length) {
+          await apiJSON(`/api/v1/departments/${encodeURIComponent(editModal.dept.id)}`, { method: 'PATCH', json });
+          toast.success('部门已更新');
+        }
       }
       setEditModal(null);
       await refreshOrgMeta();
     } catch (err) {
       toast.error(getErrorMessage(err, '保存部门失败'));
+      if (err instanceof AuthError && err.code === 'access_refresh_failed') {
+        setEditModal(null);
+        await refreshOrgMeta();
+      }
     } finally {
       setSaving(false);
     }
@@ -148,7 +154,7 @@ export function DepartmentsTab() {
             <FolderTree className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             部门结构
           </span>
-          {isPlatformAdmin && (
+          {canManage && (
             <Button size="xs" variant="secondary" onClick={() => openCreate(null)}>
               <Plus className="h-3 w-3" />
               新建
@@ -201,13 +207,13 @@ export function DepartmentsTab() {
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-base font-semibold text-[var(--text-primary)]">{activeOrg?.name || '组织概览'}</h3>
-                  <Badge tone={activeOrg?.state === 'disabled' ? 'danger' : 'success'} dot>
+                  <Badge tone={activeOrg?.state === 'suspended' || activeOrg?.state === 'disabled' ? 'danger' : 'success'} dot>
                     {STATE_LABELS[activeOrg?.state || 'active'] || activeOrg?.state || '正常'}
                   </Badge>
                 </div>
                 <p className="mt-1 tabular-mono text-xs text-[var(--text-muted)]">ID: {activeOrg?.id || '—'}</p>
               </div>
-              {isPlatformAdmin && (
+              {canManage && (
                 <Button size="sm" variant="primary" onClick={() => openCreate(null)}>
                   <Plus className="h-3.5 w-3.5" />
                   新建根部门
@@ -243,7 +249,7 @@ export function DepartmentsTab() {
                 </div>
                 <p className="mt-1 tabular-mono text-xs text-[var(--text-muted)]">ID: {selectedDept.id}</p>
               </div>
-              {isPlatformAdmin && (
+              {canManage && (
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="xs" variant="secondary" onClick={() => openCreate(selectedDept.id)}>
                     <Plus className="h-3 w-3" />

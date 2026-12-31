@@ -20,7 +20,7 @@ def check(candidate, kind, protected):
         if target == item or target in item.parents:
             raise ValueError(f'output would contain protected input: {item}')
     allowed = {
-        'pxe': {'vmlinuz', 'initrd', 'filesystem.squashfs', 'boot.ipxe',
+        'pxe': {'vmlinuz', 'initrd', 'filesystem.squashfs', 'boot.ipxe', 'grub.cfg',
                 'screen-kiosk-url.txt', 'screen-kiosk-version.txt', 'SHA256SUMS'},
         'iso': {'live', 'boot', 'EFI', 'screen-kiosk-url.txt', 'screen-kiosk-version.txt'},
     }[kind]

@@ -61,6 +61,19 @@ class BackupScriptTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=20)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
+    def test_backup_checksums_include_private_environment_when_present(self):
+        (self.root / ".env").write_text("SSH_SECRET_KEY=test-only\n")
+        out = self.root / "backup-output"
+        subprocess.run(["sh", str(self.root / "backup.sh"), str(out)], cwd=self.root,
+                       env=self.env, capture_output=True, check=True, timeout=20)
+        self.assertEqual((out / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((out / ".env").read_bytes(), (self.root / ".env").read_bytes())
+        (out / ".env").unlink()
+        checked = subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=out,
+                                 capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn(".env", checked.stdout + checked.stderr)
+
     def test_backup_fails_explicitly_without_any_schema(self):
         (self.root / "schema.sql").unlink()
         out = self.root / "backup-output"

@@ -24,7 +24,7 @@ func (a *app) loadGateway(ctx context.Context, id string) (*Gateway, error) {
 	var g Gateway
 	var last sql.NullTime
 	var cid, name sql.NullString
-	err := a.db.QueryRowContext(ctx, `SELECT gateway_id,public_key,COALESCE(hostname,''),COALESCE(agent_version,''),COALESCE(kernel_version,''),COALESCE(lan_ip::text,''),COALESCE(reported_lan_cidr::text,''),status::text,name,canteen_id::text,last_heartbeat,COALESCE(uptime_seconds,0),COALESCE(cpu_percent,0),COALESCE(memory_total_bytes,0),COALESCE(memory_used_bytes,0) FROM gateways WHERE gateway_id=$1`, id).Scan(&g.GatewayID, &g.PublicKey, &g.Hostname, &g.AgentVersion, &g.KernelVersion, &g.LANIP, &g.ReportedLANCIDR, &g.Status, &name, &cid, &last, &g.UptimeSeconds, &g.CPUPercent, &g.MemoryTotalBytes, &g.MemoryUsedBytes)
+	err := a.db.QueryRowContext(ctx, `SELECT gateway_id,public_key,COALESCE(hostname,''),COALESCE(agent_version,''),COALESCE(kernel_version,''),COALESCE(lan_ip::text,''),COALESCE(reported_lan_cidr::text,''),status::text,name,canteen_id::text,COALESCE((SELECT c.school_id::text FROM canteens c WHERE c.id=gateways.canteen_id),''),last_heartbeat,COALESCE(uptime_seconds,0),COALESCE(cpu_percent,0),COALESCE(memory_total_bytes,0),COALESCE(memory_used_bytes,0) FROM gateways WHERE gateway_id=$1`, id).Scan(&g.GatewayID, &g.PublicKey, &g.Hostname, &g.AgentVersion, &g.KernelVersion, &g.LANIP, &g.ReportedLANCIDR, &g.Status, &name, &cid, &g.OrganizationID, &last, &g.UptimeSeconds, &g.CPUPercent, &g.MemoryTotalBytes, &g.MemoryUsedBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (a *app) loadGateway(ctx context.Context, id string) (*Gateway, error) {
 	if last.Valid {
 		g.LastHeartbeat = &last.Time
 		g.LastSeen = &last.Time
-		g.Connected = gatewayConnected(g.LastHeartbeat, time.Now())
+		g.Connected = (g.Status == "online" || g.Status == "pending") && gatewayConnected(g.LastHeartbeat, time.Now())
 	}
 	rows, e := a.db.QueryContext(ctx, `SELECT cidr::text FROM gateway_allowed_networks WHERE gateway_id=(SELECT id FROM gateways WHERE gateway_id=$1) ORDER BY cidr`, id)
 	if e == nil {
@@ -51,6 +51,33 @@ func (a *app) loadGateway(ctx context.Context, id string) (*Gateway, error) {
 	}
 	return &g, nil
 }
+
+// A control heartbeat alone does not establish the management route.
+// This is presentation state only; dialSessionTarget enforces the actual grant.
+func (a *app) gatewayView(g *Gateway) *Gateway {
+	if a.db == nil || g.Status != "online" {
+		return g
+	}
+	if !g.Connected {
+		g.Status = "offline"
+		g.CanScan = false
+	} else if g.CanteenID != nil && browserAutoNode() != "" {
+		g.MeshPending = !a.gatewayMeshReady(g.GatewayID)
+	}
+	return g
+}
+
+func (a *app) gatewayMeshReady(id string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	c := a.conns[id]
+	lease := a.headscaleGatewayLeases[id]
+	route, ok := a.browserRoutes[browserTarget{gateway: id, kind: "terminal_config"}]
+	return ok && c != nil && !lease.sentAt.Before(c.registeredAt) && time.Now().Before(lease.until) &&
+		lease.address == route.destination.Addr() && lease.ports[80] &&
+		lease.sources[80][headscaleGatewaySource{route.grant.SourceID, route.grant.SourceKey}]
+}
+
 func gatewayProofPayload(gatewayID, nonce string) []byte {
 	return []byte("canteen-agent-auth-v1\n" + gatewayID + "\n" + nonce)
 }
@@ -151,4 +178,7 @@ func (a *app) markOffline(ctx context.Context, id string) {
 		return
 	}
 	_, _ = a.db.ExecContext(ctx, `UPDATE gateways SET status='offline' WHERE gateway_id=$1 AND status <> 'disabled'`, id)
+	// A disconnected Agent can no longer deliver its scan result; fail the
+	// running task now so the UI does not wait for the size-based timeout.
+	_, _ = a.db.ExecContext(ctx, `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE status='running' AND gateway_id=(SELECT id FROM gateways WHERE gateway_id=$1)`, id)
 }

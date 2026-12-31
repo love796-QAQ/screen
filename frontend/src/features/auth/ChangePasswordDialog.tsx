@@ -35,19 +35,15 @@ export function ChangePasswordDialog({ open, onClose }: { open: boolean; onClose
     setSaving(true);
     setError('');
     try {
-      const res = await fetch('/api/v1/auth/change-password', {
+      await auth.json('/api/v1/auth/change-password', {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ oldPassword, newPassword }),
       });
-      if (!res.ok) {
-        const text = (await res.text().catch(() => '')).trim();
-        throw new Error(text || `修改失败 (${res.status})`);
-      }
       onClose();
-      auth.clear('logout');
+      // logout() broadcasts to other tabs and clears the local auth state, so
+      // every window returns to the login page after a password change.
+      await auth.logout();
       toast.success('密码已修改，请重新登录。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '修改密码失败');

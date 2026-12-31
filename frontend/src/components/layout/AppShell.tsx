@@ -61,12 +61,18 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const { identity, isPlatformAdmin, logout } = useAuth();
-  const { organizations, activeOrgId, activeOrg, setActiveOrgId, myRoleLabel, refreshAll, loading } = useOrg();
+  const { organizations, activeOrgId, activeOrg, setActiveOrgId, myRoleLabel, refreshAll, loading, canGrant, roleLoading } = useOrg();
   const [mode, setMode] = React.useState<AppearanceMode>(() => getAppearance());
 
   React.useEffect(() => subscribeAppearance(setMode), []);
 
-  const visibleNav = NAV_ITEMS.filter((item) => !item.platformOnly || isPlatformAdmin);
+  const canOpenSettings =
+    canGrant('organization.manage') || canGrant('ssh.identity.read') || canGrant('ssh.identity.manage');
+  const visibleNav = NAV_ITEMS.filter((item) => {
+    if (item.platformOnly) return isPlatformAdmin;
+    if (item.key === 'settings') return canOpenSettings || (roleLoading && view === 'settings');
+    return true;
+  });
   const currentNav = visibleNav.find((n) => n.key === view) || visibleNav[0];
 
   const handleAppearance = (next: AppearanceMode) => {

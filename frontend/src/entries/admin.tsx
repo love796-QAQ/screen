@@ -4,7 +4,7 @@ import '@/styles/globals.css';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
-import { OrgProvider } from '@/context/OrgContext';
+import { OrgProvider, useOrg } from '@/context/OrgContext';
 import { ToastProvider } from '@/context/ToastContext';
 import { ConfirmProvider } from '@/context/ConfirmContext';
 import { IdleExpiryBanner } from '@/components/ui/IdleExpiryBanner';
@@ -23,6 +23,7 @@ import { Spinner } from '@/components/ui/Primitives';
 
 function AdminApp() {
   const { identity, initializing, isPlatformAdmin } = useAuth();
+  const { setActiveOrgId } = useOrg();
   const [joinAuthId, setJoinAuthId] = React.useState<string | null>(() => consumeJoinHash());
   const [route, setRoute] = React.useState(() => parseHashRoute(false));
   const [myClientsOpen, setMyClientsOpen] = React.useState(false);
@@ -43,14 +44,19 @@ function AdminApp() {
 
   // Listen for browser back/forward
   React.useEffect(() => {
-    const onHash = () => setRoute(parseHashRoute(isPlatformAdmin));
+    const onHash = () => {
+      const next = parseHashRoute(isPlatformAdmin);
+      const org = next.params.get('org');
+      if (next.view === 'settings' && org) setActiveOrgId(org);
+      setRoute(next);
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('popstate', onHash);
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('popstate', onHash);
     };
-  }, [isPlatformAdmin]);
+  }, [isPlatformAdmin, setActiveOrgId]);
 
   // Open join dialog automatically once authenticated via #join=...
   React.useEffect(() => {

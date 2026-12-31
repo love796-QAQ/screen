@@ -38,7 +38,7 @@ jobs:
           if [[ -n "$RELEASE_TAG" ]]; then
             version=$(sed -nE 's/^const serverVersion = "([^"]+)"$/\1/p' server-go/cmd/server/version.go)
             test "$RELEASE_TAG" = "server-v$version"
-            git diff --quiet "refs/tags/$RELEASE_TAG" HEAD -- server-go/Dockerfile server-go/cmd server-go/web server-go/go.mod server-go/go.sum server-go/update-storage server/db/schema.sql
+            git diff --quiet "refs/tags/$RELEASE_TAG" HEAD -- server-go/Dockerfile server-go/cmd server-go/web server-go/go.mod server-go/go.sum server-go/update-storage server-go/docker-compose.online.yml.in server-go/docker-compose.tailnet.yml server-go/.env.online.example server/db/schema.sql
           fi
           docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             -t remote-ops-server:updated server-go

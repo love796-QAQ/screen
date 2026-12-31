@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { apiJSON } from '@/lib/api';
+import { apiJSON, getErrorMessage } from '@/lib/api';
 import { NODE_CONNECTION_LABELS } from '@/lib/labels';
 import { formatDateTime } from '@/lib/time';
 import type { HeadscaleClient, HeadscaleNode, HeadscaleStatus } from '@/types/api';
@@ -8,6 +8,8 @@ import { Badge, Card, EmptyState } from '@/components/ui/Primitives';
 import { Button } from '@/components/ui/Button';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { cn } from '@/lib/cn';
+import { useConfirm } from '@/context/ConfirmContext';
+import { useToast } from '@/context/ToastContext';
 import { ClientsSubTab } from './ClientsSubTab';
 import { GrantsSubTab } from './GrantsSubTab';
 import { SharesSubTab } from './SharesSubTab';
@@ -20,12 +22,15 @@ export function NetworkSettingsTab({
 }: {
   onOpenDeviceShare: (opts: { client?: string; subnet?: string }) => void;
 }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const [tab, setTab] = React.useState<NetTab>('overview');
   const [status, setStatus] = React.useState<HeadscaleStatus | null>(null);
   const [nodes, setNodes] = React.useState<HeadscaleNode[]>([]);
   const [clients, setClients] = React.useState<HeadscaleClient[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [shareClientFilter, setShareClientFilter] = React.useState<string | undefined>(undefined);
+  const [deletingNodeId, setDeletingNodeId] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -47,6 +52,35 @@ export function NetworkSettingsTab({
   const pendingCount = clients.filter((c) => !c.system && c.state === 'pending').length;
   const registeredCount = clients.filter((c) => !c.system && c.state === 'registered').length;
   const onlineCount = nodes.filter((n) => n.online).length;
+  const hasOrphans = nodes.some((n) => Boolean(n.orphanToken));
+
+  const cleanupOrphan = async (node: HeadscaleNode) => {
+    if (!node.orphanToken) return;
+    const nodeId = String(node.id);
+    const ok = await confirm({
+      title: '清理未关联节点',
+      message: `确定清理未关联节点「${node.givenName || node.name || nodeId}」？此操作会从组网中删除该节点。`,
+      confirmLabel: '清理节点',
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingNodeId(nodeId);
+    try {
+      const result = await apiJSON<{ deleted: boolean; auditWarning?: boolean }>('/api/v1/admin/headscale/nodes', {
+        method: 'DELETE',
+        json: { nodeId, orphanToken: node.orphanToken },
+      });
+      if (!result?.deleted) throw new Error('未确认节点已删除，请刷新核对');
+      if (result.auditWarning) toast.warning('节点已清理，审计记录写入失败，请核对管理端日志');
+      else toast.success('未关联节点已清理');
+      setNodes((current) => current.filter((n) => String(n.id) !== nodeId));
+    } catch (err) {
+      toast.error(getErrorMessage(err, '清理节点失败'));
+    } finally {
+      await load();
+      setDeletingNodeId(null);
+    }
+  };
 
   const clientByNodeId = React.useMemo(() => {
     const map = new Map<string, HeadscaleClient>();
@@ -171,6 +205,7 @@ export function NetworkSettingsTab({
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                               <span>{nodeType}</span>
+                              {n.orphanToken && <Badge tone="warning">未关联</Badge>}
                               {conn && (
                                 <Badge
                                   tone={
@@ -225,6 +260,19 @@ export function NetworkSettingsTab({
                             </div>
                           </div>
                         </details>
+                        {n.orphanToken && (
+                          <div className="flex justify-end">
+                            <Button
+                              size="xs"
+                              variant="danger-ghost"
+                              loading={deletingNodeId === String(n.id)}
+                              disabled={deletingNodeId !== null && deletingNodeId !== String(n.id)}
+                              onClick={() => void cleanupOrphan(n)}
+                            >
+                              清理节点
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -242,6 +290,7 @@ export function NetworkSettingsTab({
                         <th className="px-4 py-2.5 font-medium">连接方式</th>
                         <th className="px-4 py-2.5 font-medium">状态</th>
                         <th className="px-4 py-2.5 font-medium">最后在线</th>
+                        {hasOrphans && <th className="px-4 py-2.5 font-medium text-right">操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -260,7 +309,10 @@ export function NetworkSettingsTab({
                         return (
                           <tr key={String(n.id)} className="hover:bg-[var(--bg-hover)]/40">
                             <td className="px-4 py-2.5">
-                              <div className="font-medium text-[var(--text-primary)]" title={nodeLabel}>{nodeLabel}</div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--text-primary)]" title={nodeLabel}>
+                                {nodeLabel}
+                                {n.orphanToken && <Badge tone="warning">未关联</Badge>}
+                              </div>
                               <div className="tabular-mono text-[10px] text-[var(--text-muted)]">ID {n.id}</div>
                             </td>
                             <td className="px-4 py-2.5 text-[var(--text-secondary)]">{nodeType}</td>
@@ -302,6 +354,21 @@ export function NetworkSettingsTab({
                             <td className="px-4 py-2.5 tabular-mono text-[var(--text-muted)]">
                               {n.online ? '当前在线' : formatDateTime(n.lastSeen)}
                             </td>
+                            {hasOrphans && (
+                              <td className="px-4 py-2.5 text-right">
+                                {n.orphanToken && (
+                                  <Button
+                                    size="xs"
+                                    variant="danger-ghost"
+                                    loading={deletingNodeId === String(n.id)}
+                                    disabled={deletingNodeId !== null && deletingNodeId !== String(n.id)}
+                                    onClick={() => void cleanupOrphan(n)}
+                                  >
+                                    清理节点
+                                  </Button>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}

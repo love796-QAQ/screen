@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
 import { hasPermissionGrant } from '@/lib/permissions';
+import { isOrganizationActive, pickActiveOrganizationId } from '@/lib/org-helpers';
 import type { Department, Device, Gateway, HeadscaleClient, MyRoleSummary, Organization } from '@/types/api';
 import { useAuth } from './AuthContext';
 import { ROLE_LABELS } from '@/lib/labels';
@@ -15,6 +16,7 @@ const EMPTY_CLIENTS: HeadscaleClient[] = [];
 
 interface OrgContextValue {
   organizations: Organization[];
+  allOrganizations: Organization[];
   activeOrgId: string;
   activeOrg: Organization | null;
   departments: Department[];
@@ -22,6 +24,7 @@ interface OrgContextValue {
   devices: Device[];
   meshClients: HeadscaleClient[];
   roleSummary: MyRoleSummary | null;
+  roleLoading: boolean;
   canGrant: (action: string) => boolean;
   myRoleLabel: string;
   orgSwitchNonce: number;
@@ -31,6 +34,7 @@ interface OrgContextValue {
   devicesError: string;
   setActiveOrgId: (id: string) => void;
   refreshAll: () => Promise<void>;
+  refreshGateways: () => Promise<void>;
   refreshGatewaysAndDevices: () => Promise<void>;
   refreshMeshClients: () => Promise<void>;
   refreshOrgMeta: () => Promise<void>;
@@ -39,18 +43,15 @@ interface OrgContextValue {
 const OrgContext = React.createContext<OrgContextValue | null>(null);
 
 function pickOrgId(orgs: Organization[], current: string): string {
-  if (current && orgs.some((o) => o.id === current)) return current;
   const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
   const urlOrg = new URLSearchParams(hashQuery).get('org');
-  if (urlOrg && orgs.some((o) => o.id === urlOrg)) return urlOrg;
+  let saved: string | null = null;
   try {
-    const saved = localStorage.getItem(ORG_STORAGE_KEY);
-    if (saved && orgs.some((o) => o.id === saved)) return saved;
+    saved = localStorage.getItem(ORG_STORAGE_KEY);
   } catch {
-    // ignore
+    saved = null;
   }
-  const active = orgs.find((o) => o.active);
-  return active?.id || orgs[0]?.id || '';
+  return pickActiveOrganizationId(orgs, current, urlOrg, saved);
 }
 
 export function OrgProvider({ children }: { children: React.ReactNode }) {
@@ -92,7 +93,11 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     },
   });
 
-  const organizations = orgDirQuery.data ?? EMPTY_ORGS;
+  const allOrganizations = orgDirQuery.data ?? EMPTY_ORGS;
+  const organizations = React.useMemo(() => {
+    const active = allOrganizations.filter(isOrganizationActive);
+    return active.length > 0 ? active : EMPTY_ORGS;
+  }, [allOrganizations]);
 
   // Derive effective activeOrgId cleanly without effect loops
   const activeOrgId = React.useMemo(() => {
@@ -147,8 +152,10 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   });
 
   // 4. Gateways (org-scoped cache key so org switch cancels stale in-flight requests)
-  const gatewaysQuery = useQuery({
+  const gatewaysQuery = useQuery<Gateway[]>({
     queryKey: ['org', userKey, activeOrgId, 'gateways'],
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => query.state.data?.some((gw) => gw.meshPending) ? 5_000 : false,
     enabled: enabled && Boolean(activeOrgId || !orgDirQuery.isLoading),
     queryFn: async ({ signal }) => {
       const data = await apiJSON<Gateway[]>('/api/v1/gateways', { signal });
@@ -187,6 +194,9 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const meshClients = meshClientsQuery.data ?? EMPTY_CLIENTS;
 
   const roleSummary: MyRoleSummary | null = roleQuery.data ?? null;
+  const roleLoading = Boolean(
+    enabled && !isPlatformAdmin && (orgDirQuery.isLoading || (Boolean(activeOrgId) && roleQuery.isLoading)),
+  );
 
   const canGrant = React.useCallback(
     (action: string) => hasPermissionGrant(roleSummary, action, isPlatformAdmin),
@@ -208,7 +218,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveOrgId = React.useCallback(
     (nextId: string) => {
-      if (!nextId || nextId === activeOrgId) return;
+      if (!nextId || nextId === activeOrgId || !organizations.some((o) => o.id === nextId)) return;
       if (activeOrgId) {
         void qc.cancelQueries({ queryKey: ['org', userKey, activeOrgId] });
       }
@@ -220,19 +230,24 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
     },
-    [activeOrgId, qc, userKey],
+    [activeOrgId, organizations, qc, userKey],
   );
 
   const refreshMeshClients = React.useCallback(async () => {
     await qc.invalidateQueries({ queryKey: ['me', userKey, 'mesh-clients'] });
   }, [qc, userKey]);
 
+  const refreshGateways = React.useCallback(
+    () => qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'gateways'] }),
+    [qc, userKey, activeOrgId],
+  );
+
   const refreshGatewaysAndDevices = React.useCallback(async () => {
     await Promise.all([
-      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'gateways'] }),
+      refreshGateways(),
       qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'devices'] }),
     ]);
-  }, [qc, userKey, activeOrgId]);
+  }, [qc, userKey, activeOrgId, refreshGateways]);
 
   const refreshOrgMeta = React.useCallback(async () => {
     await Promise.all([
@@ -276,6 +291,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const value = React.useMemo<OrgContextValue>(
     () => ({
       organizations,
+      allOrganizations,
       activeOrgId,
       activeOrg,
       departments,
@@ -283,6 +299,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devices,
       meshClients,
       roleSummary,
+      roleLoading,
       canGrant,
       myRoleLabel,
       orgSwitchNonce,
@@ -292,12 +309,14 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devicesError,
       setActiveOrgId,
       refreshAll,
+      refreshGateways,
       refreshGatewaysAndDevices,
       refreshMeshClients,
       refreshOrgMeta,
     }),
     [
       organizations,
+      allOrganizations,
       activeOrgId,
       activeOrg,
       departments,
@@ -305,6 +324,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devices,
       meshClients,
       roleSummary,
+      roleLoading,
       canGrant,
       myRoleLabel,
       orgSwitchNonce,
@@ -314,6 +334,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devicesError,
       setActiveOrgId,
       refreshAll,
+      refreshGateways,
       refreshGatewaysAndDevices,
       refreshMeshClients,
       refreshOrgMeta,

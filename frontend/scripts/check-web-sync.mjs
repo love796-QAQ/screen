@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const distRoot = path.resolve('dist');
@@ -22,11 +22,17 @@ const mismatches = [];
 if (JSON.stringify(builtEntries) !== JSON.stringify(expected)) {
   mismatches.push(`frontend/dist entries are [${builtEntries.join(', ')}], expected [${expected.join(', ')}]`);
 }
+// Never copy a partial build or touch the other Go assets. CI is read-only.
+const sync = mismatches.length === 0 && process.argv.includes('--sync');
 for (const relative of expectedEntries) {
-  const [built, committed] = await Promise.all([
-    readFile(path.join(distRoot, relative), 'utf8').catch(() => null),
-    readFile(path.join(webRoot, relative), 'utf8').catch(() => null),
-  ]);
+  const target = path.join(webRoot, relative);
+  const built = await readFile(path.join(distRoot, relative), 'utf8').catch(() => null);
+  let committed = await readFile(target, 'utf8').catch(() => null);
+  if (sync && built !== null && (committed === null || normalizeHTML(built) !== normalizeHTML(committed))) {
+    await writeFile(target, built.replace(/\r\n?/g, '\n'));
+    committed = await readFile(target, 'utf8');
+    console.log(`Synced ${relative}`);
+  }
   if (built === null) mismatches.push(`${relative}: missing from frontend/dist`);
   else if (committed === null) mismatches.push(`${relative}: missing from server-go/web`);
   else if (normalizeHTML(built) !== normalizeHTML(committed)) mismatches.push(`${relative}: build output differs from server-go/web`);
@@ -34,7 +40,8 @@ for (const relative of expectedEntries) {
 if (mismatches.length) {
   console.error('Frontend build and checked-in Go web HTML are out of sync:');
   for (const mismatch of mismatches) console.error(`- ${mismatch}`);
+  console.error('Run npm run build:sync in frontend/ and commit server-go/web with the source changes.');
   process.exitCode = 1;
 } else {
-  console.log(`Frontend build matches all ${expectedEntries.length} checked-in HTML files (line endings and terminal blank lines normalized).`);
+  console.log(`Frontend build matches all ${expectedEntries.length} checked-in web files (line endings and terminal blank lines normalized).`);
 }

@@ -4,7 +4,7 @@ iso=${1:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 url=${2-}
 out=${3:?用法: build-pxe.sh V3_ISO SCREEN_URL OUT_DIR}
 case "$url" in ""|http://*|https://*) ;; *) echo 'SCREEN_URL 必须为空或 http(s) URL' >&2; exit 2;; esac
-python3 "$(dirname "$0")/../iso-build/assets/screen-validate-url" "$url" || { echo 'invalid screen URL' >&2; exit 2; }
+python3 "$(dirname "$0")/../iso-build/assets/screen-validate-url" --boot "$url" || { echo 'invalid screen URL (encode double quotes, backslashes and backticks as %22, %5C and %60)' >&2; exit 2; }
 extract_iso() {
   if command -v 7z >/dev/null 2>&1; then
     7z x -y -o"$tmp" "$iso" >/dev/null
@@ -77,6 +77,22 @@ cp "$tmp/rootfs/etc/screen-kiosk-version" "$out/screen-kiosk-version.txt"
 rm -f "$out/filesystem.squashfs"
 mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend -processors "${SQUASHFS_PROCESSORS:-4}" >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
+# Keep the query string and literal dollar signs in a single GRUB argument.
+grub_url=$(printf '%s' "$url" | sed 's/[\\"$]/\\&/g')
+cat > "$out/grub.cfg" <<EOF
+set timeout=0
+set timeout_style=hidden
+set default=0
+menuentry 'Screen Kiosk $screen_version network installer' {
+    net_bootp
+    insmod http
+    linux (http,\${net_default_server})/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 vt.global_cursor_default=0 fetch=http://\${net_default_server}/filesystem.squashfs "kiosk.url=$grub_url"
+    initrd (http,\${net_default_server})/initrd
+}
+EOF
+if command -v grub-script-check >/dev/null 2>&1; then
+  grub-script-check "$out/grub.cfg"
+fi
 cat > "$out/boot.ipxe" <<EOF
 #!ipxe
 dhcp
@@ -87,7 +103,7 @@ boot
 EOF
 (
   cd "$out"
-  sha256sum filesystem.squashfs vmlinuz initrd screen-kiosk-url.txt boot.ipxe screen-kiosk-version.txt > SHA256SUMS
+  sha256sum filesystem.squashfs vmlinuz initrd screen-kiosk-url.txt boot.ipxe grub.cfg screen-kiosk-version.txt > SHA256SUMS
 )
 python3 "$(dirname "$0")/../iso-build/check-output-path.py" pxe "$requested_out" \
   "$(dirname "$0")/.." "$iso" --publish "$out"

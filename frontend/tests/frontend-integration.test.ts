@@ -4,11 +4,22 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { auth, AuthError } from '../src/lib/auth';
 import { buildDeviceSharePayload, buildDeviceShareExpiryPayload } from '../src/lib/device-share';
+import { grantFormOptions } from '../src/lib/mesh';
 import { hasPermissionGrant } from '../src/lib/permissions';
+import {
+  buildDirectoryPatch,
+  buildOrgTrashActionRequest,
+  canActOnOrgTrashItem,
+  departmentOptionLabel,
+  isDepartmentAssignable,
+  isOrganizationActive,
+  pickActiveOrganizationId,
+} from '../src/lib/org-helpers';
 import { navigateRemotePage, validateWebLaunchURL } from '../src/lib/remote-window';
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/features/auth/LoginPage';
 import { Badge } from '../src/components/ui/Primitives';
+import { Checkbox, extractSelectOptions, Select } from '../src/components/ui/FormControls';
 import type { MyRoleSummary } from '../src/types/api';
 
 const ORIGIN = 'https://ops.example.edu';
@@ -188,6 +199,124 @@ describe('my-role-summary permissionGrants', () => {
       accessDepartmentIds: null,
     };
     assert.equal(hasPermissionGrant(nullRoots, 'gateway.scan', false), true);
+
+    const unrestrictedOrgAdmin: MyRoleSummary = {
+      platformAdmin: false,
+      roles: [{ id: 'r1', name: 'Admin', systemKey: 'org_admin' }],
+      accessDepartmentIds: null,
+      permissionGrants: [],
+    };
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'organization.manage', false), true);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'ssh.identity.manage', false), true);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'gateway.headscale_tcp', false), false);
+    assert.equal(hasPermissionGrant(unrestrictedOrgAdmin, 'device.headscale_tcp', false), false);
+
+    const scopedOrgAdmin: MyRoleSummary = {
+      platformAdmin: false,
+      roles: [{ id: 'r1', name: 'Admin', systemKey: 'org_admin' }],
+      accessDepartmentIds: ['d1'],
+      permissionGrants: [],
+    };
+    assert.equal(hasPermissionGrant(scopedOrgAdmin, 'organization.manage', false), false);
+    assert.equal(hasPermissionGrant(scopedOrgAdmin, 'ssh.identity.manage', false), false);
+  });
+
+  it('requires an organization-wide grant for the SSH identity library', () => {
+    const role: MyRoleSummary = {
+      platformAdmin: false,
+      permissionGrants: [
+        { action: 'ssh.identity.manage', scope: 'organization' },
+        { action: 'ssh.identity.read', scope: 'self_department' },
+      ],
+    };
+    assert.equal(hasPermissionGrant(role, 'ssh.identity.manage', false), true);
+    assert.equal(hasPermissionGrant(role, 'ssh.identity.read', false), false);
+    assert.equal(hasPermissionGrant({ ...role, accessDepartmentIds: ['d1'] }, 'ssh.identity.manage', false), false);
+  });
+});
+
+describe('organization active filtering & org trash routing', () => {
+  it('sends only edited directory fields so a rename cannot undo a concurrent suspension', () => {
+    const org = { name: '旧名称', state: 'active' };
+    assert.deepEqual(buildDirectoryPatch(org, ' 新名称 ', 'active'), { name: '新名称' });
+    assert.deepEqual(buildDirectoryPatch(org, org.name, 'suspended'), { state: 'suspended' });
+    assert.deepEqual(buildDirectoryPatch({ ...org, state: 'suspended' }, '新名称', 'suspended'), { name: '新名称' });
+    assert.deepEqual(buildDirectoryPatch({ name: '已有名称' }, '已有名称', 'active'), {});
+  });
+
+  it('distinguishes a paused parent from the department’s own state', () => {
+    const child = { id: 'a', name: '一层', state: 'active', effectiveActive: false };
+    assert.equal(departmentOptionLabel(child), '一层（上级已暂停）');
+    assert.equal(isDepartmentAssignable(child), false);
+    assert.equal(isDepartmentAssignable({ state: 'suspended' }), false);
+    assert.equal(isDepartmentAssignable({ state: 'active' }), true);
+    assert.equal(isDepartmentAssignable({ ...child, effectiveActive: true }), true);
+  });
+
+  it('filters suspended organizations and never picks them as active', () => {
+    const suspended = { id: 'org-s', name: '已暂停学校', state: 'suspended', active: false };
+    const activeA = { id: 'org-a', name: '学校 A', state: 'active', active: true };
+    const legacy = { id: 'org-l', name: '旧接口组织' };
+
+    assert.equal(isOrganizationActive(suspended), false);
+    assert.equal(isOrganizationActive(activeA), true);
+    assert.equal(isOrganizationActive(legacy), true);
+
+    const activeList = [suspended, activeA, legacy].filter(isOrganizationActive);
+    assert.deepEqual(activeList.map((o) => o.id), ['org-a', 'org-l']);
+
+    assert.equal(pickActiveOrganizationId(activeList, 'org-s', 'org-s', 'org-s'), 'org-a');
+    assert.equal(pickActiveOrganizationId(activeList, '', 'org-l', 'org-a'), 'org-l');
+    assert.equal(pickActiveOrganizationId(activeList, '', null, 'org-l'), 'org-l');
+    assert.equal(pickActiveOrganizationId([], 'org-s', 'org-s', 'org-s'), '');
+  });
+
+  it('routes org trash actions and gates gateway entries to platform admins', () => {
+    const dept = { kind: 'department', id: 'dept/1' };
+    const gw = { kind: 'gateway', gatewayId: 'gw/01' };
+
+    assert.equal(canActOnOrgTrashItem(dept, true, false), true);
+    assert.equal(canActOnOrgTrashItem(dept, false, false), false);
+    assert.equal(canActOnOrgTrashItem(gw, true, false), false);
+    assert.equal(canActOnOrgTrashItem(gw, false, true), true);
+
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', dept, 'restore'), {
+      url: '/api/v1/organizations/org%2F1/trash/department/dept%2F1/restore',
+      method: 'POST',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', dept, 'purge'), {
+      url: '/api/v1/organizations/org%2F1/trash/department/dept%2F1/purge',
+      method: 'DELETE',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', gw, 'restore'), {
+      url: '/api/v1/gateways/gw%2F01/restore',
+      method: 'POST',
+    });
+    assert.deepEqual(buildOrgTrashActionRequest('org/1', gw, 'purge'), {
+      url: '/api/v1/gateways/gw%2F01/purge',
+      method: 'DELETE',
+    });
+  });
+});
+
+describe('Headscale grant form', () => {
+  it('allows expiry for subnets even when the hidden device still points to the gateway', () => {
+    const subnet = grantFormOptions('@route/provider/192.168.7.0/24', 'gateway');
+    assert.equal(subnet.canExpire, true);
+    assert.equal(subnet.isGateway, false);
+    assert.deepEqual(subnet.serviceOptions, []);
+    for (const scope of ['@all', '@mesh', 'gw-1']) {
+      assert.equal(grantFormOptions(scope, 'gateway').canExpire, false);
+    }
+  });
+
+  it('uses only the services supported by the current grant target', () => {
+    const lan = grantFormOptions('gw-1', 'device', { webEnabled: true, sshEnabled: false });
+    assert.equal(lan.canExpire, true);
+    assert.deepEqual(lan.serviceOptions.map((o) => o.value), ['web', 'tcp', 'udp']);
+    const gateway = grantFormOptions('gw-1', 'gateway');
+    assert.deepEqual(gateway.serviceOptions.map((o) => o.value), ['ssh', 'web', 'tcp']);
+    assert.deepEqual(grantFormOptions('gw-1', 'missing').serviceOptions, []);
   });
 });
 
@@ -327,5 +456,64 @@ describe('React SSR smoke rendering', () => {
     );
     assert.match(onlineBadge, /在线/);
     assert.match(offlineBadge, /离线/);
+  });
+
+  it('extracts Select options cleanly including fragments, numbers, and disabled items', () => {
+    const options = extractSelectOptions([
+      React.createElement('option', { key: 'empty', value: '' }, '跟随默认范围'),
+      React.createElement(
+        React.Fragment,
+        { key: 'frag' },
+        React.createElement('option', { value: 30 }, 30, ' 分钟'),
+        React.createElement('option', { value: 'disabled', disabled: true }, '已禁用'),
+        React.createElement('option', { value: 30 }, '重复值应去重'),
+      ),
+      null,
+      false,
+    ]);
+    assert.deepEqual(options, [
+      { value: '', label: '跟随默认范围', disabled: false },
+      { value: '30', label: '30 分钟', disabled: false },
+      { value: 'disabled', label: '已禁用', disabled: true },
+    ]);
+  });
+
+  it('renders custom Radix Select and monochrome Checkbox without native visuals', () => {
+    const optionalSelectHtml = renderToStaticMarkup(
+      React.createElement(
+        Select,
+        { value: '', onChange: () => {} },
+        React.createElement('option', { value: '' }, '跟随默认范围'),
+        React.createElement('option', { value: 'subtree' }, '本部门及下级部门'),
+      ),
+    );
+    assert.match(optionalSelectHtml, /role="combobox"/);
+    assert.match(optionalSelectHtml, /跟随默认范围/);
+    assert.doesNotMatch(optionalSelectHtml, /<select(?![^>]*aria-hidden="true")/);
+
+    const requiredSelectHtml = renderToStaticMarkup(
+      React.createElement(
+        Select,
+        { value: '', required: true, onChange: () => {} },
+        React.createElement('option', { value: '' }, '请选择部门…'),
+        React.createElement('option', { value: 'd1' }, '运维部'),
+      ),
+    );
+    assert.match(requiredSelectHtml, /role="combobox"/);
+    assert.match(requiredSelectHtml, /请选择部门…/);
+    assert.doesNotMatch(requiredSelectHtml, /<select(?![^>]*aria-hidden="true")/);
+
+    const checkedHtml = renderToStaticMarkup(
+      React.createElement(Checkbox, { checked: true, onChange: () => {}, label: '浏览目录' }),
+    );
+    const indeterminateHtml = renderToStaticMarkup(
+      React.createElement(Checkbox, { checked: false, indeterminate: true, onChange: () => {}, label: '文件管理' }),
+    );
+    assert.match(checkedHtml, /sr-only/);
+    assert.match(checkedHtml, /<svg/);
+    assert.doesNotMatch(checkedHtml, /accent-blue-600/);
+    assert.match(indeterminateHtml, /sr-only/);
+    assert.match(indeterminateHtml, /<svg/);
+    assert.doesNotMatch(indeterminateHtml, /accent-blue-600/);
   });
 });

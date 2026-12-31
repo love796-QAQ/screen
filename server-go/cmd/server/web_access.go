@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -87,7 +88,9 @@ const lanWebPrefix = "/__remote_ops/web/"
 func lanWebBase(id string) string { return lanWebPrefix + id }
 
 func requestScheme(r *http.Request) string {
-	if r.TLS != nil {
+	// COOKIE_SECURE also declares HTTPS termination at the reverse proxy.
+	// Never infer the public scheme from client-supplied forwarding headers.
+	if operatorCookieSecure(r) {
 		return "https"
 	}
 	return "http"
@@ -288,8 +291,23 @@ func isProxyCookie(name string) bool {
 }
 
 func validTLSUpgradeReturn(origin, raw string) (string, bool) {
+	// Browsers treat "\" like "/" and normalise dot segments, so "/\evil.com"
+	// or prefix/../.. escapes the proxy path even though url.Parse reports a
+	// relative path. Reject those forms before the prefix check.
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\") {
+		return "", false
+	}
+	for _, c := range raw {
+		if c < 0x20 || c == 0x7f {
+			return "", false
+		}
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, "/") {
+	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") {
+		return "", false
+	}
+	cleaned := path.Clean(u.Path)
+	if cleaned != u.Path && cleaned+"/" != u.Path {
 		return "", false
 	}
 	base, err := validProxyOrigin(origin)
@@ -297,10 +315,24 @@ func validTLSUpgradeReturn(origin, raw string) (string, bool) {
 		return "", false
 	}
 	prefix := strings.TrimSuffix(base.Path, "/")
+	// The normalized path above may end with a slash. Keep it for the
+	// session root itself, e.g. /__remote_ops/web/<id>/?lang=zh.
 	if prefix != "" && !strings.HasPrefix(u.Path, prefix+"/") {
 		return "", false
 	}
 	return raw, true
+}
+
+// platformAdminPrincipal checks the persisted platform_admin grant instead of
+// the legacy users.role column. Device certificate trust changes affect every
+// organization, so only platform administrators may confirm them.
+func (a *app) platformAdminPrincipal(ctx context.Context, p loginSession) (bool, error) {
+	if a.db == nil {
+		return false, errors.New("database unavailable")
+	}
+	var ok bool
+	err := a.db.QueryRowContext(ctx, `SELECT platform_admin AND NOT disabled AND deleted_at IS NULL FROM users WHERE id::text=$1 AND auth_version=$2`, p.UserID, p.Version).Scan(&ok)
+	return ok, err
 }
 
 func sameProxyOrigin(r *http.Request, expected string) bool {
@@ -492,7 +524,12 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 			return
 		}
 		if r.Method == http.MethodPost {
-			if principal(r).Role != "admin" {
+			isPlatformAdmin, adminErr := a.platformAdminPrincipal(ctx, principal(r))
+			if adminErr != nil {
+				http.Error(w, "administrator confirmation unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !isPlatformAdmin {
 				http.Error(w, "administrator confirmation required", http.StatusForbidden)
 				return
 			}
@@ -538,7 +575,12 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 				return
 			}
 			if preview.Fingerprint != trusted {
-				if principal(r).Role != "admin" {
+				isPlatformAdmin, adminErr := a.platformAdminPrincipal(ctx, principal(r))
+				if adminErr != nil {
+					http.Error(w, "certificate trust unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if !isPlatformAdmin {
 					w.Header().Set("Content-Type", "text/html; charset=utf-8")
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(tlsAdminRequiredHTML()))
@@ -574,7 +616,12 @@ func (a *app) isolatedWebProxy(w http.ResponseWriter, r *http.Request, id, origi
 			http.Error(w, webProxyFailureMessage(tlsPreviewError(err)), http.StatusBadGateway)
 			return
 		}
-		if principal(r).Role != "admin" {
+		isPlatformAdmin, adminErr := a.platformAdminPrincipal(ctx, principal(r))
+		if adminErr != nil {
+			http.Error(w, "certificate trust unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !isPlatformAdmin {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(tlsAdminRequiredHTML()))

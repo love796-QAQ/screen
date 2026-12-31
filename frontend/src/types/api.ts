@@ -31,6 +31,7 @@ export interface Organization {
 
 export interface Department {
   id: string;
+  effectiveActive?: boolean;
   schoolId?: string;
   organizationId?: string;
   name: string;
@@ -51,6 +52,7 @@ export interface Gateway {
   canteenName?: string;
   status?: 'online' | 'offline' | string;
   connected?: boolean;
+  meshPending?: boolean;
   canScan?: boolean;
   lanIp?: string;
   reportedLanCidr?: string;
@@ -292,6 +294,7 @@ export interface HeadscaleStatus {
 
 export interface HeadscaleNode {
   id: number | string;
+  orphanToken?: string;
   name?: string;
   givenName?: string;
   gatewayName?: string;

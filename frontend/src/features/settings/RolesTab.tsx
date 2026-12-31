@@ -327,8 +327,8 @@ export function RolesTab() {
                           />
                           {enabled && (
                             <Select
-                              wrapperClassName="w-36"
-                              className="h-7 text-[11px] py-0"
+                              wrapperClassName="w-36 sm:w-40"
+                              className="h-7.5 rounded-lg px-2.5 text-[11px]"
                               value={scopeOverrides[act.key] || ''}
                               onChange={(e) => {
                                 const val = e.target.value;

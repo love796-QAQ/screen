@@ -43,7 +43,10 @@ func (a *app) sshTrustTarget(ctx context.Context, s *remoteSession) (sshHostTrus
 		ref = "gateway_self"
 	}
 	var t sshHostTrust
-	err := a.db.QueryRowContext(ctx, `SELECT g.id::text,g.gateway_id,c.school_id::text FROM gateways g JOIN canteens c ON c.id=g.canteen_id JOIN schools sc ON sc.id=c.school_id WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active' AND sc.deleted_at IS NULL AND sc.suspended_at IS NULL`, s.GatewayID).Scan(&t.GatewayRowID, &t.GatewayID, &t.OrganizationID)
+	err := a.db.QueryRowContext(ctx, `SELECT g.id::text,g.gateway_id,c.school_id::text FROM gateways g
+		JOIN canteens c ON c.id=g.canteen_id JOIN schools sc ON sc.id=c.school_id
+		WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND sc.deleted_at IS NULL
+		AND sc.suspended_at IS NULL AND `+activeDepartmentSQL, s.GatewayID).Scan(&t.GatewayRowID, &t.GatewayID, &t.OrganizationID)
 	t.TargetRef, t.Port = ref, s.Port
 	return t, err
 }
@@ -298,7 +301,7 @@ func (a *app) sshHostTrustSettings(w http.ResponseWriter, r *http.Request, id st
 	}
 	s := &remoteSession{Type: "ssh", Port: 22}
 	if gateway {
-		err = a.db.QueryRowContext(r.Context(), `SELECT g.gateway_id,'', '127.0.0.1',COALESCE(x.port,22) FROM gateways g LEFT JOIN ssh_connection_settings x ON x.gateway_id=g.id WHERE g.gateway_id=$1`, id).Scan(&s.GatewayID, &s.DeviceID, &s.Host, &s.Port)
+		err = a.db.QueryRowContext(r.Context(), `SELECT g.gateway_id,'', '127.0.0.1',22 FROM gateways g WHERE g.gateway_id=$1`, id).Scan(&s.GatewayID, &s.DeviceID, &s.Host, &s.Port)
 		s.TargetType = "gateway_self"
 	} else {
 		err = a.db.QueryRowContext(r.Context(), `SELECT g.gateway_id,d.id::text,host(d.current_ip),COALESCE(x.port,d.ssh_port) FROM devices d JOIN gateways g ON g.id=d.gateway_id LEFT JOIN ssh_connection_settings x ON x.device_id=d.id WHERE d.id::text=$1 AND d.ssh_enabled AND d.ssh_port IS NOT NULL`, id).Scan(&s.GatewayID, &s.DeviceID, &s.Host, &s.Port)

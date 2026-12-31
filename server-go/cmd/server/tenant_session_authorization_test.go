@@ -72,6 +72,26 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 	must(db.QueryRowContext(ctx, `INSERT INTO devices(gateway_id,name,current_ip,web_port,status,is_fixed,web_enabled,ssh_enabled) VALUES($1::uuid,'b','192.0.2.11',80,'online',true,true,true) RETURNING id::text`, gatewayB).Scan(&deviceB))
 
 	a := &app{db: db, operatorTokens: map[string]loginSession{credentialHash("tenant-session"): {UserID: user, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)}}}
+	t.Run("SSH identity list accepts manage within organization only", func(t *testing.T) {
+		a.sshCipher = &sshCredentialCipher{}
+		defer func() { a.sshCipher = nil }()
+		check := func(org string, want int) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/ssh-identities?organizationId="+org, nil)
+			r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "tenant-session"})
+			w := httptest.NewRecorder()
+			a.sshIdentities(w, r)
+			if w.Code != want {
+				t.Fatalf("identity list: got %d, want %d", w.Code, want)
+			}
+		}
+		check(orgA, http.StatusForbidden)
+		_, err := db.ExecContext(ctx, `INSERT INTO organization_role_permissions(role_id,action,scope) VALUES($1,'ssh.identity.manage','organization')`, role)
+		must(err)
+		defer db.ExecContext(ctx, `DELETE FROM organization_role_permissions WHERE role_id=$1 AND action='ssh.identity.manage'`, role)
+		check(orgA, http.StatusOK)
+		check(orgB, http.StatusForbidden)
+	})
 	call := func(method, target string, body any) *httptest.ResponseRecorder {
 		payload, _ := json.Marshal(body)
 		r := httptest.NewRequest(method, "/", bytes.NewReader(payload))
@@ -236,6 +256,25 @@ func TestTenantSessionActionsPostgres(t *testing.T) {
 		return sessionID, useCtx
 	}
 	sshID, sshCtx := newActive("ssh_terminal")
+	// Exercise a still-open session without relying on the suspension handler
+	// to have already closed it.
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET parent_id=$2 WHERE id=$1`, deptA, deptAOther)
+	must(err)
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET state='suspended' WHERE id=$1`, deptAOther)
+	must(err)
+	allowed, err := a.tenantSessionBusinessAllowed(ctx, user, sshID, "ssh_terminal")
+	must(err)
+	_, trustErr := a.sshTrustTarget(ctx, &remoteSession{GatewayID: suffix + "-ga", Port: 22, TargetType: "gateway_self"})
+	tx, err := db.BeginTx(ctx, nil)
+	must(err)
+	revoked, err := revokeSessions(ctx, tx, user, user, false, "")
+	must(tx.Rollback())
+	must(err)
+	if allowed || trustErr != sql.ErrNoRows || len(revoked) != 1 || revoked[0] != sshID {
+		t.Fatalf("suspended parent: allowed=%v SSH target=%v revoked=%v", allowed, trustErr, revoked)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE canteens SET state='active',parent_id=NULL WHERE id IN ($1,$2)`, deptA, deptAOther)
+	must(err)
 	must(func() error {
 		_, e := db.ExecContext(ctx, `DELETE FROM organization_role_permissions WHERE role_id=$1::uuid AND action='ssh_terminal'`, role)
 		return e

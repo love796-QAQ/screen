@@ -81,6 +81,11 @@ export function GatewayDetail({
 
   const [termInfo, setTermInfo] = React.useState<GatewayTerminalInfo | null>(null);
   const [scanTask, setScanTask] = React.useState<ScanTask | null>(null);
+  // Version info belongs to one gateway; clear it when the selection changes
+  // so the previous gateway's Agent/terminal version is never shown.
+  React.useEffect(() => {
+    setTermInfo(null);
+  }, [gateway.gatewayId]);
   const [scanError, setScanError] = React.useState(false);
   const [busyDeviceId, setBusyDeviceId] = React.useState<string | null>(null);
   const scanTimerRef = React.useRef<number | null>(null);
@@ -108,6 +113,9 @@ export function GatewayDetail({
   // Poll active scan tasks
   React.useEffect(() => {
     let active = true;
+    // Track scan state locally: the poll closure is created once per effect run
+    // and would otherwise read a stale scanTask from the first render.
+    let sawActiveScan = false;
     setScanTask(null);
     setScanError(false);
 
@@ -127,12 +135,14 @@ export function GatewayDetail({
         const tasks = Array.isArray(list) ? list : [];
         const activeTask = tasks.find((t) => t.status === 'queued' || t.status === 'running');
         if (activeTask) {
+          sawActiveScan = true;
           setScanTask(activeTask);
           scanTimerRef.current = window.setTimeout(poll, 2500);
           return;
         }
         const latest = tasks[0];
-        if (latest && scanTask && (scanTask.status === 'queued' || scanTask.status === 'running')) {
+        if (latest && sawActiveScan) {
+          sawActiveScan = false;
           setScanTask(latest);
           if (latest.status === 'completed') {
             void onRefreshDevices();
@@ -149,7 +159,7 @@ export function GatewayDetail({
         }
       } catch {
         if (!active) return;
-        if (scanTask && (scanTask.status === 'queued' || scanTask.status === 'running')) {
+        if (sawActiveScan) {
           setScanError(true);
           scanTimerRef.current = window.setTimeout(poll, 3500);
         }
@@ -165,6 +175,7 @@ export function GatewayDetail({
           if (!active) return;
           const running = (Array.isArray(list) ? list : []).find((t) => t.status === 'queued' || t.status === 'running');
           if (running) {
+            sawActiveScan = true;
             setScanTask(running);
             scanTimerRef.current = window.setTimeout(poll, 2500);
           }
@@ -413,8 +424,8 @@ export function GatewayDetail({
               <h2 className="text-lg font-semibold tracking-tight text-[var(--text-primary)] break-words">
                 {gateway.name || gateway.gatewayId}
               </h2>
-              <Badge tone={online ? 'success' : 'danger'} dot>
-                {online ? '在线' : '离线'}
+              <Badge tone={gateway.meshPending ? 'warning' : online ? 'success' : 'danger'} dot>
+                {gateway.meshPending ? '组网准备中' : online ? '在线' : '离线'}
               </Badge>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">

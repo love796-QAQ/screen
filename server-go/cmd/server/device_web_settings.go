@@ -38,17 +38,57 @@ func (a *app) deviceWebSettings(w http.ResponseWriter, r *http.Request, id strin
 		http.NotFound(w, r)
 		return
 	}
-	var saved string
-	err := a.db.QueryRowContext(r.Context(), `WITH changed AS (
-	 UPDATE devices d SET web_protocol=$2,web_port=$3,web_enabled=COALESCE($4,true),web_settings_manual=true
-	 WHERE d.id=$1::uuid AND d.is_fixed RETURNING d.*
- ), logged AS (
- INSERT INTO audit_logs(user_id,gateway_id,action,outcome,result,started_at,ended_at)
- SELECT NULLIF($5,'')::uuid,gateway_id,'device_web_settings_save','success','Web settings saved',now(),now() FROM changed RETURNING id
-) SELECT id::text FROM changed`, id, req.Protocol, req.Port, req.Enabled, p.UserID).Scan(&saved)
+	enabled := req.Enabled == nil || *req.Enabled
+	// Disabling Web access must close existing Web sessions in the same
+	// transition, using the same lock as session creation so a stream opened
+	// concurrently cannot survive the disable.
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		http.Error(w, "device unavailable or access denied", 404)
 		return
 	}
-	jsonOut(w, map[string]any{"protocol": req.Protocol, "port": req.Port})
+	defer tx.Rollback()
+	var saved string
+	err = tx.QueryRowContext(r.Context(), `UPDATE devices d SET web_protocol=$2,web_port=$3,web_enabled=$4,web_settings_manual=true
+	 WHERE d.id=$1::uuid AND d.is_fixed RETURNING d.id::text`, id, req.Protocol, req.Port, enabled).Scan(&saved)
+	if err != nil {
+		http.Error(w, "device unavailable or access denied", 404)
+		return
+	}
+	var closed []string
+	if !enabled {
+		rows, closeErr := tx.QueryContext(r.Context(), `UPDATE remote_sessions SET status='closed',last_active_at=now(),ended_at=now()
+		 WHERE device_id=$1::uuid AND status IN ('created','active') AND session_type='web' RETURNING id::text`, id)
+		if closeErr != nil {
+			http.Error(w, "device unavailable or access denied", 503)
+			return
+		}
+		for rows.Next() {
+			var sessionID string
+			if rows.Scan(&sessionID) == nil {
+				closed = append(closed, sessionID)
+			}
+		}
+		if rows.Err() != nil {
+			rows.Close()
+			http.Error(w, "device unavailable or access denied", 503)
+			return
+		}
+		rows.Close()
+	}
+	if _, err = tx.ExecContext(r.Context(), `INSERT INTO audit_logs(user_id,gateway_id,action,outcome,result,started_at,ended_at)
+	 SELECT NULLIF($2,'')::uuid,gateway_id,'device_web_settings_save','success','Web settings saved',now(),now() FROM devices WHERE id=$1::uuid`, id, p.UserID); err != nil {
+		http.Error(w, "device unavailable or access denied", 503)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		http.Error(w, "device unavailable or access denied", 503)
+		return
+	}
+	for _, sessionID := range closed {
+		a.cancelSessionLocked(sessionID)
+	}
+	jsonOut(w, map[string]any{"protocol": req.Protocol, "port": req.Port, "enabled": enabled})
 }

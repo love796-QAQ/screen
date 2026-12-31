@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { FolderTree, KeyRound, Shield, Trash2, Users } from 'lucide-react';
 import { Tabs, type TabItem } from '@/components/ui/Tabs';
+import { Card, Spinner } from '@/components/ui/Primitives';
 import { useOrg } from '@/context/OrgContext';
 import { SETTINGS_TABS, type SettingsTab, writeHashRoute } from '@/lib/router';
 import { DepartmentsTab } from './DepartmentsTab';
@@ -18,7 +19,17 @@ const TAB_ITEMS: TabItem<SettingsTab>[] = [
 ];
 
 export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
-  const { activeOrgId } = useOrg();
+  const { activeOrgId, canGrant, roleLoading, initialLoading } = useOrg();
+  const canManageOrg = canGrant('organization.manage');
+  const canReadIdentities = canGrant('ssh.identity.read') || canGrant('ssh.identity.manage');
+  const visibleTabs = React.useMemo(
+    () =>
+      TAB_ITEMS.filter((item) => {
+        if (item.key === 'identities') return canReadIdentities;
+        return canManageOrg;
+      }),
+    [canManageOrg, canReadIdentities],
+  );
   const [tab, setTab] = React.useState<SettingsTab>(() =>
     initialTab && SETTINGS_TABS.includes(initialTab as SettingsTab) ? (initialTab as SettingsTab) : 'organization',
   );
@@ -29,18 +40,49 @@ export function SettingsPage({ initialTab }: { initialTab?: string | null }) {
     }
   }, [initialTab]);
 
+  const currentTab = visibleTabs.some((item) => item.key === tab) ? tab : visibleTabs[0]?.key;
+
   React.useEffect(() => {
-    writeHashRoute('settings', { tab, org: activeOrgId || undefined }, true);
-  }, [tab, activeOrgId]);
+    // Keep the requested org in the URL until the directory has resolved it.
+    if (!activeOrgId || !currentTab) return;
+    writeHashRoute('settings', { tab: currentTab, org: activeOrgId }, true);
+  }, [currentTab, activeOrgId]);
+
+  if ((!activeOrgId && initialLoading) || (!currentTab && roleLoading)) {
+    return (
+      <div className="mx-auto max-w-[1440px]">
+        <Card>
+          <div className="flex items-center justify-center gap-2 px-5 py-8 text-xs text-[var(--text-muted)]">
+            <Spinner className="h-4 w-4 text-blue-600" />
+            <span>正在加载权限信息…</span>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!activeOrgId || !currentTab) {
+    return (
+      <div className="mx-auto max-w-[1440px]">
+        <Card>
+          <p className="px-5 py-8 text-center text-xs text-[var(--text-muted)]">
+            {activeOrgId ? '当前角色没有组织管理权限。' : '暂无可用组织。'}
+          </p>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-[1440px] space-y-5">
-      <Tabs items={TAB_ITEMS} value={tab} onChange={setTab} />
-      {tab === 'organization' && <DepartmentsTab />}
-      {tab === 'members' && <MembersTab />}
-      {tab === 'roles' && <RolesTab />}
-      {tab === 'identities' && <SshIdentitiesTab />}
-      {tab === 'trash' && <OrgTrashTab />}
+      <Tabs items={visibleTabs} value={currentTab} onChange={setTab} />
+      <React.Fragment key={activeOrgId}>
+        {currentTab === 'organization' && <DepartmentsTab />}
+        {currentTab === 'members' && <MembersTab />}
+        {currentTab === 'roles' && <RolesTab />}
+        {currentTab === 'identities' && <SshIdentitiesTab />}
+        {currentTab === 'trash' && <OrgTrashTab />}
+      </React.Fragment>
     </div>
   );
 }

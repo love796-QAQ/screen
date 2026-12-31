@@ -120,9 +120,28 @@ func TestClientSubnetPostgres(t *testing.T) {
 	n := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "5", Online: true, IPAddresses: []string{"100.64.0.5"}}, MachineKey: "k", AvailableRoutes: []string{route}, ApprovedRoutes: []string{"192.168.1.0/24"}}
 	reader := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "6", Online: true, IPAddresses: []string{"100.64.0.6"}}, MachineKey: "read"}
 	browser := headscaleNodeDetails{headscaleNode: headscaleNode{ID: "1", Online: true, IPAddresses: []string{"100.64.0.1"}}, MachineKey: "server"}
+	var deleteAllowed, deleted bool
+	var rejected int
 	policy := `{"acls":[]}`
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/auth/reject":
+			var auth struct{ AuthID string }
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&auth) != nil || auth.AuthID != "auth-test" {
+				t.Error("wrong native rejection")
+			}
+			rejected++
+			if rejected == 2 {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"code":5}`)
+				return
+			}
+			jsonOut(w, struct{}{})
+		case "/api/v1/policy/check":
+			if r.Method != "POST" {
+				t.Error("expected policy check")
+			}
+			jsonOut(w, struct{}{})
 		case "/api/v1/policy":
 			if r.Method == "PUT" {
 				var in struct{ Policy string }
@@ -131,7 +150,18 @@ func TestClientSubnetPostgres(t *testing.T) {
 			}
 			jsonOut(w, map[string]any{"policy": policy, "updatedAt": time.Now()})
 		case "/api/v1/node":
-			jsonOut(w, map[string]any{"nodes": []headscaleNodeDetails{n, browser, reader}})
+			nodes := []headscaleNodeDetails{browser, reader}
+			if !deleted {
+				nodes = append(nodes, n)
+			}
+			jsonOut(w, map[string]any{"nodes": nodes})
+		case "/api/v1/node/5":
+			if r.Method != http.MethodDelete || !deleteAllowed {
+				w.WriteHeader(503)
+				return
+			}
+			deleted = true
+			jsonOut(w, struct{}{})
 		case "/api/v1/node/5/approve_routes":
 			var body struct{ Routes []string }
 			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -161,6 +191,34 @@ func TestClientSubnetPostgres(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
+	t.Setenv("HEADSCALE_CLIENT_USER_ID", "8")
+	ghost := n
+	ghost.Online = false
+	ghost.User.ID = "8"
+	ghost.CreatedAt = time.Now().Add(-time.Hour).Format(time.RFC3339)
+	if tokens := a.orphanTokens(ctx, srv.URL, []headscaleNodeDetails{ghost}); len(tokens) != 0 {
+		t.Fatal("offered cleanup of bound offline node")
+	}
+	ghost.ID = "55"
+	ghost.MachineKey = "unbound"
+	if tokens := a.orphanTokens(ctx, srv.URL, []headscaleNodeDetails{ghost}); tokens["55"] == "" {
+		t.Fatal("missing offline orphan")
+	}
+	a.sshCipher = &sshCredentialCipher{}
+	secret, err := a.sshCipher.seal("auth-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registeredID := id
+	for _, action := range []string{"reject", "cancel"} {
+		id = insert("INSERT INTO headscale_client_enrollments(origin,user_id,application_state,auth_hash,auth_cipher) VALUES($1,$2,'pending',$3,$4)", srv.URL, user, action, secret)
+		change(action == "reject", action, "", 200)
+		exec("DELETE FROM headscale_client_enrollments WHERE id=$1", id)
+	}
+	if rejected != 2 {
+		t.Fatal("missing Headscale rejection")
+	}
+	id = registeredID
 	change(false, "approveRoute", route, 403)
 	change(true, "approveRoute", "10.1.1.1/32", 409)
 	change(true, "approveRoute", route, 200)
@@ -250,7 +308,23 @@ func TestClientSubnetPostgres(t *testing.T) {
 	if hub.lookup(ctx, sub) != nil || hub.lookup(ctx, self) == nil || strings.Contains(policy, "10.106.2.174:2222") {
 		t.Fatal("incorrect route revocation", policy)
 	}
-	exec("UPDATE headscale_client_enrollments SET revoked_at=now() WHERE id=$1", id)
+	change(true, "revoke", "", 502)
+	var active bool
+	if err = db.QueryRow("SELECT revoked_at IS NULL AND application_state='registered' FROM headscale_client_enrollments WHERE id=$1", id).Scan(&active); err != nil || !active {
+		t.Fatal("failed deletion archived client", err)
+	}
+	exec("UPDATE headscale_client_enrollments SET revoked_at=now(),application_state='revoked' WHERE id=$1", id)
+	w = httptest.NewRecorder()
+	a.listHeadscaleClients(w, httptest.NewRequest("GET", "/", nil), cfg, user, true)
+	if !strings.Contains(w.Body.String(), "cleanup_required") {
+		t.Fatal("legacy node hidden in history", w.Body.String())
+	}
+	deleteAllowed = true
+	change(true, "revoke", "", 200)
+	change(true, "revoke", "", 409)
+	if err = db.QueryRow("SELECT revoked_at IS NOT NULL AND node_id IS NULL AND machine_key IS NULL FROM headscale_client_enrollments WHERE id=$1", id).Scan(&active); err != nil || !active || !deleted {
+		t.Fatal("node or identity retained", err)
+	}
 	if hub.lookup(ctx, self) != nil {
 		t.Fatal("share survived client removal")
 	}

@@ -176,3 +176,26 @@ func TestTenantRoleScopeMetadataPostgres(t *testing.T) {
 		t.Fatalf("role gate status=%d", noAuth.Code)
 	}
 }
+
+func TestRoleScopeMetadataDefaultScopeWithoutOverrides(t *testing.T) {
+	defaultScope := "subtree"
+	scope := tenantScope("subtree")
+	body := tenantRoleRequest{
+		DefaultScope: &defaultScope,
+		Permissions:  []tenantRolePermission{{Action: "gateway.read", Scope: scope}},
+	}
+	got, ok := roleScopeMetadata(body)
+	if !ok || got != "[]" {
+		t.Fatalf("defaultScope without scopeOverrides must be accepted as no overrides, got %q ok=%v", got, ok)
+	}
+	body.Permissions = []tenantRolePermission{{Action: "gateway.read", Scope: tenantScope("organization")}}
+	if _, ok := roleScopeMetadata(body); ok {
+		t.Fatal("permission scope differing from defaultScope without an override must be rejected")
+	}
+	empty := []string{}
+	body.ScopeOverrides = &empty
+	body.Permissions = []tenantRolePermission{{Action: "gateway.read", Scope: scope}}
+	if got, ok := roleScopeMetadata(body); !ok || got != "[]" {
+		t.Fatalf("explicit empty scopeOverrides must be accepted, got %q ok=%v", got, ok)
+	}
+}

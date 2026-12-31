@@ -43,7 +43,7 @@ url=$(cat /run/live/medium/screen-kiosk-url.txt 2>/dev/null || true)
 if [ -z "$url" ]; then
   url=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^kiosk\.url=//p' | head -n 1)
 fi
-if ! /usr/local/bin/screen-validate-url "$url"; then
+if ! /usr/local/bin/screen-validate-url --boot "$url"; then
   echo ''; echo 'ERROR: invalid screen URL (screen-kiosk-url.txt).'; sleep 3600; exit 1
 fi
 

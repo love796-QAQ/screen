@@ -29,6 +29,7 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 	var pendingUntil time.Time
 	var lastEnrollment time.Time
 	enrollmentInFlight := make(chan struct{}, 1)
+	var enrollmentRetry bool // accessed only by the single in-flight enrollment
 
 	ac := &agentConn{ws: c}
 	defer func() {
@@ -139,10 +140,15 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 			// Registration can beat the first policy snapshot. Ask the existing
 			// client to reconcile once without waiting for the heartbeat cycle.
 			if headscaleUserspaceEnabled() && headscaleEnrollmentEnabled() && g.CanteenID != nil {
+				a.wakeHeadscaleClientPolicy()
 				a.scheduleHeadscaleRefresh(id)
 			}
 		case "HEADSCALE_ENROLL":
-			if id == "" || !headscaleEnrollmentEnabled() || r.TLS == nil || time.Since(lastEnrollment) < 2*time.Second {
+			if id == "" || !headscaleEnrollmentEnabled() || r.TLS == nil {
+				continue
+			}
+			if time.Since(lastEnrollment) < 2*time.Second {
+				a.scheduleHeadscaleRefresh(id)
 				continue
 			}
 			select {
@@ -160,8 +166,13 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 					result, err := a.enrollHeadscale(ctx, gatewayID, msg.MayIssue && !legacyInUserspaceMode, msg.HeadscaleNodeKey, msg.HeadscaleURL, identity)
 					if err != nil {
 						log.Printf("headscale enrollment: gateway %s registration request rejected", gatewayID)
+						if !enrollmentRetry && ctx.Err() != context.Canceled {
+							enrollmentRetry = true
+							a.scheduleHeadscaleRefresh(gatewayID)
+						}
 						return
 					}
+					enrollmentRetry = false
 					if result.Type == "HEADSCALE_REGISTERED" {
 						writeJSONAgent(ac, result)
 						return
@@ -204,6 +215,7 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 					}
 				}(id)
 			default:
+				a.scheduleHeadscaleRefresh(id)
 			}
 		case "HEADSCALE_LAN_READY":
 			if id == "" || r.TLS == nil || (!headscaleLANEnabled() && !headscaleUserspaceEnabled()) {
@@ -211,6 +223,7 @@ func (a *app) ws(w http.ResponseWriter, r *http.Request) {
 			}
 			if a.confirmHeadscaleLAN(id, ac, msg.HeadscaleLANPrepareID, msg.HeadscaleLANLocalIPv4) {
 				a.wakeHeadscaleClientPolicy()
+				a.scheduleHeadscaleRefresh(id)
 			}
 		case "HEADSCALE_LAN_FAILED":
 			if id != "" && r.TLS != nil && (headscaleLANEnabled() || headscaleUserspaceEnabled()) && a.clearHeadscaleLAN(id, ac) {

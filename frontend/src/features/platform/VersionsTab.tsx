@@ -90,9 +90,14 @@ export function VersionsTab() {
     }
   };
 
+  const closeUpload = () => {
+    setUploadFile(null);
+    setUploadOpen(false);
+  };
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile) return;
+    if (!uploadFile || uploading) return;
     if (uploadFile.size > MAX_UPLOAD_BYTES) {
       toast.error('升级包大小不能超过 256 MB');
       return;
@@ -105,8 +110,7 @@ export function VersionsTab() {
         body: uploadFile,
       });
       toast.success('升级包上传成功');
-      setUploadFile(null);
-      setUploadOpen(false);
+      closeUpload();
       await load();
     } catch (err) {
       toast.error(getErrorMessage(err, '上传升级包失败'));
@@ -132,7 +136,7 @@ export function VersionsTab() {
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <Select value={archFilter} onChange={(e) => setArchFilter(e.target.value)} wrapperClassName="w-28" className="h-8 text-xs py-0">
+          <Select value={archFilter} onChange={(e) => setArchFilter(e.target.value)} wrapperClassName="w-28" className="h-8 rounded-lg px-2.5 text-xs">
             <option value="">全部架构</option>
             {arches.map((a) => (
               <option key={a} value={a}>
@@ -140,7 +144,7 @@ export function VersionsTab() {
               </option>
             ))}
           </Select>
-          <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} wrapperClassName="w-28" className="h-8 text-xs py-0">
+          <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} wrapperClassName="w-28" className="h-8 rounded-lg px-2.5 text-xs">
             <option value="">全部状态</option>
             <option value="published">已发布</option>
             <option value="draft">未发布</option>
@@ -256,16 +260,14 @@ export function VersionsTab() {
       {/* Upload Dialog */}
       <Dialog
         open={uploadOpen}
-        onClose={() => {
-          if (!uploading) setUploadOpen(false);
-        }}
+        onClose={closeUpload}
         dismissible={!uploading}
         size="sm"
         title="上传升级包"
         description="支持 .tar.gz / .tgz 格式，单包最大 256 MB。"
         footer={
           <>
-            <Button variant="secondary" disabled={uploading} onClick={() => setUploadOpen(false)}>
+            <Button variant="secondary" disabled={uploading} onClick={closeUpload}>
               取消
             </Button>
             <Button variant="primary" loading={uploading} disabled={!uploadFile} type="submit" form="uploadReleaseForm">
@@ -275,16 +277,36 @@ export function VersionsTab() {
         }
       >
         <form id="uploadReleaseForm" onSubmit={handleUpload} className="space-y-3">
-          <input
-            type="file"
-            accept=".tar.gz,.tgz,application/gzip"
-            disabled={uploading}
-            onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-            className="block w-full rounded-lg border border-dashed border-[var(--border-strong)] p-4 text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-md file:border-0 file:bg-blue-600 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white cursor-pointer"
-          />
+          <label
+            className={`group relative flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]/40 px-4 py-7 text-center transition-colors has-[:focus-visible]:border-[var(--accent-brand)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--accent-brand)]/25 ${
+              uploading ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:border-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <input
+              type="file"
+              aria-label="选择升级包文件"
+              accept=".tar.gz,.tgz,application/gzip"
+              disabled={uploading}
+              onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+            />
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <Upload className="h-4.5 w-4.5" />
+            </span>
+            <span className="inline-flex h-8 items-center rounded-lg bg-[#111113] px-3.5 text-xs font-medium text-white transition-colors group-hover:bg-[#27272a] dark:bg-[#f5f5f7] dark:text-[#09090b] dark:group-hover:bg-white">
+              选择升级包文件
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              可拖入 .tar.gz / .tgz，单包最大 256 MB
+            </span>
+          </label>
           {uploadFile && (
-            <div className="tabular-mono text-xs text-[var(--text-muted)]">
-              已选择：{uploadFile.name} ({formatBytes(uploadFile.size)})
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/50 px-3 py-2 text-xs text-[var(--text-primary)]">
+              <Package className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span className="min-w-0 truncate tabular-mono">{uploadFile.name}</span>
+              <span className="shrink-0 tabular-mono text-[11px] text-[var(--text-muted)]">
+                ({formatBytes(uploadFile.size)})
+              </span>
             </div>
           )}
         </form>

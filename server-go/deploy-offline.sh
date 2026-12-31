@@ -33,10 +33,12 @@ if [ -z "$SSH_KEY" ]; then
   echo "SSH_SECRET_KEY is required. Copy .env.example to .env, generate a base64url 32-byte key, then rerun." >&2
   exit 1
 fi
-if ! python3 - "$SSH_KEY" <<'PY'
+# Pass the key through the environment rather than argv so it never appears in
+# process listings.
+if ! SSH_KEY="$SSH_KEY" python3 - <<'PY'
 import base64
-import sys
-value = sys.argv[1]
+import os
+value = os.environ.get("SSH_KEY", "")
 try:
     raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 except Exception:
@@ -48,6 +50,10 @@ then
   exit 1
 fi
 export SSH_SECRET_KEY="$SSH_KEY"
+if [ -f "$ROOT/.env" ]; then
+  env_mode=$(stat -c '%a' "$ROOT/.env" 2>/dev/null || true)
+  case "$env_mode" in 600|400|'') ;; *) echo "warning: $ROOT/.env has mode $env_mode; run chmod 600 to protect SSH_SECRET_KEY" >&2 ;; esac
+fi
 
 docker compose version >/dev/null
 

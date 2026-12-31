@@ -20,6 +20,7 @@ import (
 )
 
 type Gateway struct {
+	OrganizationID   string     `json:"organizationId,omitempty"`
 	CanScan          bool       `json:"canScan"`
 	GatewayID        string     `json:"gatewayId"`
 	PublicKey        string     `json:"publicKey"`
@@ -34,6 +35,7 @@ type Gateway struct {
 	LastHeartbeat    *time.Time `json:"lastHeartbeat,omitempty"`
 	LastSeen         *time.Time `json:"lastSeen,omitempty"`
 	Connected        bool       `json:"connected"`
+	MeshPending      bool       `json:"meshPending,omitempty"`
 	UptimeSeconds    int64      `json:"uptimeSeconds,omitempty"`
 	CPUPercent       float64    `json:"cpuPercent,omitempty"`
 	MemoryTotalBytes int64      `json:"memoryTotalBytes,omitempty"`
@@ -100,12 +102,15 @@ type scanResultMessage struct {
 }
 
 // expireScans prevents a lost Agent connection or dropped SCAN_RESULT from
-// leaving the management UI with an apparently running task forever.
+// leaving the management UI with an apparently running task forever. The
+// budget scales with the requested scope and port count because a /16 sweep
+// with timeouts legitimately runs far longer than two minutes; a fixed short
+// limit used to mark long scans failed and made saveScanResult discard them.
 func (a *app) expireScans(ctx context.Context) {
 	if a.db == nil {
 		return
 	}
-	_, _ = a.db.ExecContext(ctx, `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE status='running' AND started_at < now()-interval '2 minutes'`)
+	_, _ = a.db.ExecContext(ctx, `UPDATE network_scan_tasks SET status='failed',finished_at=now() WHERE status='running' AND started_at < now() - make_interval(secs => GREATEST(300, LEAST(21600, CASE WHEN scope IS NULL THEN 1800 ELSE 2.0 * power(2.0, 32 - masklen(scope)) * (0.2 + GREATEST(1, COALESCE(array_length(scan_ports,1), 9)) * 0.25) / 128.0 END)))`)
 }
 func (a *app) expireGateways(ctx context.Context) {
 	if a.db == nil {
@@ -303,7 +308,7 @@ func main() {
 	if (cert == "") != (key == "") {
 		log.Fatal("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
 	}
-	server := &http.Server{Addr: env("LISTEN_ADDR", ":18080"), Handler: a.routeWebProxy(mux), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 1 << 20}
+	server := &http.Server{Addr: env("LISTEN_ADDR", ":18080"), Handler: a.routeWebProxy(managementWriteOriginGuard(mux)), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 1 << 20}
 	if cert != "" {
 		log.Fatal(server.ListenAndServeTLS(cert, key))
 	}

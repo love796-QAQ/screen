@@ -58,7 +58,12 @@ apt-get update
 apt-get install -y --no-install-recommends \
   xserver-xorg x11-xserver-utils xinit openbox \
   chromium network-manager dbus-x11 python3-gi gir1.2-gtk-3.0 librsvg2-common \
-  ca-certificates fonts-noto-cjk xclip xdotool imagemagick dnsmasq-base nftables qrencode iproute2 polkitd
+  ca-certificates fonts-noto-cjk xclip xdotool imagemagick dnsmasq-base nftables qrencode iproute2 polkitd \
+  zenity unclutter-xfixes wmctrl x11vnc locales
+
+if ! LC_ALL=C locale -a | grep -Eix 'zh_CN\.utf-?8' >/dev/null; then
+  localedef -i zh_CN -f UTF-8 zh_CN.UTF-8
+fi
 
 systemctl enable NetworkManager
 if ! id "$SCREEN_USER" &>/dev/null; then
@@ -67,8 +72,9 @@ fi
 usermod -aG video,audio,render "$SCREEN_USER"
 sh "$agent_dir/install-agent.sh"
 
-install -d -m 0755 /etc/xdg/openbox
-install -d -m 0755 /home/screen/.config/gtk-3.0
+install -d -m 0755 /etc/xdg/openbox /etc/skel/.config/openbox
+install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0700 /home/screen/.config
+install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0755 /home/screen/.config/openbox /home/screen/.config/gtk-3.0
 install -d -m 0755 /etc/X11/xorg.conf.d
 install -d -m 0755 /var/lib/screen-kiosk /usr/local/share/screen-kiosk
 install -m 0644 "$(dirname "$0")/iso-build/assets/unconfigured.html" /usr/local/share/screen-kiosk/unconfigured.html
@@ -76,12 +82,22 @@ if [[ ! -f /var/lib/screen-kiosk/kiosk-url ]]; then
   printf '%s\n' "$SCREEN_URL" > /var/lib/screen-kiosk/kiosk-url
 fi
 chown "$SCREEN_USER:$SCREEN_USER" /var/lib/screen-kiosk /var/lib/screen-kiosk/kiosk-url
-install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings" /usr/local/bin/screen-settings
-install -m 0755 "$(dirname "$0")/iso-build/assets/screen-settings-gtk.py" /usr/local/bin/screen-settings-gtk.py
-install -m 0755 "$(dirname "$0")/iso-build/assets/screen-kiosk-clear-cache" /usr/local/bin/screen-kiosk-clear-cache
-install -m 0755 "$(dirname "$0")/iso-build/assets/open-network-settings" /usr/local/bin/open-network-settings
-install -m 0755 "$(dirname "$0")/iso-build/assets/configure-display-url" /usr/local/bin/configure-display-url
-install -m 0644 "$(dirname "$0")/iso-build/assets/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
+ASSETS="$(dirname "$0")/iso-build/assets"
+install -m 0755 "$ASSETS/screen-kiosk-session" /usr/local/bin/screen-kiosk-session
+install -m 0755 "$ASSETS/screen-display-mode" /usr/local/bin/screen-display-mode
+install -m 0755 "$ASSETS/screen-type" /usr/local/bin/screen-type
+install -m 0755 "$ASSETS/screen-validate-url" /usr/local/bin/screen-validate-url
+install -m 0755 "$ASSETS/screen-settings" /usr/local/bin/screen-settings
+install -m 0755 "$ASSETS/screen-settings-gtk.py" /usr/local/bin/screen-settings-gtk.py
+install -m 0755 "$ASSETS/screen-kiosk-clear-cache" /usr/local/bin/screen-kiosk-clear-cache
+install -m 0755 "$ASSETS/open-network-settings" /usr/local/bin/open-network-settings
+install -m 0755 "$ASSETS/configure-display-url" /usr/local/bin/configure-display-url
+install -m 0755 "$ASSETS/close-config-on-browser-focus" /usr/local/bin/close-config-on-browser-focus
+install -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0644 "$ASSETS/gtk.css" /home/screen/.config/gtk-3.0/gtk.css
+install -m 0644 "$ASSETS/openbox-rc.xml" /etc/skel/.config/openbox/rc.xml
+install -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0644 "$ASSETS/openbox-rc.xml" /home/screen/.config/openbox/rc.xml
+install -m 0644 "$ASSETS/openbox-rc.xml" /etc/xdg/openbox/rc.xml
+install -m 0644 "$ASSETS/xorg-kiosk.conf" /etc/X11/xorg.conf.d/10-kiosk.conf
 printf '%s\nagent=%s\ninstall-mode=online\n' "$SCREEN_VERSION" "$AGENT_VERSION" > /var/lib/screen-kiosk/version
 
 cat > /etc/screen-kiosk.conf <<EOF
@@ -90,95 +106,16 @@ SCREEN_URL='$SCREEN_URL'
 EOF
 chmod 0644 /etc/screen-kiosk.conf
 
-cat > /etc/X11/xorg.conf.d/10-kiosk.conf <<'EOF'
-Section "ServerFlags"
-    Option "DontZap" "true"
-EndSection
-EOF
-
-cat > /usr/local/bin/screen-kiosk-session <<'EOF'
-#!/usr/bin/env bash
-set -Eeuo pipefail
-. /etc/screen-kiosk.conf
-export DISPLAY=:0
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-
-xset s off
-xset -dpms
-xset s noblank
-openbox --config-file /etc/xdg/openbox/rc.xml &
-
-STATE_DIR=/var/lib/screen-kiosk
-CACHE_REQUEST="$STATE_DIR/cache-clear.request"
-CACHE_PROCESSING="$STATE_DIR/cache-clear.processing"
-CACHE_RESULT="$STATE_DIR/cache-clear.result"
-consume_cache_request() {
-  [[ -f "$CACHE_REQUEST" || -f "$CACHE_PROCESSING" ]] || return 0
-  if [[ -f "$CACHE_REQUEST" ]]; then mv -f "$CACHE_REQUEST" "$CACHE_PROCESSING" || return 0; fi
-  REQUEST_ID=$(python3 - "$CACHE_PROCESSING" <<'PY'
-import json, re, sys
-try: value=json.load(open(sys.argv[1], encoding="utf-8"))["id"]
-except Exception: raise SystemExit(1)
-if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",value): raise SystemExit(1)
-print(value)
-PY
-  ) || { echo "Invalid kiosk cache-clear request; refusing cleanup" >&2; rm -f "$CACHE_PROCESSING"; return 0; }
-  RESULT_TMP="$CACHE_RESULT.$REQUEST_ID.tmp"
-  if /usr/local/bin/screen-kiosk-clear-cache --wait-for-exit; then RESULT_OK=true; RESULT_ERROR=''; else RESULT_OK=false; RESULT_ERROR='缓存目录不可安全清理，请联系维护人员'; fi
-  if ! python3 - "$REQUEST_ID" "$RESULT_OK" "$RESULT_ERROR" "$RESULT_TMP" <<'PY'
-import json, os, sys
-request_id, ok, error, path=sys.argv[1:]
-with open(path,"w",encoding="utf-8") as output:
- json.dump({"id":request_id,"ok":ok=="true","error":error},output,ensure_ascii=False); output.write("\n"); output.flush(); os.fsync(output.fileno())
-os.chmod(path,0o600)
-PY
-  then echo "Unable to write kiosk cache-clear result" >&2; rm -f "$RESULT_TMP" "$CACHE_PROCESSING"; return 0; fi
-  if ! mv -f "$RESULT_TMP" "$CACHE_RESULT"; then echo "Unable to publish kiosk cache-clear result" >&2; rm -f "$RESULT_TMP"; fi
-  rm -f "$CACHE_PROCESSING" || true
-}
-
-while true; do
-  consume_cache_request || echo "Unable to consume kiosk cache-clear request" >&2
-  SCREEN_URL=$(cat /var/lib/screen-kiosk/kiosk-url 2>/dev/null || true)
-  case "$SCREEN_URL" in
-    http://*|https://*) ;;
-    *) SCREEN_URL=file:///usr/local/share/screen-kiosk/unconfigured.html ;;
-  esac
-  chromium \
-    --kiosk "$SCREEN_URL" \
-    --no-first-run \
-    --no-default-browser-check \
-    --disable-session-crashed-bubble \
-    --disable-translate \
-    --disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication \
-    --disable-sync \
-    --user-data-dir=/var/lib/screen-kiosk/chromium-profile || true
-  sleep 3
-done
-EOF
-chmod 0755 /usr/local/bin/screen-kiosk-session
 install -D -o root -g root -m 0644 "$CHROMIUM_KIOSK_POLICY" \
   /etc/chromium/policies/managed/screen-kiosk.json
 
-cat > /etc/xdg/openbox/rc.xml <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<openbox_config xmlns="http://openbox.org/3.4/rc">
-  <focus> <focusNew>yes</focusNew> </focus>
-  <desktops> <number>1</number> </desktops>
-  <keyboard>
-    <keybind key="C-A-s"><action name="Execute"><command>/usr/local/bin/screen-settings</command></action></keybind>
-  </keyboard>
-  <mouse/>
-  <menu/>
-  <applications/>
-</openbox_config>
-EOF
 
 cat > /etc/systemd/system/screen-kiosk.service <<EOF
 [Unit]
-Description=Public screen Chromium kiosk
+Description=Public screen kiosk
 After=network-online.target NetworkManager.service systemd-user-sessions.service
 Wants=network-online.target
+Conflicts=getty@tty1.service
 
 [Service]
 User=$SCREEN_USER
@@ -186,14 +123,19 @@ Group=$SCREEN_USER
 PAMName=login
 TTYPath=/dev/tty1
 TTYReset=yes
-TTYVHangup=yes
-TTYVTDisallocate=yes
 StandardInput=tty
 StandardOutput=null
 StandardError=journal
 Environment=HOME=/home/$SCREEN_USER
+Environment=LANG=zh_CN.UTF-8
+Environment=LANGUAGE=zh_CN:zh
+Environment=LC_ALL=zh_CN.UTF-8
 WorkingDirectory=/home/$SCREEN_USER
 ExecStart=/usr/bin/startx /usr/local/bin/screen-kiosk-session -- :0 vt1 -keeptty -nolisten tcp
+# pam_systemd moves the X session out of this service cgroup. Signal the
+# xinit child of this exact startx process so it tears down clients and X.
+ExecStop=-/usr/bin/pkill --signal TERM --parent \$MAINPID --exact xinit
+TimeoutStopSec=15
 Restart=always
 RestartSec=3
 

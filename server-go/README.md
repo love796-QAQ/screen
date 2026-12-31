@@ -175,6 +175,16 @@ For stronger browser-origin isolation, optionally configure a dedicated
 single-origin path mode remains the default for IP:port, HTTP domain-path and
 HTTPS domain-path deployments.
 
+Browser origin isolation note: in the default path mode the device page is
+served from the management origin, so a page controlled by the device could
+issue same-origin requests with the operator's session cookie. State-changing
+`/api/v1/` requests reject cross-origin browser `Origin`/`Sec-Fetch-Site`
+values and the default CORS policy blocks reading responses from other
+origins, but a browser cannot separate two paths on one host. Treat devices
+browsed in path mode as trusted, or enable `WEB_PROXY_DOMAIN` so each session
+is served from its own `s-<session-id>` origin. Management WebSocket and HTML
+pages continue to work in both modes.
+
 SSH, SFTP and HTTP use the management node's authorized Tailscale routes.
 The gateway Ed25519 identity authenticates its control connection.
 

@@ -96,6 +96,95 @@ func TestTenantMemberIsolationPostgres(t *testing.T) {
 		credentialHash("platform-admin"): {UserID: platformUser, Role: "admin", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
 		credentialHash("org-admin"):      {UserID: userB, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
 	}}
+	t.Run("suspend and restore organization", func(t *testing.T) {
+		for _, tc := range []struct {
+			actor, body string
+			want        int
+			suspended   bool
+		}{
+			{"org-admin", `{"state":"suspended"}`, http.StatusForbidden, false},
+			{"platform-admin", `{"state":"suspended"}`, http.StatusOK, true},
+			{"org-admin", `{"name":"blocked"}`, http.StatusForbidden, true},
+			{"platform-admin", `{"name":"` + suffix + `-renamed"}`, http.StatusOK, true},
+			{"org-admin", `{"state":"active"}`, http.StatusForbidden, true},
+			{"platform-admin", `{"state":"active"}`, http.StatusOK, false},
+			{"org-admin", `{"name":"` + suffix + `-a"}`, http.StatusOK, false},
+		} {
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/organizations/"+orgA, strings.NewReader(tc.body))
+			req.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: tc.actor})
+			rec := httptest.NewRecorder()
+			endpointApp.tenantOrganizationDetail(rec, req, orgA)
+			if rec.Code != tc.want {
+				t.Fatalf("%s setting %s: %d %s", tc.actor, tc.body, rec.Code, rec.Body)
+			}
+			var savedName string
+			var suspended bool
+			if err := db.QueryRowContext(ctx, "SELECT name,suspended_at IS NOT NULL FROM schools WHERE id=$1", orgA).Scan(&savedName, &suspended); err != nil || suspended != tc.suspended {
+				t.Fatalf("suspended=%v after %s setting %s: %v", suspended, tc.actor, tc.body, err)
+			}
+			if tc.want == http.StatusOK {
+				var got map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["name"] != savedName || got["state"] == "" || (got["state"] == "suspended") != suspended {
+					t.Fatalf("PATCH did not return saved values: %s", rec.Body)
+				}
+				if strings.Contains(tc.body, "-renamed") && savedName != suffix+"-renamed" {
+					t.Fatalf("suspended organization name=%s", savedName)
+				}
+			}
+		}
+	})
+	t.Run("paused parent blocks new assignments but permits scope removal", func(t *testing.T) {
+		var child string
+		if err := db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,parent_id,name) VALUES($1,$2,'child') RETURNING id::text`, orgA, deptA).Scan(&child); err != nil {
+			t.Fatal(err)
+		}
+		defer db.ExecContext(ctx, "DELETE FROM canteens WHERE id=$1", child)
+		defer db.ExecContext(ctx, "UPDATE canteens SET state='active' WHERE id=$1", deptA)
+		defer db.ExecContext(ctx, "DELETE FROM organization_memberships WHERE school_id=$1 AND user_id=$2", orgA, userCross)
+		request := func(method, body string) *http.Request {
+			r := httptest.NewRequest(method, "/", strings.NewReader(body))
+			r.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "platform-admin"})
+			return r
+		}
+		patch := func(body string, want int) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			endpointApp.tenantMemberDetail(w, request(http.MethodPatch, body), orgA, userCross)
+			if w.Code != want {
+				t.Fatalf("PATCH %s: %d %s", body, w.Code, w.Body)
+			}
+		}
+		w := httptest.NewRecorder()
+		if !endpointApp.tenantCreateMember(w, request(http.MethodPost, ""), orgA, userCross, child, nil, []string{child, deptA}) {
+			t.Fatal(w.Body)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE canteens SET state='suspended' WHERE id=$1", deptA); err != nil {
+			t.Fatal(err)
+		}
+		w = httptest.NewRecorder()
+		endpointApp.tenantDepartments(w, request(http.MethodGet, ""), orgA)
+		var departments []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &departments); err != nil {
+			t.Fatal(w.Body)
+		}
+		found := false
+		for _, d := range departments {
+			if d["id"] == child {
+				found = d["state"] == "active" && d["effectiveActive"] == false
+			}
+		}
+		if !found {
+			t.Fatalf("child must stay active but unavailable: %s", w.Body)
+		}
+		patch(`{"state":"suspended","accessDepartmentIds":["`+child+`"]}`, 200)
+		patch(`{"departmentId":null,"accessDepartmentIds":[]}`, 200)
+		patch(`{"departmentId":"`+child+`"}`, 400)
+		patch(`{"accessDepartmentIds":["`+child+`"]}`, 400)
+		if _, err := db.ExecContext(ctx, "UPDATE canteens SET state='active' WHERE id=$1", deptA); err != nil {
+			t.Fatal(err)
+		}
+		patch(`{"departmentId":"`+child+`","accessDepartmentIds":["`+child+`"]}`, 200)
+	})
 	platformRequest := httptest.NewRequest(http.MethodGet, "/api/v1/platform-administrators", nil)
 	platformRequest.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "platform-admin"})
 	platformResponse := httptest.NewRecorder()

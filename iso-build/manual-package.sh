@@ -16,16 +16,20 @@ for output_file in "$OUT" "$OUT.sha256"; do
 done
 test -s "$BUILD/binary/live/filesystem.squashfs"
 test -f "$BUILD/screen-kiosk-url.txt"
-python3 "$root_dir/assets/screen-validate-url" "$(cat "$BUILD/screen-kiosk-url.txt")" || { echo 'invalid screen URL' >&2; exit 1; }
+python3 "$root_dir/assets/screen-validate-url" --boot "$(cat "$BUILD/screen-kiosk-url.txt")" || { echo 'invalid screen URL (encode double quotes, backslashes and backticks as %22, %5C and %60)' >&2; exit 1; }
 python3 "$root_dir/check-output-path.py" iso "$STAGE" "$root_dir/.." "$ROOTFS" "$OUT" "$BUILD/binary"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/live" "$STAGE/boot/grub" "$STAGE/EFI/BOOT"
 if [ ! -d "$ROOTFS/etc" ]; then
   unsquashfs -quiet -d "$ROOTFS" "$BUILD/binary/live/filesystem.squashfs"
 fi
-install -m 0755 "$BUILD/config/includes.chroot/usr/local/bin/kiosk-install" "$ROOTFS/usr/local/bin/kiosk-install"
+# Refresh every staged kiosk file (scripts, services, session helpers, agent
+# binaries and /etc defaults), not only the installer and Openbox config, so a
+# reused ROOTFS cannot mix old kiosk scripts with a new installer.
+test -d "$BUILD/config/includes.chroot" || { echo "缺少 $BUILD/config/includes.chroot，请先执行 iso-build/build.sh" >&2; exit 1; }
+cp -a "$BUILD/config/includes.chroot/." "$ROOTFS/"
 install -d -m 0755 "$ROOTFS/home/screen/.config/openbox"
-install -m 0644 "$BUILD/config/includes.chroot/etc/skel/.config/openbox/rc.xml" "$ROOTFS/home/screen/.config/openbox/rc.xml"
+install -m 0644 "$ROOTFS/etc/skel/.config/openbox/rc.xml" "$ROOTFS/home/screen/.config/openbox/rc.xml"
 owner=$(awk -F: '$1 == "screen" { print $3 ":" $4 }' "$ROOTFS/etc/passwd")
 test -n "$owner"
 chown -R "$owner" "$ROOTFS/home/screen" "$ROOTFS/var/lib/screen-kiosk"

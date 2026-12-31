@@ -33,10 +33,11 @@
 ```bash
 cd frontend
 npm ci
-npm run typecheck    # TypeScript 类型检查
-npm run build        # 编译输出到 frontend/dist/（不覆盖 server-go/web/）
-npm run sync:web     # 验收通过后，显式同步 frontend/dist/ -> ../server-go/web
+npm test
+npm run build:sync   # 执行类型检查、构建、同步并回读校验三个 HTML 入口和第三方许可文件
 ```
+
+仅预览时运行 `npm run build`，输出保留在 `frontend/dist/`。验收后可用 `npm run sync:web` 同步已有构建。CI 在构建后用 `node scripts/check-web-sync.mjs` 只读比对，产物不一致会报错。
 
 ### 2. 联调与部署
 

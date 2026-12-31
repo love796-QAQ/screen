@@ -2,7 +2,7 @@ import * as React from 'react';
 import { AlertTriangle, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
 import { SERVICE_KIND_LABELS } from '@/lib/labels';
-import { networkGatewayName } from '@/lib/mesh';
+import { grantFormOptions, networkGatewayName } from '@/lib/mesh';
 import { formatDateTime } from '@/lib/time';
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
@@ -14,7 +14,7 @@ import { CopyButton } from '@/components/ui/CopyButton';
 import { Field, Input, Select } from '@/components/ui/FormControls';
 
 export function GrantsSubTab() {
-  const { organizations, departments, refreshMeshClients } = useOrg();
+  const { allOrganizations: organizations, departments, refreshMeshClients } = useOrg();
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -31,7 +31,7 @@ export function GrantsSubTab() {
   const [selScope, setSelScope] = React.useState('@all');
   const [selDevice, setSelDevice] = React.useState('gateway');
   const [selService, setSelService] = React.useState('ssh');
-  const [targetPort, setTargetPort] = React.useState('80');
+  const [targetPort, setTargetPort] = React.useState('');
   const [duration, setDuration] = React.useState('');
 
   const load = React.useCallback(async () => {
@@ -61,28 +61,10 @@ export function GrantsSubTab() {
   }, [load]);
 
   const clientsById = React.useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
-  const isGlobalScope = selScope === '@all' || selScope === '@mesh';
-  const isSubnetScope = selScope.startsWith('@route/');
-  const isBroad = isGlobalScope || isSubnetScope;
-
   const boundGateways = gateways.filter((g) => Boolean(g.canteenId));
-  const gwDevices = !isBroad ? devices.filter((d) => d.gatewayId === selScope) : [];
-  const selectedDeviceObj = gwDevices.find((d) => d.id === selDevice);
-
-  const serviceOptions: Array<{ value: string; label: string }> = React.useMemo(() => {
-    if (selDevice === 'gateway') {
-      return [
-        { value: 'ssh', label: 'SSH (22)' },
-        { value: 'web', label: 'Web (80)' },
-        { value: 'tcp', label: '其他 TCP' },
-      ];
-    }
-    const opts: Array<{ value: string; label: string }> = [];
-    if (selectedDeviceObj?.webEnabled) opts.push({ value: 'web', label: 'Web' });
-    if (selectedDeviceObj?.sshEnabled) opts.push({ value: 'ssh', label: 'SSH' });
-    opts.push({ value: 'tcp', label: '其他 TCP' }, { value: 'udp', label: '其他 UDP' });
-    return opts;
-  }, [selDevice, selectedDeviceObj]);
+  const gwDevices = devices.filter((d) => d.gatewayId === selScope);
+  const { isGlobalScope, isSubnetScope, isBroad, isGateway, canExpire, serviceOptions } =
+    grantFormOptions(selScope, selDevice, gwDevices.find((d) => d.id === selDevice));
 
   const routeOptions = React.useMemo(
     () =>
@@ -94,13 +76,21 @@ export function GrantsSubTab() {
     [clients],
   );
 
+  const selectedRoute = routeOptions.find((r) => r.value === selScope && r.client.id !== selClient);
+  const meshGranted = clientGrants.some((g) => g.clientId === selClient && g.scope === 'mesh');
+  const customPort = selService === 'tcp' || selService === 'udp';
+  const port = Number(targetPort);
+  const validService = serviceOptions.some((o) => o.value === selService) &&
+    (!customPort || (Number.isInteger(port) && port >= 1 && port <= 65535));
+  const canSubmit = Boolean(selClient) && (
+    (isGlobalScope && (selScope !== '@mesh' || !meshGranted)) ||
+    Boolean(selectedRoute) ||
+    (validService && boundGateways.some((g) => g.gatewayId === selScope))
+  );
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selClient) return;
-    const expiresAt =
-      duration && !isGlobalScope && selDevice !== 'gateway'
-        ? new Date(Date.now() + Number(duration) * 3600_000).toISOString()
-        : undefined;
+    if (saving || !canSubmit) return;
 
     if (isGlobalScope) {
       const ok = await confirm({
@@ -119,7 +109,7 @@ export function GrantsSubTab() {
         confirmLabel: '确认授权',
       });
       if (!ok) return;
-    } else if (selDevice === 'gateway' && (selService === 'web' || (selService === 'tcp' && Number(targetPort) === 80))) {
+    } else if (isGateway && (selService === 'web' || (selService === 'tcp' && port === 80))) {
       const ok = await confirm({
         title: '确认授权网关 80 端口',
         message: '网关 80 端口包含本机设置页与远程桌面控制，请确认是否授权？',
@@ -130,26 +120,26 @@ export function GrantsSubTab() {
 
     setSaving(true);
     try {
+      const expiresAt = canExpire && duration
+        ? new Date(Date.now() + Number(duration) * 3600_000).toISOString()
+        : undefined;
       let res: { verified?: boolean } = {};
       if (isGlobalScope) {
         res = await apiJSON('/api/v1/admin/headscale/client-grants', {
           method: 'POST',
           json: { clientId: selClient, scope: selScope === '@mesh' ? 'mesh' : 'all', enabled: true },
         });
-      } else if (isSubnetScope) {
-        const rest = selScope.slice('@route/'.length);
-        const slash = rest.indexOf('/');
-        const providerId = rest.slice(0, slash);
-        const prefix = rest.slice(slash + 1);
+      } else if (selectedRoute) {
+        const { client: provider, prefix } = selectedRoute;
         res = await apiJSON('/api/v1/admin/headscale/client-grants', {
           method: 'POST',
-          json: { clientId: selClient, scope: 'subnet', providerId, prefix, enabled: true, expiresAt },
+          json: { clientId: selClient, scope: 'subnet', providerId: provider.id, prefix, enabled: true, expiresAt },
         });
-      } else if (selDevice === 'gateway') {
-        const port = selService === 'ssh' ? 22 : selService === 'web' ? 80 : Number(targetPort);
+      } else if (isGateway) {
+        const gatewayPort = selService === 'ssh' ? 22 : selService === 'web' ? 80 : port;
         res = await apiJSON('/api/v1/admin/headscale/client-grants', {
           method: 'POST',
-          json: { clientId: selClient, gatewayId: selScope, port, enabled: true },
+          json: { clientId: selClient, gatewayId: selScope, port: gatewayPort, enabled: true },
         });
       } else {
         const body: Record<string, unknown> = {
@@ -159,7 +149,7 @@ export function GrantsSubTab() {
           enabled: true,
           expiresAt,
         };
-        if (selService === 'tcp' || selService === 'udp') body.targetPort = Number(targetPort);
+        if (customPort) body.targetPort = port;
         res = await apiJSON('/api/v1/admin/headscale/lan-grants', { method: 'POST', json: body });
       }
       toast.success(res.verified === false ? '授权已保存，策略待确认。' : '授权已保存并生效');
@@ -250,12 +240,10 @@ export function GrantsSubTab() {
                 setSelScope(e.target.value);
                 setSelDevice('gateway');
                 setSelService('ssh');
+                setTargetPort('');
               }}>
                 <option value="@all">全部可授权网关 · SSH / Web</option>
-                <option
-                  value="@mesh"
-                  disabled={clientGrants.some((g) => g.clientId === selClient && g.scope === 'mesh')}
-                >
+                <option value="@mesh" disabled={meshGranted}>
                   完全互访 · 含内网
                 </option>
                 {routeOptions.map((r) => (
@@ -274,7 +262,11 @@ export function GrantsSubTab() {
             {!isBroad && (
               <>
                 <Field label="设备">
-                  <Select value={selDevice} onChange={(e) => setSelDevice(e.target.value)}>
+                  <Select value={selDevice} onValueChange={(deviceId) => {
+                    setSelDevice(deviceId);
+                    setSelService('');
+                    setTargetPort('');
+                  }}>
                     <option value="gateway">网关本机</option>
                     {gwDevices.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -284,7 +276,10 @@ export function GrantsSubTab() {
                   </Select>
                 </Field>
                 <Field label="服务">
-                  <Select value={selService} onChange={(e) => setSelService(e.target.value)}>
+                  <Select value={selService} placeholder="请选择服务…" onValueChange={(service) => {
+                    setSelService(service);
+                    setTargetPort('');
+                  }}>
                     {serviceOptions.map((o) => (
                       <option key={o.value} value={o.value}>
                         {o.label}
@@ -292,7 +287,7 @@ export function GrantsSubTab() {
                     ))}
                   </Select>
                 </Field>
-                {(selService === 'tcp' || selService === 'udp') && (
+                {customPort && (
                   <Field label="目标端口">
                     <Input
                       type="number"
@@ -310,8 +305,8 @@ export function GrantsSubTab() {
 
             <Field label="有效期">
               <Select
-                value={isGlobalScope || (!isBroad && selDevice === 'gateway') ? '' : duration}
-                disabled={isGlobalScope || (!isBroad && selDevice === 'gateway')}
+                value={canExpire ? duration : ''}
+                disabled={!canExpire}
                 onChange={(e) => setDuration(e.target.value)}
               >
                 <option value="">长期</option>
@@ -322,7 +317,7 @@ export function GrantsSubTab() {
             </Field>
 
             <div>
-              <Button type="submit" variant="primary" loading={saving} className="w-full">
+              <Button type="submit" variant="primary" disabled={!canSubmit} loading={saving} className="w-full">
                 <Plus className="h-3.5 w-3.5" />
                 添加授权
               </Button>

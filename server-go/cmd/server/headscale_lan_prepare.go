@@ -45,7 +45,7 @@ type headscaleGatewayLease struct {
 	address             netip.Addr
 	ports               map[int]bool
 	sources             map[int]map[headscaleGatewaySource]bool
-	until               time.Time
+	sentAt, until       time.Time
 }
 
 func (a *app) recordHeadscaleGatewayLease(gatewayID string, conn *agentConn, result headscaleEnrollment) {
@@ -67,8 +67,9 @@ func (a *app) recordHeadscaleGatewayLease(gatewayID string, conn *agentConn, res
 		delete(a.headscaleGatewayLeases, gatewayID)
 		return
 	}
-	lease := headscaleGatewayLease{targetID: access.targetID, targetKey: access.targetKey,
-		address: access.targetIP, ports: make(map[int]bool), sources: make(map[int]map[headscaleGatewaySource]bool), until: time.Now().Add(90 * time.Second)}
+	now := time.Now()
+	lease := headscaleGatewayLease{sentAt: now, targetID: access.targetID, targetKey: access.targetKey,
+		address: access.targetIP, ports: make(map[int]bool), sources: make(map[int]map[headscaleGatewaySource]bool), until: now.Add(90 * time.Second)}
 	for _, forward := range result.LocalTCPForwards {
 		lease.ports[forward.Port] = true
 		lease.sources[forward.Port] = make(map[headscaleGatewaySource]bool)

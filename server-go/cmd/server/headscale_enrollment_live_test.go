@@ -49,7 +49,7 @@ func TestHeadscaleEnrollmentLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	if err := migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -66,22 +66,33 @@ func TestHeadscaleEnrollmentLive(t *testing.T) {
 	t.Setenv("HEADSCALE_MANAGE_CLIENT_POLICY", "false")
 	a := &app{db: db, memory: map[string]*Gateway{}, conns: map[string]*agentConn{}}
 	server := httptest.NewTLSServer(testMux(a))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	dialer := websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
 	publicKey, privateKey := newTestIdentity(t)
 	gatewayID := fmt.Sprintf("headscale-live-%d", time.Now().UnixNano())
+	// Register each row immediately so even partial setup unwinds child first.
+	cleanupRow := func(query, id string) {
+		t.Cleanup(func() {
+			cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := db.ExecContext(cleanupCtx, query, id); err != nil {
+				t.Errorf("cannot clean up enrollment fixture (%s): %v", query, err)
+			}
+		})
+	}
 	var schoolID, canteenID string
 	if err := db.QueryRowContext(ctx, `INSERT INTO schools(name) VALUES($1) RETURNING id::text`, gatewayID).Scan(&schoolID); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Exec(`DELETE FROM schools WHERE id=$1::uuid`, schoolID)
+	cleanupRow(`DELETE FROM schools WHERE id=$1::uuid`, schoolID)
 	if err := db.QueryRowContext(ctx, `INSERT INTO canteens(school_id,name) VALUES($1::uuid,$2) RETURNING id::text`, schoolID, gatewayID).Scan(&canteenID); err != nil {
 		t.Fatal(err)
 	}
+	cleanupRow(`DELETE FROM canteens WHERE id=$1::uuid`, canteenID)
 	if _, err := db.ExecContext(ctx, `INSERT INTO gateways(gateway_id,public_key,canteen_id,status) VALUES($1,$2,$3::uuid,'online')`, gatewayID, publicKey, canteenID); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Exec(`DELETE FROM gateways WHERE gateway_id=$1`, gatewayID)
+	cleanupRow(`DELETE FROM gateways WHERE gateway_id=$1`, gatewayID)
 	connect := func() *websocket.Conn {
 		t.Helper()
 		conn, _, err := dialer.Dial("wss"+strings.TrimPrefix(server.URL, "https")+"/agent/connect", nil)

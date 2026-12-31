@@ -91,24 +91,24 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		updateControl.Lock()
-		defer updateControl.Unlock()
-		state := updateState()
-		if r.Method == http.MethodGet {
-			jsonReply(w, state)
-			return
-		}
 		action := strings.TrimPrefix(r.URL.Path, "/api/v1/terminal/updates/")
 		if action == "upload" {
 			if internal {
 				http.Error(w, "请在设备本地页面上传升级包", 403)
 				return
 			}
-			if updateBusy(state) {
-				http.Error(w, "已有更新任务正在执行", 409)
-				return
-			}
+			// A stalled client must eventually release the upload slot.
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 			uploadLocalUpdate(w, r)
+			return
+		}
+		updateControl.Lock()
+		defer updateControl.Unlock()
+		state := updateState()
+		if r.Method == http.MethodGet {
+			jsonReply(w, state)
 			return
 		}
 		if action == "start" && (!internal || !updateRemoteBound()) {

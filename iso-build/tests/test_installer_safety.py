@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 import os
+import shlex
 import shutil
 from unittest.mock import patch
 
@@ -117,6 +118,34 @@ lsblk() { case "$*" in *PKNAME*) echo '';; *) echo 'vda disk 0';; esac; }
             result = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
             self.assertEqual(result.returncode, 23)
             self.assertNotIn('FALSE_COMPLETE', result.stdout)
+
+    def test_pxe_grub_url_is_one_literal_argument(self):
+        script = (BASE.parent / 'pxe-build/build-pxe.sh').read_text()
+        block = script[script.index('grub_url='):script.index('cat > "$out/boot.ipxe"')]
+        with tempfile.TemporaryDirectory() as out:
+            for url in ('', 'https://example.org/view?a=1&b=2',
+                        "https://example.org/chef's-menu?q=%22$name%22&path=a%5Cb%60"):
+                with self.subTest(url=url):
+                    env = dict(os.environ, url=url, out=out, screen_version='v1.1.9')
+                    subprocess.run(['sh', '-ec', block], env=env, check=True)
+                    config = (Path(out) / 'grub.cfg').read_text()
+                    line = next(s for s in config.splitlines() if s.strip().startswith('linux '))
+                    arg = line.split('filesystem.squashfs ', 1)[1]
+                    self.assertEqual(arg, '"kiosk.url=' + url.replace('\\', '\\\\')
+                                     .replace('"', '\\"').replace('$', '\\$') + '"')
+                    self.assertEqual(shlex.split(arg.replace('\\$', '$')), ['kiosk.url=' + url])
+
+    def test_boot_scripts_reject_raw_delimiters_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            offline = Path(temp) / 'repack-url.sh'
+            shutil.copyfile(BASE.parent / 'offline-kit/repack-url.sh', offline)
+            for char in ('"', '\\', '`'):
+                url = 'https://example.org/show?a=1&b=' + char
+                for args in ([str(offline), url], [str(BASE.parent / 'pxe-build/build-pxe.sh'),
+                                                  'missing.iso', url, temp + '/out']):
+                    result = subprocess.run(['sh', *args], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('%22', result.stderr)
 
     def test_invalid_iso_does_not_delete_previous_pxe_output(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -293,7 +293,7 @@ export function WorkspacePage({
                         <span
                           className={cn(
                             'h-2 w-2 shrink-0 rounded-full',
-                            online ? 'bg-emerald-500' : 'bg-rose-500',
+                            gw.meshPending ? 'bg-amber-500' : online ? 'bg-emerald-500' : 'bg-rose-500',
                           )}
                         />
                         <span className="truncate text-sm font-medium text-[var(--text-primary)]">
@@ -319,6 +319,7 @@ export function WorkspacePage({
         <div className={cn('min-w-0', !showDetailOnMobile && 'hidden lg:block')}>
           {activeGateway ? (
             <GatewayDetail
+              key={activeGateway.gatewayId}
               gateway={activeGateway}
               devices={devices}
               onBackMobile={() => {

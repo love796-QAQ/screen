@@ -11,6 +11,14 @@ loader.exec_module(validator)
 
 
 class ScreenURLTests(unittest.TestCase):
+    def test_boot_encoding_does_not_change_existing_kiosk_settings(self):
+        for char, encoded in (('"', '%22'), ('\\', '%5C'), ('`', '%60')):
+            url = 'https://example.org/show?a=1&b=' + char
+            self.assertTrue(validator.valid_url(url))
+            self.assertFalse(validator.valid_url(url, boot=True))
+            self.assertTrue(validator.valid_url(url.replace(char, encoded), boot=True))
+        self.assertTrue(validator.valid_url('', boot=True))
+
     def test_empty_first_run_and_valid_addresses(self):
         for value in ('', 'http://192.168.1.90/', 'https://example.org/a?x=1&y=2',
                       'http://localhost:8080/', 'http://[::1]:80/'):

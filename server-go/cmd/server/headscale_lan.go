@@ -44,7 +44,10 @@ func (a *app) headscaleLANPolicyGrants(ctx context.Context, origin string) ([]he
  FROM targets p JOIN headscale_client_enrollments c ON c.id=p.client_id
  JOIN gateways g ON g.id=p.gateway_db_id JOIN gateway_headscale_nodes n ON n.gateway_db_id=g.id AND n.origin=c.origin
  WHERE c.origin=$1 AND c.revoked_at IS NULL AND c.node_id IS NOT NULL AND n.node_id IS NOT NULL
- AND g.deleted_at IS NULL AND g.canteen_id IS NOT NULL`, origin, browserAutoNode())
+ AND g.deleted_at IS NULL AND g.canteen_id IS NOT NULL AND EXISTS(
+ SELECT 1 FROM canteens c JOIN schools s ON s.id=c.school_id
+ WHERE c.id=g.canteen_id AND `+activeDepartmentSQL+`
+ AND s.deleted_at IS NULL AND s.suspended_at IS NULL)`, origin, browserAutoNode())
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +195,7 @@ func (a *app) adminHeadscaleLANGrants(w http.ResponseWriter, r *http.Request) {
 		status, syncErr := a.syncHeadscaleClientPolicy(ctx)
 		if syncErr != nil {
 			w.WriteHeader(http.StatusBadGateway)
-			jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status})
+			jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status, "error": syncErr.Error()})
 			return
 		}
 		jsonOut(w, map[string]any{"saved": true, "verified": true, "status": status})
@@ -243,7 +246,7 @@ func (a *app) adminHeadscaleLANGrants(w http.ResponseWriter, r *http.Request) {
 	status, syncErr := a.syncHeadscaleClientPolicy(ctx)
 	if syncErr != nil {
 		w.WriteHeader(http.StatusBadGateway)
-		jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status})
+		jsonOut(w, map[string]any{"saved": true, "verified": false, "status": status, "error": syncErr.Error()})
 		return
 	}
 	jsonOut(w, map[string]any{"saved": true, "verified": true, "gatewayId": gatewayID, "status": status})

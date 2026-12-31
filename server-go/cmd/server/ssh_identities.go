@@ -205,6 +205,9 @@ func (a *app) sshIdentities(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		allowed, err := a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "ssh.identity.read")
+		if err == nil && !allowed {
+			allowed, err = a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "ssh.identity.manage")
+		}
 		if err != nil {
 			http.Error(w, "tenant authorization unavailable", 503)
 			return
@@ -389,6 +392,12 @@ func (a *app) saveSSHSetting(ctx context.Context, targetColumn, targetID string,
 	if (targetColumn != "device_id" && targetColumn != "gateway_id") || req.Port < 1 || req.Port > 65535 {
 		return sshConnectionSetting{}, errors.New("invalid SSH settings")
 	}
+	// Gateway-self SSH sessions are published only on the fixed port 22 in the
+	// Headscale browser policy; accepting another port here would create a
+	// setting that can never be reached and a host-trust pin that cannot match.
+	if targetColumn == "gateway_id" && req.Port != 22 {
+		return sshConnectionSetting{}, errors.New("gateway SSH settings require port 22")
+	}
 	var target string
 	if targetColumn == "device_id" {
 		target = `device_id`
@@ -400,9 +409,9 @@ func (a *app) saveSSHSetting(ctx context.Context, targetColumn, targetID string,
 			return sshConnectionSetting{}, errors.New("choose a saved identity or enter direct credentials, not both")
 		}
 		var sameOrganization bool
-		ownerQuery := `SELECT EXISTS(SELECT 1 FROM ssh_identities i JOIN devices d ON d.id=$2::uuid JOIN gateways g ON g.id=d.gateway_id JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id)`
+		ownerQuery := `SELECT EXISTS(SELECT 1 FROM ssh_identities i JOIN devices d ON d.id=$2::uuid JOIN gateways g ON g.id=d.gateway_id JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL)`
 		if target == "gateway_id" {
-			ownerQuery = `SELECT EXISTS(SELECT 1 FROM ssh_identities i JOIN gateways g ON g.id=$2::uuid JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id)`
+			ownerQuery = `SELECT EXISTS(SELECT 1 FROM ssh_identities i JOIN gateways g ON g.id=$2::uuid JOIN canteens c ON c.id=g.canteen_id WHERE i.id=$1::uuid AND i.school_id=c.school_id AND i.trash_batch IS NULL)`
 		}
 		if err := a.db.QueryRowContext(ctx, ownerQuery, req.IdentityID, targetID).Scan(&sameOrganization); err != nil || !sameOrganization {
 			return sshConnectionSetting{}, errors.New("SSH identity belongs to a different organization")

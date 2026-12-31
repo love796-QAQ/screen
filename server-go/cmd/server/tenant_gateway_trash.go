@@ -14,7 +14,9 @@ func (a *app) tenantGatewayTrashList(w http.ResponseWriter, r *http.Request, org
 	if !a.requireTenantOrganizationAdmin(w, r, organizationID) {
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `SELECT g.gateway_id,COALESCE(g.name,''),g.deleted_at FROM gateways g JOIN gateway_assignment_history h ON h.gateway_id=g.id JOIN canteens c ON c.id=h.canteen_id WHERE c.school_id::text=$1 AND g.deleted_at IS NOT NULL ORDER BY g.deleted_at DESC`, organizationID)
+	rows, err := a.db.QueryContext(r.Context(), `SELECT g.gateway_id,COALESCE(g.name,''),g.deleted_at FROM gateways g
+ JOIN LATERAL (SELECT school_id FROM gateway_assignment_history WHERE gateway_id=g.id ORDER BY id DESC LIMIT 1) h ON true
+ WHERE h.school_id::text=$1 AND g.deleted_at IS NOT NULL AND g.canteen_id IS NULL AND g.gateway_id NOT LIKE '%#archived#%' ORDER BY g.deleted_at DESC`, organizationID)
 	if err != nil {
 		http.Error(w, "gateway trash unavailable", 503)
 		return
@@ -47,8 +49,8 @@ func (a *app) tenantGatewayTrash(w http.ResponseWriter, r *http.Request, physica
 		return
 	}
 	defer tx.Rollback()
-	var org string
-	err = tx.QueryRowContext(r.Context(), `SELECT COALESCE(h.school_id::text,'') FROM gateways g LEFT JOIN LATERAL (SELECT school_id FROM gateway_assignment_history WHERE gateway_id=g.id ORDER BY occurred_at DESC LIMIT 1) h ON true WHERE g.gateway_id=$1 AND g.canteen_id IS NULL AND g.deleted_at IS NULL FOR UPDATE OF g`, physicalID).Scan(&org)
+	var dbID, org string
+	err = tx.QueryRowContext(r.Context(), `SELECT g.id::text,COALESCE(h.school_id::text,'') FROM gateways g LEFT JOIN LATERAL (SELECT school_id FROM gateway_assignment_history WHERE gateway_id=g.id ORDER BY id DESC LIMIT 1) h ON true WHERE g.gateway_id=$1 AND g.canteen_id IS NULL AND g.deleted_at IS NULL FOR UPDATE OF g`, physicalID).Scan(&dbID, &org)
 	if err == sql.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -58,6 +60,10 @@ func (a *app) tenantGatewayTrash(w http.ResponseWriter, r *http.Request, physica
 		return
 	}
 	if !a.requireTenantOrganizationAdmin(w, r, org) {
+		return
+	}
+	if err = retireGatewayBindings(r.Context(), tx, withdrawGatewayRoutes, physicalBinding, dbID); err != nil {
+		http.Error(w, "gateway authorization could not be revoked", 503)
 		return
 	}
 	var batch string
@@ -82,6 +88,7 @@ func (a *app) tenantGatewayTrash(w http.ResponseWriter, r *http.Request, physica
 		http.Error(w, "gateway trash failed", 503)
 		return
 	}
+	a.wakeHeadscaleClientPolicy()
 	w.WriteHeader(204)
 }
 
@@ -113,6 +120,10 @@ func (a *app) platformGatewayTrash(w http.ResponseWriter, r *http.Request, physi
 		http.Error(w, "gateway delete unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if err = retireGatewayBindings(r.Context(), tx, withdrawGatewayRoutes, physicalBinding, dbID); err != nil {
+		http.Error(w, "gateway authorization could not be revoked", http.StatusServiceUnavailable)
+		return
+	}
 	if _, err = tx.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=now(),deleted_by=NULLIF($2,'')::uuid,status='pending',trash_batch=gen_random_uuid() WHERE id=$1::uuid`, dbID, principal(r).UserID); err != nil {
 		http.Error(w, "gateway delete failed", http.StatusServiceUnavailable)
 		return
@@ -125,6 +136,7 @@ func (a *app) platformGatewayTrash(w http.ResponseWriter, r *http.Request, physi
 		http.Error(w, "gateway delete failed", http.StatusServiceUnavailable)
 		return
 	}
+	a.wakeHeadscaleClientPolicy()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -136,7 +148,7 @@ func (a *app) tenantGatewayRestore(w http.ResponseWriter, r *http.Request, physi
 	if !a.requireTenantPlatformAdmin(w, r) {
 		return
 	}
-	res, err := a.db.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=NULL,deleted_by=NULL,trash_batch=NULL,status='pending' WHERE gateway_id=$1 AND canteen_id IS NULL AND deleted_at IS NOT NULL AND deleted_at>now()-interval '30 days'`, physicalID)
+	res, err := a.db.ExecContext(r.Context(), `UPDATE gateways SET deleted_at=NULL,deleted_by=NULL,trash_batch=NULL,status='pending' WHERE gateway_id=$1 AND gateway_id NOT LIKE '%#archived#%' AND canteen_id IS NULL AND deleted_at IS NOT NULL AND deleted_at>now()-interval '30 days'`, physicalID)
 	if err != nil {
 		http.Error(w, "gateway restore failed", 503)
 		return
@@ -145,6 +157,7 @@ func (a *app) tenantGatewayRestore(w http.ResponseWriter, r *http.Request, physi
 		http.NotFound(w, r)
 		return
 	}
+	a.wakeHeadscaleClientPolicy()
 	jsonOut(w, map[string]any{"gatewayId": physicalID, "status": "pending"})
 }
 
@@ -175,6 +188,10 @@ func (a *app) tenantGatewayPurge(w http.ResponseWriter, r *http.Request, physica
 		http.Error(w, "gateway purge unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if err = retireGatewayBindings(r.Context(), tx, purgeGatewayNodes, physicalBinding, dbID); err != nil {
+		http.Error(w, "gateway purge failed", http.StatusServiceUnavailable)
+		return
+	}
 	// Credentials and session records must go before the physical registry;
 	// audit_logs deliberately do not participate and retain their references.
 	for _, q := range []string{
@@ -194,5 +211,6 @@ func (a *app) tenantGatewayPurge(w http.ResponseWriter, r *http.Request, physica
 		http.Error(w, "gateway purge failed", http.StatusServiceUnavailable)
 		return
 	}
+	a.wakeHeadscaleClientPolicy()
 	w.WriteHeader(http.StatusNoContent)
 }

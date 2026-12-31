@@ -210,6 +210,7 @@ export const CLIENT_STATE_LABELS: Record<string, string> = {
   issued: '待登记',
   registered: '已入网',
   revoked: '已撤销',
+  cleanup_required: '待清理',
   rejected: '已驳回',
   cancelled: '已取消',
 };

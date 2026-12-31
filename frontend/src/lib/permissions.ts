@@ -16,6 +16,18 @@ export function hasPermissionGrant(
   if (isPlatformAdmin || summary?.platformAdmin) return true;
   if (!summary) return false;
 
+  // The backend lets an unrestricted org_admin (accessDepartmentIds=null) act
+  // as organization administrator without explicit permission rows, except for
+  // the Headscale TCP grants reserved to platform administration.
+  if (
+    summary.accessDepartmentIds == null &&
+    (summary.roles || []).some((role) => role.systemKey === 'org_admin') &&
+    action !== 'gateway.headscale_tcp' &&
+    action !== 'device.headscale_tcp'
+  ) {
+    return true;
+  }
+
   const noDepartmentAccess =
     Array.isArray(summary.accessDepartmentIds) && summary.accessDepartmentIds.length === 0;
 
@@ -24,6 +36,10 @@ export function hasPermissionGrant(
 
   return grants.some((grant) => {
     if (grant.action !== action) return false;
+    // These endpoints have no department target. Match tenant_permission_scope_allows.
+    if (action === 'organization.manage' || action === 'ssh.identity.read' || action === 'ssh.identity.manage') {
+      return grant.scope === 'organization' && summary.accessDepartmentIds == null;
+    }
     if (grant.scope === 'organization') return true;
     if (grant.scope === 'self_department' || grant.scope === 'subtree') {
       return !noDepartmentAccess;

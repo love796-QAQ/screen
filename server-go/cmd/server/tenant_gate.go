@@ -83,14 +83,21 @@ SELECT (
 	return allowed, err
 }
 
+// Use the same hierarchy for business access, enrollment and route approval.
+// Start with c.parent_id so this predicate also works in UPDATE ... RETURNING.
+const activeDepartmentSQL = `c.deleted_at IS NULL AND c.state='active' AND NOT EXISTS (
+ WITH RECURSIVE parents AS (
+  SELECT id,parent_id,state,deleted_at FROM canteens WHERE id=c.parent_id
+  UNION SELECT p.id,p.parent_id,p.state,p.deleted_at FROM canteens p JOIN parents x ON x.parent_id=p.id
+ ) SELECT 1 FROM parents WHERE state<>'active' OR deleted_at IS NOT NULL)`
+
 func (a *app) tenantGatewayAllowed(ctx context.Context, userID, gatewayID, action string) (bool, error) {
 	var orgID, departmentID string
 	err := a.db.QueryRowContext(ctx, `SELECT c.school_id::text,g.canteen_id::text
 		FROM gateways g JOIN canteens c ON c.id=g.canteen_id
 		JOIN schools s ON s.id=c.school_id
-		WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
-		AND s.deleted_at IS NULL AND s.suspended_at IS NULL
-		AND NOT EXISTS (WITH RECURSIVE parents AS (SELECT c2.id,c2.parent_id,c2.state,c2.deleted_at FROM canteens c2 WHERE c2.id=g.canteen_id UNION ALL SELECT p.id,p.parent_id,p.state,p.deleted_at FROM canteens p JOIN parents x ON x.parent_id=p.id) SELECT 1 FROM parents WHERE state<>'active' OR deleted_at IS NOT NULL)`, gatewayID).Scan(&orgID, &departmentID)
+		WHERE g.gateway_id=$1 AND g.deleted_at IS NULL AND s.deleted_at IS NULL
+		AND s.suspended_at IS NULL AND `+activeDepartmentSQL, gatewayID).Scan(&orgID, &departmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -108,9 +115,8 @@ func tenantDeviceAllowedQuery(ctx context.Context, q tenantQueryer, userID, devi
 	var orgID, departmentID string
 	err := q.QueryRowContext(ctx, `SELECT c.school_id::text,g.canteen_id::text FROM devices d
 		JOIN gateways g ON g.id=d.gateway_id JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id
-		WHERE d.id::text=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
-		AND s.deleted_at IS NULL AND s.suspended_at IS NULL
-		AND NOT EXISTS (WITH RECURSIVE parents AS (SELECT c2.id,c2.parent_id,c2.state,c2.deleted_at FROM canteens c2 WHERE c2.id=g.canteen_id UNION ALL SELECT p.id,p.parent_id,p.state,p.deleted_at FROM canteens p JOIN parents x ON x.parent_id=p.id) SELECT 1 FROM parents WHERE state<>'active' OR deleted_at IS NOT NULL)`, deviceID).Scan(&orgID, &departmentID)
+		WHERE d.id::text=$1 AND g.deleted_at IS NULL AND s.deleted_at IS NULL
+		AND s.suspended_at IS NULL AND `+activeDepartmentSQL, deviceID).Scan(&orgID, &departmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -224,9 +230,10 @@ func (a *app) revokeUnauthorizedOrganizationSessions(ctx context.Context, organi
 }
 
 func (a *app) requireTenantOrganizationAdmin(w http.ResponseWriter, r *http.Request, organizationID string) bool {
-	if !a.auth(w, r) {
-		return false
-	}
+	return a.auth(w, r) && a.authorizeOrganizationManagement(w, r, organizationID)
+}
+
+func (a *app) authorizeOrganizationManagement(w http.ResponseWriter, r *http.Request, organizationID string) bool {
 	ok, err := a.tenantOperationAllowed(r.Context(), principal(r).UserID, organizationID, "", "organization.manage")
 	if err != nil {
 		http.Error(w, "tenant authorization unavailable", 503)

@@ -560,6 +560,9 @@ func main() {
 	}
 	var network gatewayNetwork
 	defer network.reset()
+	// A stalled handshake should not consume most of the forwarding lease.
+	dialer := *websocket.DefaultDialer
+	dialer.HandshakeTimeout = 10 * time.Second
 	failures := 0
 	for {
 		// Re-read config and the settings-screen URL file every cycle so an
@@ -583,7 +586,7 @@ func main() {
 			failures++
 			continue
 		}
-		conn, _, x := websocket.DefaultDialer.Dial(u, nil)
+		conn, _, x := dialer.Dial(u, nil)
 		if x != nil {
 			_ = clearStateMarkers(stateDir)
 			time.Sleep(reconnectDelay(failures))
@@ -595,6 +598,32 @@ func main() {
 		conn.Close()
 		_ = clearStateMarkers(stateDir)
 		time.Sleep(time.Second)
+	}
+}
+
+// Each binding has a separate request clock. Starting the IPN watcher does
+// not mean tsnet has a usable identity or that an enrollment was sent.
+type enrollmentClock struct{ sent atomic.Pointer[time.Time] }
+
+func (c *enrollmentClock) sinceRequest() time.Duration {
+	if t := c.sent.Load(); t != nil {
+		return time.Since(*t)
+	}
+	return time.Duration(1<<63 - 1)
+}
+
+func (c *enrollmentClock) sender(ctx context.Context, send func(any) error) func(any) error {
+	return func(v any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := time.Now()
+		c.sent.Store(&now)
+		err := send(v)
+		if err != nil {
+			c.sent.CompareAndSwap(&now, nil)
+		}
+		return err
 	}
 }
 
@@ -626,7 +655,8 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 	lanIP, reportedLANCIDR := lanNetwork()
 	_ = send(Register{Type: "REGISTER", UpdateArch: runtime.GOARCH, UpdateResult: agentUpdateResult(), GatewayID: id, PublicKey: pub, Hostname: hostname(), AgentVersion: agentVersion, KernelVersion: kernelVersion(), LANIP: lanIP, ReportedLANCIDR: reportedLANCIDR, UptimeSeconds: initialMetrics.UptimeSeconds, CPUPercent: initialMetrics.CPUPercent, MemoryTotalBytes: initialMetrics.MemoryTotalBytes, MemoryUsedBytes: initialMetrics.MemoryUsedBytes})
 	bound := false
-	var lastHeadscaleRequest time.Time
+	var enrollment = new(enrollmentClock)
+	var sendEnrollment func(any) error
 	networks := []string{}
 	readerDone := make(chan struct{})
 	go func() {
@@ -667,19 +697,20 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				if bound {
 					origin = configuredHeadscaleOrigin(ws, m.HeadscaleURL)
 				}
-				if !bound || origin != headscaleOrigin || network.origin != origin {
+				bindingChanged := !bound || origin != headscaleOrigin || network.origin != origin
+				if bindingChanged {
 					if stopWatch != nil {
 						stopWatch()
 						stopWatch = nil
 					}
 					network.bind(stateDir, origin, send)
 					headscaleOrigin = origin
-					lastHeadscaleRequest = time.Time{}
+					enrollment = new(enrollmentClock)
 					if origin != "" {
 						ctx, cancel := context.WithCancel(context.Background())
 						stopWatch = cancel
-						lastHeadscaleRequest = time.Now()
-						go watchNodeReady(ctx, network.node, origin, send)
+						sendEnrollment = enrollment.sender(ctx, send)
+						go watchNodeReady(ctx, network.node, origin, sendEnrollment)
 					}
 				}
 				networks = append([]string(nil), m.AllowedNetworks...)
@@ -695,17 +726,15 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				// binding state.
 				_ = writeFileAtomic(filepath.Join(stateDir, "connected"), []byte("connected\n"), 0644)
 				_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
-				if bound && headscaleOrigin != "" && time.Since(lastHeadscaleRequest) >= 30*time.Second {
-					lastHeadscaleRequest = time.Now()
-					go requestHeadscaleEnrollment(headscaleOrigin, send, network.node)
+				if !bindingChanged && bound && headscaleOrigin != "" && enrollment.sinceRequest() >= 30*time.Second {
+					go requestHeadscaleEnrollment(headscaleOrigin, sendEnrollment, network.node)
 				}
 			case "HEADSCALE_REFRESH":
-				if bound && headscaleOrigin != "" && time.Since(lastHeadscaleRequest) >= 2*time.Second {
-					lastHeadscaleRequest = time.Now()
-					go requestHeadscaleEnrollment(headscaleOrigin, send, network.node)
+				if bound && headscaleOrigin != "" && enrollment.sinceRequest() >= 2*time.Second {
+					go requestHeadscaleEnrollment(headscaleOrigin, sendEnrollment, network.node)
 				}
 			case "HEADSCALE_ACCESS", "HEADSCALE_ACCESS_REVOKED", "HEADSCALE_LAN_PREPARE":
-				if bound && network.grants != nil && (m.Type == "HEADSCALE_ACCESS_REVOKED" || time.Since(lastHeadscaleRequest) < 30*time.Second) &&
+				if bound && network.grants != nil && (m.Type == "HEADSCALE_ACCESS_REVOKED" || enrollment.sinceRequest() < 30*time.Second) &&
 					m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" {
 					if m.Type == "HEADSCALE_LAN_PREPARE" && m.HeadscaleLANPrepareID == "" {
 						continue
@@ -730,7 +759,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 				}
 			case "HEADSCALE_REGISTERED":
 				// Enrollment-only servers verify ownership but never issue access leases.
-				if _, secure := ws.UnderlyingConn().(*tls.Conn); secure && bound && time.Since(lastHeadscaleRequest) < 30*time.Second && headscaleOrigin != "" && m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" && agentUpdateResult() == "running" {
+				if _, secure := ws.UnderlyingConn().(*tls.Conn); secure && bound && enrollment.sinceRequest() < 30*time.Second && headscaleOrigin != "" && m.HeadscaleURL == headscaleOrigin && m.HeadscaleNodeKey != "" && agentUpdateResult() == "running" {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					st := network.node.status(ctx)
 					cancel()
@@ -739,7 +768,7 @@ func run(ws *websocket.Conn, id, pub string, priv ed25519.PrivateKey, stateDir s
 					}
 				}
 			case "HEADSCALE_ENROLLMENT":
-				if bound && !lastHeadscaleRequest.IsZero() && m.HeadscaleURL == headscaleOrigin && m.HeadscaleAuthKey != "" {
+				if bound && enrollment.sinceRequest() < 30*time.Second && m.HeadscaleURL == headscaleOrigin && m.HeadscaleAuthKey != "" {
 					go applyHeadscaleEnrollment(m.HeadscaleAuthKey, network.node)
 				}
 			case "AGENT_UPDATE":

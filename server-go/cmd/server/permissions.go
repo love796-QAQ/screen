@@ -690,7 +690,7 @@ func revokeSessions(ctx context.Context, tx *sql.Tx, userID, actorID string, all
 		WITH permitted AS (
 			SELECT s.id FROM remote_sessions s
 			JOIN gateways g ON g.id=s.gateway_id JOIN canteens c ON c.id=g.canteen_id JOIN schools school ON school.id=c.school_id
-			WHERE s.user_id::text=$1 AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
+			WHERE s.user_id::text=$1 AND g.deleted_at IS NULL AND `+activeDepartmentSQL+`
 			  AND school.deleted_at IS NULL AND school.suspended_at IS NULL
 			  AND (
 				EXISTS(SELECT 1 FROM users u WHERE u.id::text=$1 AND u.platform_admin AND NOT u.disabled AND u.deleted_at IS NULL)
