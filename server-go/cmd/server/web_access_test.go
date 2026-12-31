@@ -79,9 +79,11 @@ func TestLANOriginUsesTheIncomingSinglePort(t *testing.T) {
 
 func TestTLSUpgradeIsBoundToCurrentProxyPathAndDevice(t *testing.T) {
 	origin := "http://91.213.189.202:18080/__remote_ops/web/12345678-1234-1234-1234-123456789abc"
-	good := "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/framework/Unified.js?x=1#next"
-	if got, ok := validTLSUpgradeReturn(origin, good); !ok || got != good {
-		t.Fatalf("valid return = %q, %v", got, ok)
+	root := "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/"
+	for _, good := range []string{root, root + "?lang=zh", root + "framework/Unified.js?x=1#next"} {
+		if got, ok := validTLSUpgradeReturn(origin, good); !ok || got != good {
+			t.Fatalf("valid return %q = %q, %v", good, got, ok)
+		}
 	}
 	for _, bad := range []string{"https://evil.example/", "/admin", "/__remote_ops/web/other/", "//evil.example/", "/\\evil.example/", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/../../admin", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/..", "/__remote_ops/web/12345678-1234-1234-1234-123456789abc/x\r\nSet-Cookie: a=b"} {
 		if _, ok := validTLSUpgradeReturn(origin, bad); ok {

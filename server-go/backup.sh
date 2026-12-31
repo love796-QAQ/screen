@@ -45,7 +45,12 @@ else
   echo "schema.sql is required for a recoverable backup" >&2
   exit 1
 fi
-(cd "$STAGE" && sha256sum * >SHA256SUMS)
+(
+  cd "$STAGE"
+  set -- *
+  if [ -f .env ]; then set -- "$@" .env; fi
+  sha256sum "$@" >SHA256SUMS
+)
 mv "$STAGE" "$OUT"
 trap - EXIT
 printf 'backup created: %s\n' "$OUT"

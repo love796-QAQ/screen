@@ -23,9 +23,6 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !a.requireTenantOrganizationAdmin(w, r, id) {
-		return
-	}
 	var body tenantOrganizationRequest
 	if !decodeManagementJSON(w, r, &body) {
 		return
@@ -35,9 +32,13 @@ func (a *app) tenantOrganizationDetail(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "invalid organization state", 400)
 		return
 	}
-	// Suspending an organization changes availability for every member, so it
-	// is reserved for platform administration; a local org_admin may rename.
-	if body.State != nil && !a.requireTenantPlatformAdmin(w, r) {
+	// A suspended organization fails the ordinary active-tenant gate. Only
+	// platform administrators can change its state. Deleted rows stay excluded.
+	if body.State != nil {
+		if !a.requireTenantPlatformAdmin(w, r) {
+			return
+		}
+	} else if !a.requireTenantOrganizationAdmin(w, r, id) {
 		return
 	}
 	res, err := a.db.ExecContext(r.Context(), `UPDATE schools SET name=CASE WHEN $2='' THEN name ELSE $2 END,suspended_at=CASE WHEN $3::text='suspended' THEN now() WHEN $3::text='active' THEN NULL ELSE suspended_at END WHERE id::text=$1 AND deleted_at IS NULL`, id, name, body.State)

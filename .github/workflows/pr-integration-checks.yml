@@ -62,9 +62,9 @@ jobs:
       - name: Install installer test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 xvfb dbus-x11
+          sudo apt-get install -y --no-install-recommends python3-gi python3-gi-cairo gir1.2-gtk-3.0 xvfb xauth x11-utils dbus-x11 grub-common
       - name: Run installer, PXE and settings unit tests
-        run: python3 -m unittest discover -s iso-build/tests -p 'test_*.py'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" /usr/bin/python3 -m unittest discover -s iso-build/tests -p 'test_*.py'
       - name: Run server backup script test
         run: python3 server-go/tests/test_backup_script.py
       - name: Byte-compile Python helper scripts

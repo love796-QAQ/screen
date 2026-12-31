@@ -77,6 +77,8 @@ cp "$tmp/rootfs/etc/screen-kiosk-version" "$out/screen-kiosk-version.txt"
 rm -f "$out/filesystem.squashfs"
 mksquashfs "$tmp/rootfs" "$out/filesystem.squashfs" -comp xz -noappend -processors "${SQUASHFS_PROCESSORS:-4}" >/dev/null
 printf '%s\n' "$url" > "$out/screen-kiosk-url.txt"
+# Keep this a single literal GRUB argument, including query strings and quotes.
+grub_url=$(printf '%s' "$url" | sed 's/[\\"$]/\\&/g')
 cat > "$out/grub.cfg" <<EOF
 set timeout=0
 set timeout_style=hidden
@@ -84,10 +86,13 @@ set default=0
 menuentry 'Screen Kiosk $screen_version network installer' {
     net_bootp
     insmod http
-    linux (http,\${net_default_server})/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 vt.global_cursor_default=0 fetch=http://\${net_default_server}/filesystem.squashfs kiosk.url=$url
+    linux (http,\${net_default_server})/vmlinuz boot=live components quiet loglevel=0 systemd.show_status=0 rd.systemd.show_status=0 udev.log_priority=3 vt.global_cursor_default=0 fetch=http://\${net_default_server}/filesystem.squashfs "kiosk.url=$grub_url"
     initrd (http,\${net_default_server})/initrd
 }
 EOF
+if command -v grub-script-check >/dev/null 2>&1; then
+  grub-script-check "$out/grub.cfg"
+fi
 cat > "$out/boot.ipxe" <<EOF
 #!ipxe
 dhcp

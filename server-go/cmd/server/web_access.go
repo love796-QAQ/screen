@@ -88,7 +88,9 @@ const lanWebPrefix = "/__remote_ops/web/"
 func lanWebBase(id string) string { return lanWebPrefix + id }
 
 func requestScheme(r *http.Request) string {
-	if r.TLS != nil {
+	// COOKIE_SECURE also declares HTTPS termination at the reverse proxy.
+	// Never infer the public scheme from client-supplied forwarding headers.
+	if operatorCookieSecure(r) {
 		return "https"
 	}
 	return "http"
@@ -313,7 +315,9 @@ func validTLSUpgradeReturn(origin, raw string) (string, bool) {
 		return "", false
 	}
 	prefix := strings.TrimSuffix(base.Path, "/")
-	if prefix != "" && !strings.HasPrefix(cleaned, prefix+"/") {
+	// The normalized path above may end with a slash. Keep it for the
+	// session root itself, e.g. /__remote_ops/web/<id>/?lang=zh.
+	if prefix != "" && !strings.HasPrefix(u.Path, prefix+"/") {
 		return "", false
 	}
 	return raw, true

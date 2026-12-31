@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,8 +37,25 @@ func TestLocalUploadRejectsBusyAndRemoteRequests(t *testing.T) {
 	if w := callUpdate(t, true, "/upload", "package"); w.Code != 403 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	checkRejectedBeforeRead := func() {
+		t.Helper()
+		body := strings.NewReader("package")
+		req := httptest.NewRequest("POST", "/api/v1/terminal/updates/upload", body)
+		rec := httptest.NewRecorder()
+		uploadLocalUpdate(rec, req)
+		if rec.Code != 409 || int64(body.Len()) != body.Size() {
+			t.Fatalf("status=%d unread=%d/%d", rec.Code, body.Len(), body.Size())
+		}
+	}
+	t.Run("concurrent upload", func(t *testing.T) {
+		localUpload.Lock()
+		defer localUpload.Unlock()
+		checkRejectedBeforeRead()
+	})
 	seedUpdateState(t, map[string]any{"status": "installing"})
-	if w := callUpdate(t, false, "/upload", "package"); w.Code != 409 {
+	checkRejectedBeforeRead()
+	seedUpdateState(t, map[string]any{"status": "idle"})
+	if w := callUpdate(t, false, "/upload", "package"); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }

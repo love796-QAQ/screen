@@ -8,6 +8,7 @@ import (
 )
 
 func TestManagementWriteOriginGuard(t *testing.T) {
+	t.Setenv("COOKIE_SECURE", "false")
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := managementWriteOriginGuard(ok)
 	cases := []struct {
@@ -40,5 +41,31 @@ func TestManagementWriteOriginGuard(t *testing.T) {
 				t.Fatalf("status=%d want %d", rr.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestManagementHTTPSBehindProxy(t *testing.T) {
+	handler := managementWriteOriginGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		secure, origin string
+		want           int
+	}{
+		{"true", "https://ops.example:8443", http.StatusNoContent},
+		{"true", "http://ops.example:8443", http.StatusForbidden},
+		{"true", "https://other.example:8443", http.StatusForbidden},
+		{"true", "https://ops.example", http.StatusForbidden},
+		{"false", "https://ops.example:8443", http.StatusForbidden},
+	} {
+		t.Setenv("COOKIE_SECURE", tc.secure)
+		req := httptest.NewRequest(http.MethodPost, "http://ops.example:8443/api/v1/auth/login", nil)
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("secure=%s origin=%s: got %d, want %d", tc.secure, tc.origin, rec.Code, tc.want)
+		}
 	}
 }

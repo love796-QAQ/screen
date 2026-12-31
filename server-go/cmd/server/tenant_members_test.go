@@ -96,6 +96,31 @@ func TestTenantMemberIsolationPostgres(t *testing.T) {
 		credentialHash("platform-admin"): {UserID: platformUser, Role: "admin", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
 		credentialHash("org-admin"):      {UserID: userB, Role: "operator", Version: 1, ExpiresAt: time.Now().Add(time.Hour)},
 	}}
+	t.Run("suspend and restore organization", func(t *testing.T) {
+		for _, tc := range []struct {
+			actor, state string
+			want         int
+			suspended    bool
+		}{
+			{"org-admin", "suspended", http.StatusForbidden, false},
+			{"platform-admin", "suspended", http.StatusOK, true},
+			{"org-admin", "active", http.StatusForbidden, true},
+			{"platform-admin", "active", http.StatusOK, false},
+		} {
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/organizations/"+orgA,
+				strings.NewReader(`{"state":"`+tc.state+`"}`))
+			req.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: tc.actor})
+			rec := httptest.NewRecorder()
+			endpointApp.tenantOrganizationDetail(rec, req, orgA)
+			if rec.Code != tc.want {
+				t.Fatalf("%s setting %s: %d %s", tc.actor, tc.state, rec.Code, rec.Body)
+			}
+			var suspended bool
+			if err := db.QueryRowContext(ctx, "SELECT suspended_at IS NOT NULL FROM schools WHERE id=$1", orgA).Scan(&suspended); err != nil || suspended != tc.suspended {
+				t.Fatalf("suspended=%v after %s setting %s: %v", suspended, tc.actor, tc.state, err)
+			}
+		}
+	})
 	platformRequest := httptest.NewRequest(http.MethodGet, "/api/v1/platform-administrators", nil)
 	platformRequest.AddCookie(&http.Cookie{Name: "remote_ops_session", Value: "platform-admin"})
 	platformResponse := httptest.NewRecorder()

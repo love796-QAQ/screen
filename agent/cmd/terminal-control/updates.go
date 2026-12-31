@@ -97,9 +97,7 @@ func (s *service) installUpdateHandlers(mux *http.ServeMux, internal bool) {
 				http.Error(w, "请在设备本地页面上传升级包", 403)
 				return
 			}
-			// Stream the package to disk before taking updateControl so a slow
-			// upload cannot block status reads or other update actions. The read
-			// deadline bounds how long a stalled client may keep the connection.
+			// A stalled client must eventually release the upload slot.
 			rc := http.NewResponseController(w)
 			_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
 			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
