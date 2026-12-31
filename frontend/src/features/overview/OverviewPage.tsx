@@ -264,8 +264,8 @@ export function OverviewPage({
                         <span className="truncate text-sm font-medium text-[var(--text-primary)]">
                           {gw.name || gw.gatewayId}
                         </span>
-                        <Badge tone={online ? 'success' : 'danger'} dot>
-                          {online ? '在线' : '离线'}
+                        <Badge tone={gw.meshPending ? 'warning' : online ? 'success' : 'danger'} dot>
+                          {gw.meshPending ? '组网准备中' : online ? '在线' : '离线'}
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">

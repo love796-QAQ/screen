@@ -74,30 +74,13 @@ func verifyHeadscaleEnrollmentPolicy(ctx context.Context, origin, apiKey, finger
 	if err != nil || len(expected) != sha256.Size {
 		return errors.New("Headscale enrollment policy fingerprint is missing or invalid")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/v1/policy", nil)
+	policy, err := readHeadscaleClientPolicy(ctx, origin, apiKey, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := headscaleHTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return errors.New("cannot verify live Headscale enrollment policy")
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
-	var policy struct {
-		Policy    string    `json:"policy"`
-		UpdatedAt time.Time `json:"updatedAt"`
-	}
-	if err != nil || len(body) > 65536 || json.Unmarshal(body, &policy) != nil || policy.UpdatedAt.IsZero() {
-		return errors.New("invalid Headscale policy response")
-	}
-	hash := sha256.Sum256([]byte(policy.Policy))
+	hash := sha256.Sum256(policy)
 	var compact bytes.Buffer
-	if !bytes.Equal(expected, hash[:]) || json.Compact(&compact, []byte(policy.Policy)) != nil ||
+	if !bytes.Equal(expected, hash[:]) || json.Compact(&compact, policy) != nil ||
 		compact.String() != `{"acls":[]}` {
 		return errors.New("Headscale policy does not match the isolated enrollment policy")
 	}
@@ -134,13 +117,21 @@ func (a *app) enrollHeadscale(ctx context.Context, gatewayID string, mayIssue bo
 		return result, err
 	}
 	defer tx.Rollback()
+	// Multiple agents can register concurrently, but an organization cannot
+	// be retired between checking membership and issuing a key.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared($1)", tenantStructureLock); err != nil {
+		return result, err
+	}
 	var identity gatewayEnrollmentIdentity
 	if len(identities) != 0 && gatewayHeadscaleMachineKey.MatchString(identities[0].machineKey) {
 		identity = identities[0]
 	}
 	var gatewayDBID string
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM gateways WHERE gateway_id=$1
-        AND canteen_id IS NOT NULL AND deleted_at IS NULL AND status='online' FOR UPDATE`, gatewayID).Scan(&gatewayDBID)
+        AND deleted_at IS NULL AND status='online' AND EXISTS (
+ SELECT 1 FROM canteens c JOIN schools s ON s.id=c.school_id
+ WHERE c.id=gateways.canteen_id AND c.deleted_at IS NULL AND c.state='active'
+ AND s.deleted_at IS NULL AND s.suspended_at IS NULL) FOR UPDATE`, gatewayID).Scan(&gatewayDBID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
@@ -196,10 +187,14 @@ func (a *app) enrollHeadscale(ctx context.Context, gatewayID string, mayIssue bo
 					routes, routeErr := a.gatewayViaRoutes(ctx, origin, apiKey, gatewayDBID, node)
 					if routeErr != nil {
 						log.Printf("4via6: %s: %v", gatewayID, routeErr)
+						// Do not turn a failed route read into an explicit empty
+						// configuration. The prior lease still expires on its own.
+						if access != nil {
+							return headscaleEnrollment{}, routeErr
+						}
 					} else if access != nil {
 						result.ViaRoutes = routes
 						result.ViaUDP = access.udp
-
 					}
 				}
 				return result, nil
@@ -393,14 +388,29 @@ func (node headscaleNodeDetails) matchesReportedKey(key string) bool {
 
 // Only the verified node for this gateway may advertise its assigned site.
 func (a *app) gatewayViaRoutes(ctx context.Context, origin, key, gateway string, node headscaleNodeDetails) ([]netip.Prefix, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT n.via_site,x.cidr::text FROM gateway_headscale_nodes n JOIN gateway_allowed_networks x ON x.gateway_id=n.gateway_db_id WHERE n.gateway_db_id=$1 AND n.origin=$2 AND n.node_id=$3 AND n.machine_key=$4 ORDER BY x.cidr`, gateway, origin, node.ID, node.MachineKey)
+	// Serialize route publication with withdrawal, including organization trash.
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// A missing binding must not alter approvals. A bound gateway with
+	// no configured subnets must explicitly withdraw its old routes.
+	rows, err := tx.QueryContext(ctx, `SELECT n.via_site,COALESCE(x.cidr::text,'')
+ FROM gateway_headscale_nodes n JOIN gateways g ON g.id=n.gateway_db_id
+ JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id
+ LEFT JOIN gateway_allowed_networks x ON x.gateway_id=g.id
+ WHERE g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active'
+ AND s.deleted_at IS NULL AND s.suspended_at IS NULL
+ AND n.gateway_db_id=$1 AND n.origin=$2 AND n.node_id=$3 AND n.machine_key=$4
+ ORDER BY x.cidr FOR SHARE OF g,n`, gateway, origin, node.ID, node.MachineKey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var routes []netip.Prefix
+	var site int
 	for rows.Next() {
-		var site int
 		var cidr string
 		if err = rows.Scan(&site, &cidr); err != nil {
 			return nil, err
@@ -416,16 +426,13 @@ func (a *app) gatewayViaRoutes(ctx context.Context, origin, key, gateway string,
 	if rows.Err() != nil {
 		return nil, rows.Err()
 	}
+	if site == 0 {
+		return nil, nil
+	}
 	// Preserve unrelated approvals. Withdraw obsolete 4via6 routes, never approve an unsolicited subnet.
-	approved := []string{}
-	for _, r := range node.ApprovedRoutes {
-		p, e := netip.ParsePrefix(r)
-		if e != nil {
-			return nil, e
-		}
-		if !netip.MustParsePrefix("fd7a:115c:a1e0:b1a::/64").Contains(p.Addr()) {
-			approved = append(approved, r)
-		}
+	approved, err := withoutGatewayVia6Routes(node.ApprovedRoutes)
+	if err != nil {
+		return nil, err
 	}
 	for _, p := range routes {
 		if slices.Contains(node.AvailableRoutes, p.String()) || slices.Contains(node.ApprovedRoutes, p.String()) {

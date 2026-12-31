@@ -463,6 +463,7 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 			http.Error(w, "department restore failed", 503)
 			return
 		}
+		a.wakeHeadscaleClientPolicy()
 		if err := a.revokeUnauthorizedOrganizationSessions(r.Context(), organizationID); err != nil {
 			http.Error(w, "department restored but session revocation failed", 503)
 			return
@@ -483,6 +484,7 @@ func (a *app) tenantDepartmentDetail(w http.ResponseWriter, r *http.Request, id 
 			http.Error(w, "department trash failed", 503)
 			return
 		}
+		a.wakeHeadscaleClientPolicy()
 		if err := a.revokeUnauthorizedOrganizationSessions(r.Context(), organizationID); err != nil {
 			http.Error(w, "department trashed but session revocation failed", 503)
 			return

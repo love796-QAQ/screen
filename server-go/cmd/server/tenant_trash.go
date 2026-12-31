@@ -164,6 +164,10 @@ func (a *app) tenantTrashPurge(w http.ResponseWriter, r *http.Request, organizat
 		http.Error(w, "该部门仍有关联网关，无法彻底删除；请先恢复部门并处理网关绑定", http.StatusConflict)
 		return
 	}
+	if err = retireGatewayBindings(r.Context(), tx, purgeGatewayNodes, schoolBindings+` AND c.trash_batch::text=$2 AND g.deleted_at IS NOT NULL`, organizationID, batch); err != nil {
+		http.Error(w, "department purge failed", 503)
+		return
+	}
 	// Only physical records that remain soft-deleted and still point into this
 	// deletion batch are removable. A re-bound gateway has deleted_at cleared or
 	// a different canteen_id and is intentionally preserved.
@@ -225,6 +229,9 @@ func (a *app) tenantTrashOrganizationPurge(w http.ResponseWriter, r *http.Reques
 }
 
 func purgeTenantOrganizationNow(ctx context.Context, tx *sql.Tx, organizationID string) error {
+	if err := retireGatewayBindings(ctx, tx, purgeGatewayNodes, schoolBindings, organizationID); err != nil {
+		return err
+	}
 	queries := []string{
 		`DELETE FROM ssh_connection_settings s USING gateways g,canteens c WHERE (s.gateway_id=g.id OR s.device_id IN (SELECT d.id FROM devices d WHERE d.gateway_id=g.id)) AND g.canteen_id=c.id AND c.school_id::text=$1`,
 		`DELETE FROM remote_sessions s USING gateways g,canteens c WHERE s.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1`,
@@ -348,6 +355,11 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 			http.Error(w, "organization restore failed", 503)
 			return
 		}
+		a.wakeHeadscaleClientPolicy()
+		if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID); err != nil {
+			http.Error(w, "organization restored but gateway refresh failed", 503)
+			return
+		}
 		jsonOut(w, map[string]any{"id": organizationID, "state": "active"})
 		return
 	}
@@ -375,6 +387,10 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 	var batch string
 	if err = tx.QueryRowContext(r.Context(), `SELECT gen_random_uuid()::text`).Scan(&batch); err != nil {
 		http.Error(w, "organization trash failed", 503)
+		return
+	}
+	if err = retireGatewayBindings(r.Context(), tx, withdrawGatewayRoutes, schoolBindings, organizationID); err != nil {
+		http.Error(w, "organization gateway routes could not be revoked", 503)
 		return
 	}
 	res, err := tx.ExecContext(r.Context(), `UPDATE schools SET deleted_at=now(),deleted_by=NULLIF($2,'')::uuid,suspended_at=now(),trash_batch=$3::uuid WHERE id::text=$1 AND deleted_at IS NULL`, organizationID, principal(r).UserID, batch)
@@ -411,6 +427,11 @@ func (a *app) tenantTrashOrganization(w http.ResponseWriter, r *http.Request, or
 	}
 	for _, id := range closed {
 		a.cancelSessionLocked(id)
+	}
+	a.wakeHeadscaleClientPolicy()
+	if err := a.scheduleTenantHeadscaleRefresh(r.Context(), organizationID); err != nil {
+		http.Error(w, "organization trashed but gateway refresh failed", 503)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -474,6 +495,10 @@ func (a *app) purgeTenantTrash(ctx context.Context) (int64, error) {
 			return n, e
 		}
 		e = purgeTenantOrganization(ctx, tx, id)
+		if errors.Is(e, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			continue
+		}
 		if e == nil {
 			e = tx.Commit()
 		} else {
@@ -488,6 +513,13 @@ func (a *app) purgeTenantTrash(ctx context.Context) (int64, error) {
 }
 
 func purgeTenantOrganization(ctx context.Context, tx *sql.Tx, organizationID string) error {
+	var lockedID string
+	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM schools WHERE id::text=$1 AND deleted_at<now()-interval '30 days' FOR UPDATE`, organizationID).Scan(&lockedID); err != nil {
+		return err
+	}
+	if err := retireGatewayBindings(ctx, tx, purgeGatewayNodes, schoolBindings, organizationID); err != nil {
+		return err
+	}
 	queries := []string{
 		`DELETE FROM ssh_connection_settings s USING gateways g,canteens c WHERE (s.gateway_id=g.id OR s.device_id IN (SELECT d.id FROM devices d WHERE d.gateway_id=g.id)) AND g.canteen_id=c.id AND c.school_id::text=$1`,
 		`DELETE FROM remote_sessions s USING gateways g,canteens c WHERE s.gateway_id=g.id AND g.canteen_id=c.id AND c.school_id::text=$1`,

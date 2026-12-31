@@ -60,8 +60,10 @@ export function ClientsSubTab({
     [data.clients],
   );
   const pendingClients = clients.filter((c) => c.state === 'pending');
-  const registeredClients = clients.filter((c) => c.state === 'registered');
-  const historyClients = clients.filter((c) => c.state !== 'pending' && c.state !== 'registered');
+  const registeredClients = clients.filter((c) => c.state === 'registered' || c.state === 'cleanup_required');
+  const historyClients = clients.filter(
+    (c) => c.state !== 'pending' && c.state !== 'registered' && c.state !== 'cleanup_required',
+  );
   const flattenedRoutes = React.useMemo(
     () =>
       clients.flatMap((c) =>
@@ -88,6 +90,10 @@ export function ClientsSubTab({
       await load();
       onChanged();
     } catch (err) {
+      if (body.action === 'revoke') {
+        await load();
+        onChanged();
+      }
       toast.error(getErrorMessage(err, '操作失败'));
     }
   };
@@ -330,6 +336,8 @@ export function ClientsSubTab({
                         ? 'success'
                         : c.state === 'pending'
                           ? 'warning'
+                        : c.state === 'cleanup_required'
+                          ? 'warning'
                           : c.state === 'revoked' || c.state === 'rejected'
                             ? 'danger'
                             : 'neutral';
@@ -349,7 +357,7 @@ export function ClientsSubTab({
                           </Badge>
                         </div>
 
-                        {view === 'registered' && (
+                        {view === 'registered' && c.state === 'registered' && (
                           <div className="flex flex-wrap gap-1.5">
                             <Badge tone={hasMesh ? 'purple' : 'neutral'}>{hasMesh ? '完全互访' : '普通接入'}</Badge>
                             {hasAll && <Badge tone="info">全部可授权网关</Badge>}
@@ -423,21 +431,21 @@ export function ClientsSubTab({
                               </Button>
                             </>
                           )}
-                          {c.state === 'revoked' && (
+                          {c.state === 'cleanup_required' && (
                             <Button
                               size="xs"
                               variant="secondary"
                               onClick={() =>
                                 void runAction(
                                   { action: 'revoke', id: c.id },
-                                  '重试撤权',
-                                  `重新执行「${c.name || c.username}」的撤权策略同步？`,
-                                  '重试撤权',
+                                  '清理组网节点',
+                                  `确定清理「${c.name || c.username}」残留的组网节点身份？`,
+                                  '清理节点',
                                   true,
                                 )
                               }
                             >
-                              重试撤权
+                              清理节点
                             </Button>
                           )}
                         </div>
@@ -469,7 +477,9 @@ export function ClientsSubTab({
                             ? 'success'
                             : c.state === 'pending'
                               ? 'warning'
-                              : c.state === 'revoked' || c.state === 'rejected'
+                          : c.state === 'cleanup_required'
+                            ? 'warning'
+                            : c.state === 'revoked' || c.state === 'rejected'
                                 ? 'danger'
                                 : 'neutral';
                         return (
@@ -483,7 +493,7 @@ export function ClientsSubTab({
                                 {CLIENT_STATE_LABELS[c.state] || c.state}
                               </Badge>
                             </td>
-                            {view === 'registered' && (
+                            {view === 'registered' && c.state === 'registered' && (
                               <td className="px-4 py-3 align-top">
                                 <div className="flex flex-wrap gap-1">
                                   <Badge tone={hasMesh ? 'purple' : 'neutral'}>{hasMesh ? '完全互访' : '普通接入'}</Badge>
@@ -566,21 +576,21 @@ export function ClientsSubTab({
                                     </Button>
                                   </>
                                 )}
-                                {c.state === 'revoked' && (
+                                {c.state === 'cleanup_required' && (
                                   <Button
                                     size="xs"
                                     variant="secondary"
                                     onClick={() =>
                                       void runAction(
                                         { action: 'revoke', id: c.id },
-                                        '重试撤权',
-                                        `重新执行「${c.name || c.username}」的撤权策略同步？`,
-                                        '重试撤权',
+                                        '清理组网节点',
+                                        `确定清理「${c.name || c.username}」残留的组网节点身份？`,
+                                        '清理节点',
                                         true,
                                       )
                                     }
                                   >
-                                    重试撤权
+                                    清理节点
                                   </Button>
                                 )}
                               </div>

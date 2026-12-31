@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { ArrowUpCircle, Link2, Plus, RefreshCw, Server, Settings, Trash2, Unlink, X } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '@/context/AuthContext';
 import { useOrg } from '@/context/OrgContext';
 import { useToast } from '@/context/ToastContext';
 import { useConfirm } from '@/context/ConfirmContext';
 import { apiJSON, getErrorMessage, unwrapList } from '@/lib/api';
-import { isValidCIDR } from '@/lib/mesh';
+import { isGatewaySubnet } from '@/lib/mesh';
 import type { AgentUpdateStatus, Department, Gateway, GatewayTerminalInfo, GatewayTerminalUpdateStatus } from '@/types/api';
 import { Badge, Card, EmptyState, Spinner } from '@/components/ui/Primitives';
 import { Button } from '@/components/ui/Button';
@@ -23,6 +25,8 @@ const ACTIVE_APP_UPDATE_STATUSES = new Set([
   'rolling_back',
 ]);
 
+const subnetError = '请输入私有 IPv4 网段，如 192.168.1.0/24';
+
 function CidrChipsInput({
   values,
   onChange,
@@ -36,8 +40,8 @@ function CidrChipsInput({
   const add = () => {
     const v = draft.trim();
     if (!v) return;
-    if (!isValidCIDR(v)) {
-      setErr('请输入合法的 IPv4/IPv6 CIDR 网段（如 192.168.1.0/24）');
+    if (!isGatewaySubnet(v)) {
+      setErr(subnetError);
       return;
     }
     if (!values.includes(v)) onChange([...values, v]);
@@ -49,6 +53,7 @@ function CidrChipsInput({
     <div className="space-y-2">
       <div className="flex gap-2">
         <Input
+          name="networkDraft"
           value={draft}
           onChange={(e) => {
             setDraft(e.target.value);
@@ -76,7 +81,7 @@ function CidrChipsInput({
               key={cidr}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 tabular-mono text-xs"
             >
-              {cidr}
+              {cidr}{!isGatewaySubnet(cidr) && '（不广播）'}
               <button
                 type="button"
                 aria-label={`移除 ${cidr}`}
@@ -314,12 +319,11 @@ function GatewayUpdatePanel({ gateway }: { gateway: Gateway }) {
 }
 
 export function PlatformGatewaysTab() {
-  const { organizations, refreshAll } = useOrg();
+  const { organizations, gateways, gatewaysError, initialLoading, refreshGateways, refreshAll } = useOrg();
+  const { identity } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
 
-  const [rows, setRows] = React.useState<Gateway[]>([]);
-  const [loading, setLoading] = React.useState(false);
 
   const [modal, setModal] = React.useState<{ mode: 'bind' | 'settings'; gw: Gateway } | null>(null);
   const [orgId, setOrgId] = React.useState('');
@@ -328,65 +332,73 @@ export function PlatformGatewaysTab() {
   const [name, setName] = React.useState('');
   const [cidrs, setCidrs] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
+  const departmentsRequest = React.useRef(0);
 
-  const load = React.useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const [boundRes, pendingRes] = await Promise.allSettled([
-        apiJSON<Gateway[]>('/api/v1/gateways'),
-        apiJSON<Gateway[]>('/api/v1/gateways/pending'),
-      ]);
-      const map = new Map<string, Gateway>();
-      if (boundRes.status === 'fulfilled') {
-        for (const g of unwrapList(boundRes.value)) map.set(g.gatewayId, g);
-      }
-      if (pendingRes.status === 'fulfilled') {
-        for (const g of unwrapList(pendingRes.value)) {
-          if (!map.has(g.gatewayId)) map.set(g.gatewayId, g);
-        }
-      }
-      setRows([...map.values()]);
-    } finally {
-      if (!silent) setLoading(false);
+  // Share the verified gateway list with the workspace. Pending inventory
+  // stays platform-only and a failed refresh keeps the last good result.
+  const pending = useQuery({
+    queryKey: ['pending-gateways', identity?.id || identity?.userId || identity?.username],
+    queryFn: async ({ signal }) =>
+      unwrapList(await apiJSON<Gateway[]>('/api/v1/gateways/pending', { signal })),
+    staleTime: 0,
+  });
+  const rows = React.useMemo(() => {
+    const map = new Map(gateways.map((gw) => [gw.gatewayId, gw]));
+    for (const gw of pending.data || []) {
+      if (!map.has(gw.gatewayId)) map.set(gw.gatewayId, gw);
     }
-  }, []);
+    return [...map.values()];
+  }, [gateways, pending.data]);
+  const { refetch: refreshPending } = pending;
+  const load = React.useCallback(
+    () => Promise.all([refreshGateways(), refreshPending()]),
+    [refreshGateways, refreshPending],
+  );
+  const loading = initialLoading || pending.isLoading;
+  const loadError = gatewaysError || (pending.isError ? '待绑定网关加载失败，请刷新重试' : '');
 
   React.useEffect(() => {
-    void load(false);
+    if (modal) return;
     const id = window.setInterval(() => {
-      if (!document.hidden && !modal) void load(true);
+      if (!document.hidden) void load();
     }, 30_000);
     return () => window.clearInterval(id);
   }, [load, modal]);
 
   const loadDepts = async (targetOrgId: string) => {
+    const requestId = ++departmentsRequest.current;
     if (!targetOrgId) {
       setDepts([]);
       return;
     }
+    setDepts([]);
     try {
       const res = await apiJSON<Department[] | { items?: Department[] }>(
         `/api/v1/organizations/${encodeURIComponent(targetOrgId)}/departments`,
       );
       const list = unwrapList(res).filter((d) => d.state !== 'disabled' && d.state !== 'trashed');
-      setDepts(list);
+      if (requestId === departmentsRequest.current) setDepts(list);
     } catch {
-      setDepts([]);
+      if (requestId === departmentsRequest.current) setDepts([]);
     }
   };
 
   const openBind = (gw: Gateway) => {
-    const initialOrg = organizations[0]?.id || '';
+    const initialOrg = organizations.length === 1 ? organizations[0].id : '';
     setOrgId(initialOrg);
     setDeptId('');
     setName(gw.name || gw.hostname || gw.gatewayId);
-    setCidrs(gw.reportedLanCidr ? [gw.reportedLanCidr] : gw.allowedNetworks || []);
+    setCidrs(gw.reportedLanCidr && isGatewaySubnet(gw.reportedLanCidr) ? [gw.reportedLanCidr] : gw.allowedNetworks || []);
     setModal({ mode: 'bind', gw });
     void loadDepts(initialOrg);
   };
 
   const openSettings = (gw: Gateway) => {
-    const initialOrg = gw.organizationId || gw.schoolId || organizations[0]?.id || '';
+    const initialOrg = gw.organizationId || gw.schoolId || '';
+    if (!initialOrg || !gw.canteenId) {
+      toast.error('网关组织或所属部门信息缺失，无法安全打开设置；请刷新后重试');
+      return;
+    }
     setOrgId(initialOrg);
     setDeptId(gw.canteenId || gw.departmentId || '');
     setName(gw.name || gw.gatewayId);
@@ -395,10 +407,20 @@ export function PlatformGatewaysTab() {
     void loadDepts(initialOrg);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!modal || !orgId || !deptId || !name.trim()) {
+    const target = modal;
+    if (!target || !orgId || !deptId || !name.trim()) {
       toast.warning('请完整填写组织、部门与网关名称');
+      return;
+    }
+    if (target.mode === 'settings' && orgId !== (target.gw.organizationId || target.gw.schoolId)) {
+      toast.error('所选组织与网关当前组织不一致，请刷新网关信息后重试');
+      return;
+    }
+    const draft = String(new FormData(e.currentTarget).get('networkDraft') || '').trim();
+    if (draft && !isGatewaySubnet(draft)) {
+      toast.warning(subnetError);
       return;
     }
     setSaving(true);
@@ -408,24 +430,23 @@ export function PlatformGatewaysTab() {
         departmentId: deptId,
         canteenId: deptId,
         name: name.trim(),
-        allowedNetworks: cidrs,
+        allowedNetworks: draft && !cidrs.includes(draft) ? [...cidrs, draft] : cidrs,
       };
-      if (modal.mode === 'bind') {
-        await apiJSON(`/api/v1/gateways/${encodeURIComponent(modal.gw.gatewayId)}/bind`, {
+      if (target.mode === 'bind') {
+        await apiJSON(`/api/v1/gateways/${encodeURIComponent(target.gw.gatewayId)}/bind`, {
           method: 'POST',
           json: body,
         });
         toast.success('网关绑定成功');
       } else {
-        await apiJSON(`/api/v1/gateways/${encodeURIComponent(modal.gw.gatewayId)}/settings`, {
+        await apiJSON(`/api/v1/gateways/${encodeURIComponent(target.gw.gatewayId)}/settings`, {
           method: 'PUT',
           json: body,
         });
         toast.success('网关设置已保存');
       }
       setModal(null);
-      await load();
-      await refreshAll();
+      await Promise.all([refreshPending(), refreshAll()]);
     } catch (err) {
       toast.error(getErrorMessage(err, '保存网关失败'));
     } finally {
@@ -444,8 +465,7 @@ export function PlatformGatewaysTab() {
     try {
       await apiJSON(`/api/v1/gateways/${encodeURIComponent(gw.gatewayId)}/unbind`, { method: 'POST', json: {} });
       toast.success('已解除绑定');
-      await load();
-      await refreshAll();
+      await Promise.all([refreshPending(), refreshAll()]);
     } catch (err) {
       toast.error(getErrorMessage(err, '解绑失败'));
     }
@@ -481,9 +501,10 @@ export function PlatformGatewaysTab() {
         </Button>
       </div>
 
+      {loadError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{loadError}</p>}
       {rows.length === 0 ? (
         <Card>
-          <EmptyState icon={<Server className="h-5 w-5" />} title={loading ? '正在加载网关…' : '暂无网关节点'} />
+          <EmptyState icon={<Server className="h-5 w-5" />} title={loading ? '正在加载网关…' : loadError ? '网关数据暂不可用' : '暂无网关节点'} />
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3">
@@ -498,8 +519,8 @@ export function PlatformGatewaysTab() {
                       <span className="text-sm font-semibold text-[var(--text-primary)] break-words">
                         {gw.name || gw.gatewayId}
                       </span>
-                      <Badge tone={online ? 'success' : 'danger'} dot>
-                        {online ? '在线' : '离线'}
+                      <Badge tone={gw.meshPending ? 'warning' : online ? 'success' : 'danger'} dot>
+                        {gw.meshPending ? '组网准备中' : online ? '在线' : '离线'}
                       </Badge>
                       <Badge tone={bound ? 'info' : 'warning'}>{bound ? '已绑定' : '待绑定'}</Badge>
                     </div>
@@ -560,7 +581,7 @@ export function PlatformGatewaysTab() {
           </>
         }
       >
-        <form id="gwBindForm" onSubmit={handleSave} className="space-y-4">
+        <form key={modal?.gw.gatewayId} id="gwBindForm" onSubmit={handleSave} className="space-y-4">
           <Field label="所属组织" required>
             <Select
               value={orgId}
@@ -592,8 +613,11 @@ export function PlatformGatewaysTab() {
           <Field label="网关名称" required>
             <Input value={name} onChange={(e) => setName(e.target.value)} required />
           </Field>
-          <Field label="允许访问网段 (CIDR)">
+          <Field label="子网广播范围 (CIDR)">
             <CidrChipsInput values={cidrs} onChange={setCidrs} />
+            <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+              通过 4via6 广播私有 IPv4 网段，同时限制内网扫描和转发。清空后仅访问网关本机。
+            </p>
           </Field>
         </form>
       </Dialog>

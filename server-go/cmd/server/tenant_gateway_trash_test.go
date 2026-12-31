@@ -90,6 +90,21 @@ func TestTenantGatewayTrashPostgres(t *testing.T) {
 	if boundRec.Code == http.StatusNoContent {
 		t.Fatal("bound gateway was deleted")
 	}
+	// Even an unavailable Headscale must not be contacted before authorization.
+	t.Setenv("HEADSCALE_URL", "")
+	_, err = db.ExecContext(ctx, `INSERT INTO gateway_headscale_nodes(gateway_db_id,origin,preauth_key_id,preauth_expires_at) SELECT id,'https://invalid.example','guard',now() FROM gateways WHERE gateway_id=$1`, unbound)
+	must(err)
+	_, err = db.ExecContext(ctx, "DELETE FROM organization_membership_roles WHERE membership_id=$1", membership)
+	must(err)
+	denied := httptest.NewRecorder()
+	app.tenantGatewayTrash(denied, req(http.MethodDelete, unbound), unbound)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 before route withdrawal, got %d %s", denied.Code, denied.Body.String())
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO organization_membership_roles(membership_id,role_id) VALUES($1,$2)", membership, role)
+	must(err)
+	_, err = db.ExecContext(ctx, `DELETE FROM gateway_headscale_nodes WHERE gateway_db_id=(SELECT id FROM gateways WHERE gateway_id=$1)`, unbound)
+	must(err)
 	trashRec := httptest.NewRecorder()
 	app.tenantGatewayTrash(trashRec, req(http.MethodDelete, unbound), unbound)
 	if trashRec.Code != http.StatusNoContent {

@@ -31,6 +31,7 @@ interface OrgContextValue {
   devicesError: string;
   setActiveOrgId: (id: string) => void;
   refreshAll: () => Promise<void>;
+  refreshGateways: () => Promise<void>;
   refreshGatewaysAndDevices: () => Promise<void>;
   refreshMeshClients: () => Promise<void>;
   refreshOrgMeta: () => Promise<void>;
@@ -147,8 +148,10 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   });
 
   // 4. Gateways (org-scoped cache key so org switch cancels stale in-flight requests)
-  const gatewaysQuery = useQuery({
+  const gatewaysQuery = useQuery<Gateway[]>({
     queryKey: ['org', userKey, activeOrgId, 'gateways'],
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) => query.state.data?.some((gw) => gw.meshPending) ? 5_000 : false,
     enabled: enabled && Boolean(activeOrgId || !orgDirQuery.isLoading),
     queryFn: async ({ signal }) => {
       const data = await apiJSON<Gateway[]>('/api/v1/gateways', { signal });
@@ -227,12 +230,17 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     await qc.invalidateQueries({ queryKey: ['me', userKey, 'mesh-clients'] });
   }, [qc, userKey]);
 
+  const refreshGateways = React.useCallback(
+    () => qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'gateways'] }),
+    [qc, userKey, activeOrgId],
+  );
+
   const refreshGatewaysAndDevices = React.useCallback(async () => {
     await Promise.all([
-      qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'gateways'] }),
+      refreshGateways(),
       qc.invalidateQueries({ queryKey: ['org', userKey, activeOrgId, 'devices'] }),
     ]);
-  }, [qc, userKey, activeOrgId]);
+  }, [qc, userKey, activeOrgId, refreshGateways]);
 
   const refreshOrgMeta = React.useCallback(async () => {
     await Promise.all([
@@ -292,6 +300,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devicesError,
       setActiveOrgId,
       refreshAll,
+      refreshGateways,
       refreshGatewaysAndDevices,
       refreshMeshClients,
       refreshOrgMeta,
@@ -314,6 +323,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       devicesError,
       setActiveOrgId,
       refreshAll,
+      refreshGateways,
       refreshGatewaysAndDevices,
       refreshMeshClients,
       refreshOrgMeta,

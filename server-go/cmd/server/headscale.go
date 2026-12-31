@@ -43,6 +43,7 @@ func headscaleRequestTimedOut(err error) bool {
 }
 
 type headscaleNode struct {
+	OrphanToken    string   `json:"orphanToken,omitempty"`
 	GatewayName    string   `json:"gatewayName,omitempty"`
 	PreferredRelay string   `json:"preferredRelay,omitempty"`
 	Connection     string   `json:"connection,omitempty"`
@@ -100,6 +101,7 @@ func readHeadscaleNodes(ctx context.Context, endpoint, key string) (headscaleNod
 	nodes := make([]headscaleNode, len(details))
 	for i := range details {
 		nodes[i] = details[i].headscaleNode
+		nodes[i].OrphanToken = ""
 	}
 	return headscaleNodeList{Nodes: nodes}, nil
 }
@@ -189,6 +191,10 @@ func (a *app) adminHeadscale(w http.ResponseWriter, r *http.Request, includeNode
 	if !a.requireAdmin(w, r) {
 		return
 	}
+	if includeNodes && r.Method == http.MethodDelete {
+		a.deleteOrphanNode(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -209,7 +215,7 @@ func (a *app) adminHeadscale(w http.ResponseWriter, r *http.Request, includeNode
 		http.Error(w, "invalid Headscale configuration", http.StatusServiceUnavailable)
 		return
 	}
-	nodes, err := readHeadscaleNodes(r.Context(), endpoint, key)
+	details, err := readHeadscaleNodeDetails(r.Context(), endpoint, key)
 	if err != nil {
 		if includeNodes {
 			http.Error(w, "Headscale node query failed", http.StatusBadGateway)
@@ -219,7 +225,14 @@ func (a *app) adminHeadscale(w http.ResponseWriter, r *http.Request, includeNode
 		return
 	}
 	if includeNodes {
-		a.annotateHeadscaleNodes(r.Context(), strings.TrimSuffix(origin, "/"), nodes.Nodes)
+		origin = strings.TrimSuffix(origin, "/")
+		nodes := headscaleNodeList{Nodes: make([]headscaleNode, len(details))}
+		tokens := a.orphanTokens(r.Context(), origin, details)
+		for i, n := range details {
+			nodes.Nodes[i] = n.headscaleNode
+			nodes.Nodes[i].OrphanToken = tokens[n.ID]
+		}
+		a.annotateHeadscaleNodes(r.Context(), origin, nodes.Nodes)
 		jsonOut(w, nodes)
 		return
 	}

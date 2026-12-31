@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,32 @@ func TestGatewaySettingsNetworksValidateAndDeduplicate(t *testing.T) {
 	if _, err := normalizedAllowedNetworks([]string{"192.168.1.1/33"}); err == nil {
 		t.Fatal("accepted invalid CIDR")
 	}
+	if empty, err := normalizedAllowedNetworks([]string{}); err != nil || len(empty) != 0 {
+		t.Fatal("explicitly clearing subnet routes must be supported")
+	}
 	if _, err := normalizedAllowedNetworks(nil); err == nil {
 		t.Fatal("accepted empty allowed networks")
+	}
+}
+
+func TestGatewayMeshReadyNeedsCurrentLease(t *testing.T) {
+	ip := netip.MustParseAddr("100.64.0.2")
+	src := headscaleGatewaySource{"1", "admin"}
+	now := time.Now()
+	c := &agentConn{registeredAt: now}
+	a := &app{conns: map[string]*agentConn{"gw": c},
+		browserRoutes:          browserRoutes{{gateway: "gw", kind: "terminal_config"}: {destination: netip.AddrPortFrom(ip, 80), grant: headscalePolicyGrant{SourceID: src.id, SourceKey: src.key}}},
+		headscaleGatewayLeases: map[string]headscaleGatewayLease{}}
+	if a.gatewayMeshReady("gw") {
+		t.Fatal("heartbeat mistaken for route readiness")
+	}
+	lease := headscaleGatewayLease{sentAt: now, until: now.Add(time.Minute), address: ip, ports: map[int]bool{80: true}, sources: map[int]map[headscaleGatewaySource]bool{80: {src: true}}}
+	a.headscaleGatewayLeases["gw"] = lease
+	if !a.gatewayMeshReady("gw") {
+		t.Fatal("current route missing")
+	}
+	c.registeredAt = now.Add(time.Second)
+	if a.gatewayMeshReady("gw") {
+		t.Fatal("previous connection lease marked a replacement ready")
 	}
 }

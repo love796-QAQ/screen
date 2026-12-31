@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -391,5 +392,25 @@ func TestICMPLoopbackProbeOnLinuxRoot(t *testing.T) {
 	}
 	if !probeICMP("127.0.0.1", time.Second) {
 		t.Fatal("ICMP echo to loopback did not receive an echo reply")
+	}
+}
+
+func TestEnrollmentClockTracksOnlySentRequests(t *testing.T) {
+	var clock enrollmentClock
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	send := clock.sender(ctx, func(any) error { return nil })
+	if clock.sinceRequest() < 30*time.Second {
+		t.Fatal("watcher created a fictitious request")
+	}
+	if err := clock.sender(ctx, func(any) error { return errors.New("not connected") })(nil); err == nil || clock.sinceRequest() < 30*time.Second {
+		t.Fatal("failed write accepted")
+	}
+	if send(nil) != nil || clock.sinceRequest() >= 30*time.Second {
+		t.Fatal("request window did not start at send")
+	}
+	cancel()
+	if send(nil) == nil {
+		t.Fatal("stale watcher sent after rebind")
 	}
 }

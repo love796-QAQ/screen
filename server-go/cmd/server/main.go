@@ -20,6 +20,7 @@ import (
 )
 
 type Gateway struct {
+	OrganizationID   string     `json:"organizationId,omitempty"`
 	CanScan          bool       `json:"canScan"`
 	GatewayID        string     `json:"gatewayId"`
 	PublicKey        string     `json:"publicKey"`
@@ -34,6 +35,7 @@ type Gateway struct {
 	LastHeartbeat    *time.Time `json:"lastHeartbeat,omitempty"`
 	LastSeen         *time.Time `json:"lastSeen,omitempty"`
 	Connected        bool       `json:"connected"`
+	MeshPending      bool       `json:"meshPending,omitempty"`
 	UptimeSeconds    int64      `json:"uptimeSeconds,omitempty"`
 	CPUPercent       float64    `json:"cpuPercent,omitempty"`
 	MemoryTotalBytes int64      `json:"memoryTotalBytes,omitempty"`

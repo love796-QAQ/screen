@@ -293,7 +293,7 @@ export function WorkspacePage({
                         <span
                           className={cn(
                             'h-2 w-2 shrink-0 rounded-full',
-                            online ? 'bg-emerald-500' : 'bg-rose-500',
+                            gw.meshPending ? 'bg-amber-500' : online ? 'bg-emerald-500' : 'bg-rose-500',
                           )}
                         />
                         <span className="truncate text-sm font-medium text-[var(--text-primary)]">

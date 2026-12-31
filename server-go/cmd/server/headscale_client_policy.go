@@ -222,12 +222,15 @@ func (a *app) gatewayGrantRows(ctx context.Context, origin, autoNode string, exp
  UNION
  SELECT b.id,g.id,v.port FROM (SELECT id FROM browser UNION ALL SELECT id FROM fleet WHERE $3) b CROSS JOIN gateways g CROSS JOIN (VALUES (80),(22)) v(port)
  JOIN gateway_headscale_nodes n ON n.gateway_db_id=g.id AND n.origin=$1 AND n.node_id IS NOT NULL
- WHERE g.deleted_at IS NULL AND g.canteen_id IS NOT NULL
  ) SELECT c.id::text,g.gateway_id,p.port,c.user_id::text,
 		COALESCE(c.node_id,''),COALESCE(c.machine_key,''),COALESCE(n.node_id,''),COALESCE(n.machine_key,''),CASE WHEN $3 AND p.port=80 AND EXISTS (SELECT 1 FROM fleet f WHERE f.id=c.id AND gateway_scope='mesh') THEN 'mesh' ELSE '' END
 		FROM ports p JOIN headscale_client_enrollments c ON c.id=p.client_id
 		JOIN gateways g ON g.id=p.gateway_db_id LEFT JOIN gateway_headscale_nodes n ON n.gateway_db_id=g.id AND n.origin=c.origin
-		WHERE c.origin=$1 AND c.revoked_at IS NULL ORDER BY c.id,g.gateway_id,p.port`, origin, autoNode, expand)
+		WHERE c.origin=$1 AND c.revoked_at IS NULL AND g.deleted_at IS NULL AND g.canteen_id IS NOT NULL AND EXISTS(
+   SELECT 1 FROM canteens c JOIN schools s ON s.id=c.school_id
+   WHERE c.id=g.canteen_id AND c.deleted_at IS NULL AND c.state='active'
+     AND s.deleted_at IS NULL AND s.suspended_at IS NULL)
+ ORDER BY c.id,g.gateway_id,p.port`, origin, autoNode, expand)
 	if err != nil {
 		return nil, err
 	}
@@ -524,28 +527,33 @@ func (a *app) authorizedHeadscalePolicyGrants(ctx context.Context, origin string
 		}
 		grants = append(grants, lanGrants...)
 	}
+	// Grants for several ports or clients may use the same permission.
+	// Reuse only within this sync. Listener readiness remains per grant.
+	type permissionKey struct{ user, gateway, device, action string }
+	checked := make(map[permissionKey]bool)
 	allowed := grants[:0]
 	for _, grant := range grants {
 		if !grant.validPort() {
 			continue
 		}
-		var ok bool
-		switch {
-		case grant.DeviceID != "":
-			ok, err = a.tenantDeviceAllowed(ctx, grant.UserID, grant.DeviceID, grant.Permission)
-		case grant.Site != 0:
-			ok, err = a.tenantGatewayAllowed(ctx, grant.UserID, grant.GatewayID, grant.Permission)
-		default:
-			if headscaleUserspaceEnabled() {
-				grant.ListenerIP = a.headscaleLocalReadyAddress(grant)
-				if !grant.ListenerIP.IsValid() {
-					continue
-				}
+		if grant.DeviceID == "" && grant.Site == 0 && headscaleUserspaceEnabled() {
+			grant.ListenerIP = a.headscaleLocalReadyAddress(grant)
+			if !grant.ListenerIP.IsValid() {
+				continue
 			}
-			ok, err = a.tenantGatewayAllowed(ctx, grant.UserID, grant.GatewayID, grant.Permission)
 		}
-		if err != nil {
-			return nil, err
+		k := permissionKey{grant.UserID, grant.GatewayID, grant.DeviceID, grant.Permission}
+		ok, found := checked[k]
+		if !found {
+			if grant.DeviceID != "" {
+				ok, err = a.tenantDeviceAllowed(ctx, k.user, k.device, k.action)
+			} else {
+				ok, err = a.tenantGatewayAllowed(ctx, k.user, k.gateway, k.action)
+			}
+			if err != nil {
+				return nil, err
+			}
+			checked[k] = ok
 		}
 		if ok {
 			allowed = append(allowed, grant)
@@ -580,6 +588,10 @@ func (a *app) publishHeadscaleClientPolicy(ctx context.Context, origin, key stri
 		return errors.New("live Headscale policy differs from the configured deny policy and managed policy versions")
 	}
 	if !bytes.Equal(policy, desired) {
+		cfg := headscaleClientConfig{origin: origin, apiKey: key}
+		if err := cfg.request(ctx, "policy/check", map[string]string{"policy": string(desired)}, &struct{}{}); err != nil {
+			return fmt.Errorf("Headscale policy check failed: %w", err)
+		}
 		// Persist the candidate before publishing it so an interrupted response can
 		// be reconciled on the next attempt without adopting an unrelated policy.
 		_, err = a.db.ExecContext(ctx, `INSERT INTO headscale_client_policy_state(origin,pending_sha256,checked_at,last_error)
@@ -664,7 +676,7 @@ func (a *app) runHeadscaleClientPolicySync(ctx context.Context) {
 		var recovering string
 		var expiryPending bool
 		if a.db.QueryRowContext(ctx, `SELECT
-			(SELECT COALESCE(string_agg(g.gateway_id,','),'') FROM gateway_headscale_nodes n JOIN gateways g ON g.id=n.gateway_db_id WHERE n.origin=$1 AND n.node_id IS NOT NULL AND g.deleted_at IS NULL AND g.canteen_id IS NOT NULL AND g.last_heartbeat>now()-interval '90 seconds'),
+			(SELECT COALESCE(string_agg(g.gateway_id,','),'') FROM gateway_headscale_nodes n JOIN gateways g ON g.id=n.gateway_db_id JOIN canteens c ON c.id=g.canteen_id JOIN schools s ON s.id=c.school_id WHERE n.origin=$1 AND n.node_id IS NOT NULL AND g.deleted_at IS NULL AND c.deleted_at IS NULL AND c.state='active' AND s.deleted_at IS NULL AND s.suspended_at IS NULL AND g.last_heartbeat>now()-interval '90 seconds'),
 			EXISTS(SELECT 1 FROM headscale_subnet_grants WHERE expires_at<=now()+interval '20 seconds'
 			UNION ALL SELECT 1 FROM headscale_device_grants WHERE expires_at<=now()+interval '20 seconds'
 			UNION ALL SELECT 1 FROM device_shares WHERE revoked_at IS NULL AND expires_at<=now()+interval '20 seconds')`,

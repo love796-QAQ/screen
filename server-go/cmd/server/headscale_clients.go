@@ -140,7 +140,14 @@ func (a *app) listHeadscaleClients(w http.ResponseWriter, r *http.Request, cfg h
 		routeError = e != nil
 		if e == nil {
 			resolve := verifiedHeadscaleNodeAddresses(nodes)
+			identities := make(map[string]string, len(nodes))
+			for _, n := range nodes {
+				identities[n.ID] = n.MachineKey
+			}
 			for i, c := range clients {
+				if !c.System && c.State == "revoked" && c.NodeID != "" && c.machineKey != "" && identities[c.NodeID] == c.machineKey {
+					clients[i].State = "cleanup_required"
+				}
 				if !c.System && c.State == "registered" {
 					verifiedClients[c.ID] = c.ownerActive && resolve(c.NodeID, c.machineKey).IsValid()
 					clients[i].Subnets = clientSubnets(nodes, c.NodeID, c.machineKey, c.ownerActive, resolve)
@@ -291,23 +298,55 @@ func (a *app) handleHeadscaleApplication(w http.ResponseWriter, r *http.Request,
 				VALUES($1,$2::uuid,$3,'pending',$4,$5) RETURNING id::text`, cfg.origin, actor, name, encrypted, hash).Scan(&id)
 		}
 	} else {
-		var state, node string
+		var state, node, machine string
 		var secret []byte
 		err = tx.QueryRowContext(ctx, `SELECT user_id::text,COALESCE(application_state,CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
-			WHEN node_id IS NOT NULL THEN 'registered' ELSE 'pending' END),COALESCE(node_id,''),auth_cipher
+			WHEN node_id IS NOT NULL THEN 'registered' ELSE 'pending' END),COALESCE(node_id,''),COALESCE(machine_key,''),auth_cipher
 			FROM headscale_client_enrollments WHERE id=$1::uuid AND origin=$2 AND ($3 OR user_id::text=$4) FOR UPDATE`,
-			id, cfg.origin, admin, actor).Scan(&owner, &state, &node, &secret)
+			id, cfg.origin, admin, actor).Scan(&owner, &state, &node, &machine, &secret)
 		if err == nil {
 			browser := strings.TrimSpace(os.Getenv("HEADSCALE_BROWSER_NODE_ID"))
 			if browser != "" && node == browser {
 				http.Error(w, "系统管理节点受保护", http.StatusForbidden)
 				return
 			}
-			if (action == "revoke" && state != "registered" && state != "revoked") || (action != "revoke" && state != "pending") {
+			if (action == "revoke" && (node == "" || (state != "registered" && state != "revoked"))) || (action != "revoke" && state != "pending") {
 				http.Error(w, "当前登记状态不允许此操作", http.StatusConflict)
 				return
 			}
 			switch action {
+			case "revoke":
+				var bound bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gateway_headscale_nodes
+					WHERE origin=$1 AND (node_id=$2 OR machine_key=$3 OR issuer_machine_key=$3))`, cfg.origin, node, machine).Scan(&bound)
+				if err != nil || bound {
+					http.Error(w, "无法排除网关绑定，未删除节点", http.StatusConflict)
+					return
+				}
+				if err = cfg.deleteBoundHeadscaleNode(ctx, node, machine); err != nil {
+					http.Error(w, "未确认 Headscale 节点已删除，登记状态未变，请核对节点后重试", http.StatusBadGateway)
+					return
+				}
+				for _, query := range []string{
+					"DELETE FROM headscale_client_gateway_grants WHERE client_id=$1",
+					"DELETE FROM headscale_device_grants WHERE client_id=$1",
+				} {
+					if _, err = tx.ExecContext(ctx, query, id); err != nil {
+						break
+					}
+				}
+			case "cancel", "reject":
+				if len(secret) != 0 {
+					if a.sshCipher == nil {
+						err = errHeadscaleClientUnavailable
+						break
+					}
+					var authID string
+					authID, err = a.sshCipher.open(secret)
+					if err == nil {
+						err = cfg.request(ctx, "auth/reject", map[string]string{"authId": authID}, &struct{}{})
+					}
+				}
 			case "approve":
 				var enabled bool
 				if e := tx.QueryRowContext(ctx, "SELECT NOT disabled AND deleted_at IS NULL FROM users WHERE id=$1::uuid FOR SHARE", owner).Scan(&enabled); e != nil || !enabled {
@@ -334,7 +373,10 @@ func (a *app) handleHeadscaleApplication(w http.ResponseWriter, r *http.Request,
 			if err == nil {
 				newState := map[string]string{"approve": "registered", "reject": "rejected", "cancel": "cancelled", "revoke": "revoked"}[action]
 				_, err = tx.ExecContext(ctx, `UPDATE headscale_client_enrollments SET application_state=$2,
-					auth_cipher=NULL,auth_hash=NULL,decided_at=now(),revoked_at=CASE WHEN $2='revoked' THEN now() ELSE revoked_at END
+					node_id=CASE WHEN $2='revoked' THEN NULL ELSE node_id END,
+					machine_key=CASE WHEN $2='revoked' THEN NULL ELSE machine_key END,
+					gateway_scope=CASE WHEN $2='revoked' THEN '' ELSE gateway_scope END,
+					auth_cipher=NULL,auth_hash=NULL,decided_at=now(),revoked_at=CASE WHEN $2='revoked' THEN COALESCE(revoked_at,now()) ELSE revoked_at END
 					WHERE id=$1::uuid`, id, newState)
 			}
 		}
@@ -404,6 +446,13 @@ func (cfg headscaleClientConfig) request(ctx context.Context, path string, input
 		return errHeadscaleClientUnavailable
 	}
 	defer resp.Body.Close()
+	if path == "auth/reject" && resp.StatusCode == http.StatusNotFound {
+		var status struct{ Code int }
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&status) == nil && status.Code == 5 {
+			return nil // gRPC NotFound: the pending authentication has already expired.
+		}
+		return errHeadscaleClientUnavailable
+	}
 	if method == http.MethodPost && (resp.StatusCode == 400 || resp.StatusCode == 404) {
 		return errHeadscaleClientConflict
 	}
@@ -445,6 +494,13 @@ func (a *app) registerHeadscaleClient(ctx context.Context, tx *sql.Tx, cfg heads
 	}
 	node, err := cfg.approve(ctx, strconv.FormatUint(user, 10), authID)
 	if err != nil {
+		return err
+	}
+	// Before native deletion was implemented, revoked registrations kept the
+	// unique identity even after the node was independently removed.
+	if _, err = tx.ExecContext(ctx, `UPDATE headscale_client_enrollments SET node_id=NULL,machine_key=NULL
+ WHERE origin=$1 AND revoked_at IS NOT NULL AND machine_key=$2 AND node_id<>$3
+ AND node_id<>$4`, cfg.origin, node.MachineKey, node.ID, strings.TrimSpace(os.Getenv("HEADSCALE_BROWSER_NODE_ID"))); err != nil {
 		return err
 	}
 	update, err := tx.ExecContext(ctx, `UPDATE headscale_client_enrollments SET node_id=$2,machine_key=$3

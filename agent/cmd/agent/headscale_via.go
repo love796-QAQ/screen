@@ -73,15 +73,8 @@ func (e *embeddedHeadscale) stopVia() {
 
 func (e *embeddedHeadscale) setVia(parent, ctx context.Context, routes []netip.Prefix, udp []netip.AddrPort, mesh []netip.Addr, failed func()) bool {
 	v := &e.via
-	for _, p := range routes {
-		if !p.IsValid() || !tsaddr.IsViaPrefix(p) || p.Bits() < 104 || !tsaddr.UnmapVia(p.Addr()).IsPrivate() {
-			return false
-		}
-	}
-	for _, dst := range udp {
-		if !dst.IsValid() || dst.Port() == 0 || !slices.ContainsFunc(routes, func(p netip.Prefix) bool { return p.Contains(dst.Addr()) }) {
-			return false
-		}
+	if !validHeadscaleViaGrant(routes, udp) {
+		return false
 	}
 	v.mu.RLock()
 	changed := v.ctx == nil || v.ctx.Err() != nil || !slices.Equal(v.routes, routes)
@@ -127,6 +120,39 @@ func (e *embeddedHeadscale) setVia(parent, ctx context.Context, routes []netip.P
 		go v.serveUDP(flowCtx, ln, dst, failed)
 	}
 	return true
+}
+
+// Via routes are limited to private IPv4 subnets no wider than /8. Broader
+// ranges can cross into non-private address space.
+func validHeadscaleViaGrant(routes []netip.Prefix, udp []netip.AddrPort) bool {
+	for _, p := range routes {
+		if !privateViaPrefix(p) {
+			return false
+		}
+	}
+	for _, dst := range udp {
+		if !dst.IsValid() || dst.Port() == 0 || !slices.ContainsFunc(routes, func(p netip.Prefix) bool { return p.Contains(dst.Addr()) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func privateViaPrefix(p netip.Prefix) bool {
+	if !p.IsValid() || !tsaddr.IsViaPrefix(p) || p.Bits() < 104 {
+		return false
+	}
+	ipv4 := netip.PrefixFrom(tsaddr.UnmapVia(p.Addr()), p.Bits()-96).Masked()
+	for _, private := range [...]netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+	} {
+		if private.Contains(ipv4.Addr()) && private.Bits() <= ipv4.Bits() {
+			return true
+		}
+	}
+	return false
 }
 
 // tsnet v1.106 exposes a TCP fallback, but only a netstack flow hook for UDP.

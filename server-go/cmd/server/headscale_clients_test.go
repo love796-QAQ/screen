@@ -62,3 +62,46 @@ func TestHeadscaleClientMutationRejectsUntrustedIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteBoundNodeChecksIdentityAndReadback(t *testing.T) {
+	t.Setenv("HEADSCALE_BROWSER_NODE_ID", "1")
+	exists := true
+	calls := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer key" {
+			t.Error("missing API credential")
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/node":
+			if exists {
+				w.Write([]byte(`{"nodes":[{"id":"5","machineKey":"m"}]}`))
+			} else {
+				w.Write([]byte(`{"nodes":[]}`))
+			}
+		case r.Method == "DELETE" && r.URL.Path == "/api/v1/node/5":
+			calls++
+			exists = false
+			w.WriteHeader(504)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	old := headscaleHTTPClient
+	headscaleHTTPClient = server.Client()
+	defer func() { headscaleHTTPClient = old }()
+	cfg := headscaleClientConfig{server.URL, "key"}
+	for _, tt := range [][2]string{{"1", "admin"}, {"5", "wrong"}, {"6", "m"}, {"05", "m"}} {
+		if cfg.deleteBoundHeadscaleNode(context.Background(), tt[0], tt[1]) == nil {
+			t.Fatal("unverified deletion", tt)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := cfg.deleteBoundHeadscaleNode(context.Background(), "5", "m"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("expected one native delete, got %d", calls)
+	}
+}

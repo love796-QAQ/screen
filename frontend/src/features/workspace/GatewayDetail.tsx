@@ -413,8 +413,8 @@ export function GatewayDetail({
               <h2 className="text-lg font-semibold tracking-tight text-[var(--text-primary)] break-words">
                 {gateway.name || gateway.gatewayId}
               </h2>
-              <Badge tone={online ? 'success' : 'danger'} dot>
-                {online ? '在线' : '离线'}
+              <Badge tone={gateway.meshPending ? 'warning' : online ? 'success' : 'danger'} dot>
+                {gateway.meshPending ? '组网准备中' : online ? '在线' : '离线'}
               </Badge>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">

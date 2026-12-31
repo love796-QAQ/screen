@@ -291,7 +291,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				managementError(w, "invalid json", 400)
 				return
 			}
-			var targetOrg, existingOrg string
+			var targetOrg string
 			if err := a.db.QueryRowContext(r.Context(), `SELECT school_id::text FROM canteens WHERE id=$1::uuid AND deleted_at IS NULL AND state='active'`, b.CanteenID).Scan(&targetOrg); err != nil {
 				managementError(w, "target department is unavailable", 400)
 				return
@@ -305,25 +305,11 @@ func (a *app) managementRoutes() *http.ServeMux {
 				managementError(w, "gateway binding access denied", 403)
 				return
 			}
-			err = a.db.QueryRowContext(r.Context(), `SELECT COALESCE(c.school_id::text,'') FROM gateways g LEFT JOIN canteens c ON c.id=g.canteen_id WHERE g.gateway_id=$1`, id).Scan(&existingOrg)
-			if errors.Is(err, sql.ErrNoRows) {
-				http.NotFound(w, r)
-				return
-			}
-			if err != nil {
-				managementQueryError(w, err)
-				return
-			}
-			var platform bool
-			if err := a.db.QueryRowContext(r.Context(), `SELECT platform_admin AND NOT disabled AND deleted_at IS NULL FROM users WHERE id::text=$1`, principal(r).UserID).Scan(&platform); err != nil {
-				managementQueryError(w, err)
-				return
-			}
-			if existingOrg != "" && existingOrg != targetOrg && !platform {
-				managementError(w, "only a platform administrator may move a physical registry between organizations", 403)
-				return
-			}
 			g, e := a.bind(r.Context(), id, b)
+			if errors.Is(e, errGatewayTransferDenied) {
+				managementError(w, e.Error(), http.StatusForbidden)
+				return
+			}
 			if errors.Is(e, sql.ErrNoRows) {
 				http.NotFound(w, r)
 				return
@@ -332,7 +318,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				gatewayMutationError(w, e)
 				return
 			}
-			jsonOut(w, g)
+			jsonOut(w, a.gatewayView(g))
 			return
 		}
 		if strings.HasSuffix(p, "/settings") && r.Method == http.MethodPut {
@@ -374,7 +360,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				gatewayMutationError(w, err)
 				return
 			}
-			jsonOut(w, g)
+			jsonOut(w, a.gatewayView(g))
 			return
 		}
 		if strings.HasSuffix(p, "/unbind") && r.Method == http.MethodPost {
@@ -397,7 +383,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				gatewayMutationError(w, e)
 				return
 			}
-			jsonOut(w, g)
+			jsonOut(w, a.gatewayView(g))
 			return
 		}
 		if r.Method == http.MethodGet {
@@ -422,7 +408,7 @@ func (a *app) managementRoutes() *http.ServeMux {
 				return
 			}
 			g.CanScan = operate && g.Status == "online" && g.CanteenID != nil
-			jsonOut(w, g)
+			jsonOut(w, a.gatewayView(g))
 			return
 		}
 		managementError(w, "method not allowed", 405)

@@ -14,21 +14,16 @@ export function parseIPv4(value?: string | null): number | null {
   return num >>> 0;
 }
 
-export function isValidCIDR(value: string): boolean {
-  const s = value.trim();
-  const slash = s.indexOf('/');
-  if (slash <= 0 || slash === s.length - 1) return false;
-  const ip = s.slice(0, slash);
-  const prefixStr = s.slice(slash + 1);
-  if (!/^(0|[1-9]\d*)$/.test(prefixStr)) return false;
-  const prefix = Number(prefixStr);
-  if (ip.includes(':')) {
-    if (prefix < 0 || prefix > 128) return false;
-    // Basic IPv6 structural check
-    return /^[0-9a-fA-F:]+$/.test(ip) && ip.split('::').length <= 2;
-  }
-  if (prefix < 0 || prefix > 32) return false;
-  return parseIPv4(ip) !== null;
+// Match the private IPv4 ranges accepted by the gateway's 4via6 publisher.
+export function isGatewaySubnet(value: string): boolean {
+  const [address, mask] = value.trim().split('/');
+  if (!/^[0-9.]+\/(0|[1-9]\d?)$/.test(value.trim())) return false;
+  const ip = parseIPv4(address);
+  const bits = Number(mask);
+  if (ip === null || bits > 32) return false;
+  return (bits >= 8 && ipMatchesCIDR(ip, '10.0.0.0/8')) ||
+    (bits >= 12 && ipMatchesCIDR(ip, '172.16.0.0/12')) ||
+    (bits >= 16 && ipMatchesCIDR(ip, '192.168.0.0/16'));
 }
 
 function ipMatchesCIDR(ipUint: number, cidr: string): boolean {
