@@ -1,14 +1,14 @@
 import * as React from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { cn } from '@/lib/cn';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, Minus } from 'lucide-react';
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className, ...props }, ref) => (
     <input
       ref={ref}
       className={cn(
-        'flex h-9.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
+        'flex h-9.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--accent-brand)] focus:ring-3 focus:ring-[var(--accent-brand)]/15 disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
         className,
       )}
       {...props}
@@ -22,7 +22,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
     <textarea
       ref={ref}
       className={cn(
-        'flex min-h-[84px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
+        'flex min-h-[84px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-all hover:border-[var(--border-strong)] focus:outline-none focus:border-[var(--accent-brand)] focus:ring-3 focus:ring-[var(--accent-brand)]/15 disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)]',
         className,
       )}
       {...props}
@@ -31,35 +31,247 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
 );
 Textarea.displayName = 'Textarea';
 
-export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
-  wrapperClassName?: string;
-}
-
-export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
-  ({ className, wrapperClassName, children, ...props }, ref) => (
-    <div className={cn('relative inline-flex w-full items-center', wrapperClassName)}>
-      <select
-        ref={ref}
-        className={cn(
-          'h-9.5 w-full appearance-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-3.5 pr-8 text-sm text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
-          className,
-        )}
-        {...props}
-      >
-        {children}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-[var(--text-muted)]" />
-    </div>
-  ),
-);
-Select.displayName = 'Select';
-
 const EMPTY_OPTION_VALUE = '__EMPTY_VALUE__';
 
-export interface RichSelectOption {
+export interface SelectOption {
   value: string;
   label: string;
   disabled?: boolean;
+}
+
+export type RichSelectOption = SelectOption;
+
+function readNodeText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(readNodeText).join('');
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return readNodeText(node.props.children);
+  }
+  return '';
+}
+
+export function extractSelectOptions(children: React.ReactNode): SelectOption[] {
+  const result: SelectOption[] = [];
+  const seen = new Set<string>();
+
+  const walk = (nodes: React.ReactNode) => {
+    React.Children.forEach(nodes, (child) => {
+      if (child === null || child === undefined || typeof child === 'boolean') return;
+      if (Array.isArray(child)) {
+        walk(child);
+        return;
+      }
+      if (!React.isValidElement<Record<string, unknown>>(child)) return;
+      if (child.type === React.Fragment) {
+        walk(child.props.children as React.ReactNode);
+        return;
+      }
+      if (child.type === 'option') {
+        const label = readNodeText(child.props.children as React.ReactNode);
+        const value = child.props.value !== undefined ? String(child.props.value) : label;
+        if (seen.has(value)) return;
+        seen.add(value);
+        result.push({
+          value,
+          label,
+          disabled: Boolean(child.props.disabled),
+        });
+      }
+    });
+  };
+
+  walk(children);
+  return result;
+}
+
+interface SelectControlProps {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (next: string) => void;
+  options: SelectOption[];
+  placeholder?: string;
+  id?: string;
+  name?: string;
+  ariaLabel?: string;
+  title?: string;
+  required?: boolean;
+  disabled?: boolean;
+  triggerClassName?: string;
+  contentClassName?: string;
+  mapEmptyOption?: boolean;
+}
+
+function SelectControl({
+  value,
+  defaultValue,
+  onValueChange,
+  options,
+  placeholder = '请选择…',
+  id,
+  name,
+  ariaLabel,
+  title,
+  required,
+  disabled = false,
+  triggerClassName,
+  contentClassName,
+  mapEmptyOption = true,
+}: SelectControlProps) {
+  const isControlled = value !== undefined;
+  const encode = (v: string | undefined): string | undefined => {
+    if (v === undefined) return undefined;
+    if (mapEmptyOption && v === '') return EMPTY_OPTION_VALUE;
+    return v;
+  };
+  const currentValue = isControlled ? value : defaultValue;
+  const selectedOpt = options.find((o) => o.value === currentValue);
+  const rootProps = isControlled
+    ? { value: encode(value) }
+    : defaultValue !== undefined
+      ? { defaultValue: encode(defaultValue) }
+      : {};
+
+  return (
+    <SelectPrimitive.Root
+      {...rootProps}
+      name={name}
+      required={required}
+      disabled={disabled}
+      onValueChange={(v) => onValueChange?.(mapEmptyOption && v === EMPTY_OPTION_VALUE ? '' : v)}
+    >
+      <SelectPrimitive.Trigger
+        id={id}
+        aria-label={ariaLabel}
+        title={title ?? selectedOpt?.label}
+        className={cn(
+          'inline-flex h-9.5 w-full min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-sm text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] data-[state=open]:border-[var(--border-strong)] data-[state=open]:ring-2 data-[state=open]:ring-[var(--accent-soft)] data-[placeholder]:text-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
+          triggerClassName,
+        )}
+      >
+        <span className="min-w-0 truncate whitespace-nowrap">
+          <SelectPrimitive.Value placeholder={placeholder}>
+            {selectedOpt ? selectedOpt.label : placeholder}
+          </SelectPrimitive.Value>
+        </span>
+        <SelectPrimitive.Icon asChild>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150" />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal>
+        <SelectPrimitive.Content
+          position="popper"
+          sideOffset={6}
+          collisionPadding={12}
+          className={cn(
+            'z-[60] max-h-[min(320px,60dvh)] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--border-subtle)] glass-popover animate-dialog-in',
+            contentClassName,
+          )}
+        >
+          <SelectPrimitive.Viewport className="p-1.5 overflow-y-auto max-h-[min(308px,58dvh)]">
+            {options.map((opt) => {
+              const itemVal = mapEmptyOption && opt.value === '' ? EMPTY_OPTION_VALUE : opt.value;
+              return (
+                <SelectPrimitive.Item
+                  key={itemVal}
+                  value={itemVal}
+                  disabled={opt.disabled}
+                  className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-xl py-2 pl-2.5 pr-8 text-xs text-[var(--text-primary)] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-45 data-[highlighted]:bg-[var(--bg-hover)] data-[state=checked]:font-semibold"
+                >
+                  <SelectPrimitive.ItemText>
+                    <span className="block break-words whitespace-normal leading-snug">{opt.label}</span>
+                  </SelectPrimitive.ItemText>
+                  <SelectPrimitive.ItemIndicator className="absolute right-2.5 inline-flex items-center">
+                    <Check className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                  </SelectPrimitive.ItemIndicator>
+                </SelectPrimitive.Item>
+              );
+            })}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
+  );
+}
+
+export interface SelectProps {
+  value?: string | number | readonly string[];
+  defaultValue?: string | number | readonly string[];
+  onChange?: (e: React.ChangeEvent<HTMLSelectElement>) => void;
+  onValueChange?: (next: string) => void;
+  disabled?: boolean;
+  required?: boolean;
+  name?: string;
+  id?: string;
+  title?: string;
+  placeholder?: string;
+  'aria-label'?: string;
+  className?: string;
+  wrapperClassName?: string;
+  contentClassName?: string;
+  children?: React.ReactNode;
+}
+
+export function Select({
+  value,
+  defaultValue,
+  onChange,
+  onValueChange,
+  disabled,
+  required,
+  name,
+  id,
+  title,
+  placeholder,
+  'aria-label': ariaLabel,
+  className,
+  wrapperClassName,
+  contentClassName,
+  children,
+}: SelectProps) {
+  const rawOptions = React.useMemo(() => extractSelectOptions(children), [children]);
+  const emptyOption = rawOptions.find((o) => o.value === '');
+  const omitEmptyForRequired = Boolean(emptyOption && required);
+  const options = omitEmptyForRequired ? rawOptions.filter((o) => o.value !== '') : rawOptions;
+
+  const normalize = (v: SelectProps['value']): string | undefined => {
+    if (v === undefined || v === null) return undefined;
+    if (Array.isArray(v)) return v[0] !== undefined ? String(v[0]) : '';
+    return String(v);
+  };
+
+  const strValue = normalize(value);
+  const strDefaultValue = normalize(defaultValue);
+
+  return (
+    <div className={cn('relative inline-flex w-full min-w-0 items-center', wrapperClassName)}>
+      <SelectControl
+        value={strValue}
+        defaultValue={strDefaultValue}
+        options={options}
+        placeholder={placeholder ?? (omitEmptyForRequired ? emptyOption?.label : undefined) ?? '请选择…'}
+        mapEmptyOption={!omitEmptyForRequired}
+        id={id}
+        name={name}
+        title={title}
+        ariaLabel={ariaLabel}
+        required={required}
+        disabled={disabled}
+        triggerClassName={className}
+        contentClassName={contentClassName}
+        onValueChange={(actual) => {
+          onValueChange?.(actual);
+          if (onChange) {
+            const synthetic = {
+              target: { value: actual, name: name ?? '' },
+              currentTarget: { value: actual, name: name ?? '' },
+            } as React.ChangeEvent<HTMLSelectElement>;
+            onChange(synthetic);
+          }
+        }}
+      />
+    </div>
+  );
 }
 
 export function RichSelect({
@@ -81,65 +293,18 @@ export function RichSelect({
   contentClassName?: string;
   disabled?: boolean;
 }) {
-  const internalValue = value === '' ? EMPTY_OPTION_VALUE : value;
-  const selectedOpt = options.find((o) => o.value === value);
-
   return (
-    <SelectPrimitive.Root
-      value={internalValue}
+    <SelectControl
+      value={value}
+      onValueChange={onValueChange}
+      options={options}
+      placeholder={placeholder}
+      ariaLabel={ariaLabel}
       disabled={disabled}
-      onValueChange={(v) => onValueChange(v === EMPTY_OPTION_VALUE ? '' : v)}
-    >
-      <SelectPrimitive.Trigger
-        aria-label={ariaLabel}
-        title={selectedOpt?.label}
-        className={cn(
-          'inline-flex h-9.5 w-full min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition-all focus-ring hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-55 disabled:bg-[var(--bg-surface-subtle)] cursor-pointer',
-          triggerClassName,
-        )}
-      >
-        <span className="min-w-0 truncate whitespace-nowrap">
-          <SelectPrimitive.Value placeholder={placeholder}>
-            {selectedOpt ? selectedOpt.label : placeholder}
-          </SelectPrimitive.Value>
-        </span>
-        <SelectPrimitive.Icon asChild>
-          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-        </SelectPrimitive.Icon>
-      </SelectPrimitive.Trigger>
-      <SelectPrimitive.Portal>
-        <SelectPrimitive.Content
-          position="popper"
-          sideOffset={6}
-          collisionPadding={12}
-          className={cn(
-            'z-50 max-h-[min(320px,60dvh)] min-w-[var(--radix-select-trigger-width)] max-w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--border-subtle)] glass-popover animate-dialog-in',
-            contentClassName,
-          )}
-        >
-          <SelectPrimitive.Viewport className="p-1.5 overflow-y-auto max-h-[min(308px,58dvh)]">
-            {options.map((opt) => {
-              const itemVal = opt.value === '' ? EMPTY_OPTION_VALUE : opt.value;
-              return (
-                <SelectPrimitive.Item
-                  key={itemVal}
-                  value={itemVal}
-                  disabled={opt.disabled}
-                  className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg py-2 pl-2.5 pr-8 text-xs text-[var(--text-primary)] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-45 data-[highlighted]:bg-[var(--bg-hover)] data-[state=checked]:font-semibold data-[state=checked]:text-blue-600 dark:data-[state=checked]:text-blue-400"
-                >
-                  <SelectPrimitive.ItemText>
-                    <span className="block break-words whitespace-normal leading-snug">{opt.label}</span>
-                  </SelectPrimitive.ItemText>
-                  <SelectPrimitive.ItemIndicator className="absolute right-2.5 inline-flex items-center">
-                    <Check className="h-3.5 w-3.5" />
-                  </SelectPrimitive.ItemIndicator>
-                </SelectPrimitive.Item>
-              );
-            })}
-          </SelectPrimitive.Viewport>
-        </SelectPrimitive.Content>
-      </SelectPrimitive.Portal>
-    </SelectPrimitive.Root>
+      mapEmptyOption
+      triggerClassName={cn('text-xs font-medium', triggerClassName)}
+      contentClassName={contentClassName}
+    />
   );
 }
 
@@ -216,6 +381,7 @@ export function Checkbox({
   onChange,
   disabled,
   label,
+  ariaLabel,
   className,
 }: {
   checked: boolean;
@@ -223,6 +389,7 @@ export function Checkbox({
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   label?: React.ReactNode;
+  ariaLabel?: string;
   className?: string;
 }) {
   const ref = React.useRef<HTMLInputElement>(null);
@@ -230,23 +397,43 @@ export function Checkbox({
     if (ref.current) ref.current.indeterminate = indeterminate;
   }, [indeterminate]);
 
+  const active = checked || indeterminate;
+
   return (
     <label
       className={cn(
-        'inline-flex items-center gap-2 text-sm text-[var(--text-primary)] select-none',
+        'group inline-flex items-center gap-2.5 text-sm text-[var(--text-primary)] select-none',
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
         className,
       )}
     >
-      <input
-        ref={ref}
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 rounded border-[var(--border-strong)] accent-blue-600 cursor-pointer disabled:cursor-not-allowed"
-      />
-      {label !== undefined && <span>{label}</span>}
+      <span className="relative inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+        <input
+          ref={ref}
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          aria-label={ariaLabel}
+          onChange={(e) => onChange(e.target.checked)}
+          className="peer sr-only"
+        />
+        <span
+          aria-hidden="true"
+          className={cn(
+            'flex h-[18px] w-[18px] items-center justify-center rounded-[6px] border transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent-brand)] peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[var(--bg-surface)]',
+            active
+              ? 'border-[#111113] bg-[#111113] text-white dark:border-[#f5f5f7] dark:bg-[#f5f5f7] dark:text-[#09090b]'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-transparent group-hover:border-[var(--text-muted)]',
+          )}
+        >
+          {indeterminate ? (
+            <Minus className="h-3 w-3 stroke-[2.75]" />
+          ) : checked ? (
+            <Check className="h-3 w-3 stroke-[2.75]" />
+          ) : null}
+        </span>
+      </span>
+      {label !== undefined && <span className="min-w-0">{label}</span>}
     </label>
   );
 }

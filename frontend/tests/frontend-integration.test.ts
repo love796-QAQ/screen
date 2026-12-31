@@ -18,6 +18,7 @@ import { navigateRemotePage, validateWebLaunchURL } from '../src/lib/remote-wind
 import { AuthProvider } from '../src/context/AuthContext';
 import { LoginPage } from '../src/features/auth/LoginPage';
 import { Badge } from '../src/components/ui/Primitives';
+import { Checkbox, extractSelectOptions, Select } from '../src/components/ui/FormControls';
 import type { MyRoleSummary } from '../src/types/api';
 
 const ORIGIN = 'https://ops.example.edu';
@@ -433,5 +434,64 @@ describe('React SSR smoke rendering', () => {
     );
     assert.match(onlineBadge, /在线/);
     assert.match(offlineBadge, /离线/);
+  });
+
+  it('extracts Select options cleanly including fragments, numbers, and disabled items', () => {
+    const options = extractSelectOptions([
+      React.createElement('option', { key: 'empty', value: '' }, '跟随默认范围'),
+      React.createElement(
+        React.Fragment,
+        { key: 'frag' },
+        React.createElement('option', { value: 30 }, 30, ' 分钟'),
+        React.createElement('option', { value: 'disabled', disabled: true }, '已禁用'),
+        React.createElement('option', { value: 30 }, '重复值应去重'),
+      ),
+      null,
+      false,
+    ]);
+    assert.deepEqual(options, [
+      { value: '', label: '跟随默认范围', disabled: false },
+      { value: '30', label: '30 分钟', disabled: false },
+      { value: 'disabled', label: '已禁用', disabled: true },
+    ]);
+  });
+
+  it('renders custom Radix Select and monochrome Checkbox without native visuals', () => {
+    const optionalSelectHtml = renderToStaticMarkup(
+      React.createElement(
+        Select,
+        { value: '', onChange: () => {} },
+        React.createElement('option', { value: '' }, '跟随默认范围'),
+        React.createElement('option', { value: 'subtree' }, '本部门及下级部门'),
+      ),
+    );
+    assert.match(optionalSelectHtml, /role="combobox"/);
+    assert.match(optionalSelectHtml, /跟随默认范围/);
+    assert.doesNotMatch(optionalSelectHtml, /<select(?![^>]*aria-hidden="true")/);
+
+    const requiredSelectHtml = renderToStaticMarkup(
+      React.createElement(
+        Select,
+        { value: '', required: true, onChange: () => {} },
+        React.createElement('option', { value: '' }, '请选择部门…'),
+        React.createElement('option', { value: 'd1' }, '运维部'),
+      ),
+    );
+    assert.match(requiredSelectHtml, /role="combobox"/);
+    assert.match(requiredSelectHtml, /请选择部门…/);
+    assert.doesNotMatch(requiredSelectHtml, /<select(?![^>]*aria-hidden="true")/);
+
+    const checkedHtml = renderToStaticMarkup(
+      React.createElement(Checkbox, { checked: true, onChange: () => {}, label: '浏览目录' }),
+    );
+    const indeterminateHtml = renderToStaticMarkup(
+      React.createElement(Checkbox, { checked: false, indeterminate: true, onChange: () => {}, label: '文件管理' }),
+    );
+    assert.match(checkedHtml, /sr-only/);
+    assert.match(checkedHtml, /<svg/);
+    assert.doesNotMatch(checkedHtml, /accent-blue-600/);
+    assert.match(indeterminateHtml, /sr-only/);
+    assert.match(indeterminateHtml, /<svg/);
+    assert.doesNotMatch(indeterminateHtml, /accent-blue-600/);
   });
 });

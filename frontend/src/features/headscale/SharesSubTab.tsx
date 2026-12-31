@@ -174,7 +174,7 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
           </div>
           {subTab === 'active' ? (
             <>
-              <Select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} wrapperClassName="w-40" className="h-8 text-xs py-0">
+              <Select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} wrapperClassName="w-40" className="h-8 rounded-lg px-2.5 text-xs">
                 <option value="">全部来源</option>
                 {sources.map(([k, l]) => (
                   <option key={k} value={k}>
@@ -182,14 +182,14 @@ export function SharesSubTab({ initialClientFilter }: { initialClientFilter?: st
                   </option>
                 ))}
               </Select>
-              <Select value={serviceFilter} onChange={(e) => setServiceFilter(e.target.value)} wrapperClassName="w-28" className="h-8 text-xs py-0">
+              <Select value={serviceFilter} onChange={(e) => setServiceFilter(e.target.value)} wrapperClassName="w-28" className="h-8 rounded-lg px-2.5 text-xs">
                 <option value="">全部服务</option>
                 <option value="web">Web</option>
                 <option value="ssh">SSH</option>
               </Select>
             </>
           ) : (
-            <Select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} wrapperClassName="w-36" className="h-8 text-xs py-0">
+            <Select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} wrapperClassName="w-36" className="h-8 rounded-lg px-2.5 text-xs">
               <option value="">全部操作</option>
               {eventActions.map((a) => (
                 <option key={a} value={a}>

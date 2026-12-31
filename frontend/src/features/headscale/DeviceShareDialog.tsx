@@ -331,7 +331,7 @@ export function DeviceShareDialog({
                         setScheme(s);
                         setWebPort(s === 'https' ? '443' : '80');
                       }}
-                      className="h-8 text-xs py-0"
+                      className="h-8 rounded-lg px-2.5 text-xs"
                     >
                       <option value="http">HTTP</option>
                       <option value="https">HTTPS</option>

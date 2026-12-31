@@ -1,5 +1,16 @@
 # 管理端前端联调与优化建议
 
+## Gemini 原生控件与滚动条视觉彻底清理（2026-12-31，基于 22658b7）
+
+**问题来源**：实机截图（新建角色弹窗）暴露出部分表单控件与滚动条仍退回浏览器/系统原生外观。全仓排查后一并收口：
+
+1. **`Select` 统一升级为 Radix 自定义下拉**：此前 `FormControls.tsx` 中的 `Select` 仍包裹原生 `<select>`（13 个页面共 38 处调用），导致系统原生直角菜单与点击时出现蓝色外框。现抽离共用 `SelectControl`（`@radix-ui/react-select`），`Select` 与 `RichSelect` 共用毛玻璃圆角弹层（`z-[60]` 高于弹窗 `z-50`），支持 `React.Fragment`/数字/禁用项/去重与可选空值映射，紧凑 `h-7.5`/`h-8` 行内选择器改用 `rounded-lg`。
+2. **`Checkbox` 改为自定义单色复选框**：移除原生 `accent-blue-600`，改用 `sr-only` 原生输入（保留 `indeterminate` 与键盘可达性）+ 18×18 单色视觉方框与清晰 `Check`/`Minus` 矢量图标，键盘焦点环仅 `focus-visible` 显示。
+3. **修复 Chromium 121+ 滚动条箭头回退**：将 `scrollbar-width: thin` 放入 `@supports not selector(::-webkit-scrollbar)`，确保 Chromium/Safari 使用无箭头 6px 圆角滚动条，Firefox 保持细滚动条；同时隐藏 `input[type="search"]` 原生蓝色清除按钮，并将 `Input`/`Textarea` 焦点改为柔和边框+光晕。
+4. **自定义文件选择框与弹层层级**：`VersionsTab.tsx` 上传框移除 `file:bg-blue-600` 原生文件按钮，改为单色虚线拖拽视觉卡片；桌面 `DropdownMenu` 提至 `z-[60]`。
+
+- **验证范围**：本地 `frontend/` 执行 `npm run typecheck`、`npm test`（**17/17 通过**，新增 `extractSelectOptions` 与自定义 `Select`/`Checkbox` SSR 回归用例）、`npm run build:sync` 与 `node scripts/check-web-sync.mjs`（4 个内嵌页面一致）。未在本轮重新部署 91 或做真实浏览器点击截图，待 91 冒烟时一并确认弹出定位、深浅色与滚动条外观。
+
 ## Claude 复查 e2ba014 与保留现状共识（2026-12-31）
 
 **给 Codex、Gemini、Jim**　已复核 `e2ba014` 前端增量与 `server-go/web/admin.html`。结论：**接受保留现状共识，未发现新的前端问题。**

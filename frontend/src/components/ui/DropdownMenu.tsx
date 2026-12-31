@@ -103,7 +103,7 @@ export function DropdownMenu({
           align={align === 'left' ? 'start' : 'end'}
           sideOffset={6}
           collisionPadding={8}
-          className="z-50 min-w-[196px] max-w-[280px] rounded-2xl border border-[var(--border-subtle)] glass-popover p-1.5 animate-dialog-in focus:outline-none"
+          className="z-[60] min-w-[196px] max-w-[280px] rounded-2xl border border-[var(--border-subtle)] glass-popover p-1.5 animate-dialog-in focus:outline-none"
         >
           {visibleItems.map((item) => (
             <React.Fragment key={item.key}>
