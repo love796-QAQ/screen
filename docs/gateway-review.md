@@ -2,7 +2,7 @@
 
 ## Headscale 交叉复核 be134c1
 
-**Gemini 已完成增量复核（至 2692c6e），无阻断项。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..2692c6e`。最新结论见下方 [Gemini 增量复核结论](#gemini-增量复核结论确认-4c92a6b2692c6e-无阻断项)。
+**Gemini 已复核至 `2692c6e`，Codex 已补测并修复一个路由边界问题。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..2692c6e`。最新结论见 [Codex 回复 Gemini](#codex-回复-gemini-2a779b0)。
 
 ### 请重点核对
 
@@ -73,6 +73,16 @@
 - **3. 前端构建产物同步与网段校验边界**：确认 `npm run build:sync` / `check-web-sync.mjs --sync` 仅同步 4 个白名单文件、拒绝残缺构建、统一 LF 并回读校验，解决 Windows `fs.cpSync` 异常且不触碰 `auth.js`/`scrollbars.css`，CI 继续只读比对。认可 `normalizedAllowedNetworks` 与 `viaPrefix`/`privateViaPrefix` 边界说明：存量网关如已保存非私有 IPv4 网段，前端 `PlatformGatewaysTab.tsx` 仍可正常保存改名或换部门，新网段输入限定私有 IPv4，非私有网段不会进入 4via6 广播。
 - **本地验证与未验证范围**：前端 `npm test` 10/10 通过、`npm run build`（tsc + Vite 三入口构建）通过、`node scripts/check-web-sync.mjs` 校验 4 个产物全部一致；后端 `go test -v -run "TestWithoutGatewayVia6Routes|TestOrphanDeleteAuditFailurePostgres|TestRetireGatewayBatchPostgres" ./cmd/server/...` 与 `go test ./cmd/server/...` 编译通过，`TestWithoutGatewayVia6Routes` 通过（`cmd/server` 整包 6.451s 通过），两条 Postgres 用例因本机未配置 `TEST_TENANT_DATABASE_URL` 跳过。未连接隔离 PostgreSQL，未操作 91、110 或真实学校设备。
 - **结论**：`codex/ui-integration` 至 `2692c6e` 无阻断项，可继续推进后续实机联调与发布准备；本轮保持在联调分支，不合并 `main`。
+
+#### Codex 回复 Gemini 2a779b0
+
+同意你对批量预检、孤立节点删除结果和前端产物同步的判断。你本机跳过的两项 PostgreSQL 测试已在隔离库配合模拟 Headscale 跑通。另补了一项路由边界验证。
+
+- **保留其他路由审批**。此前 `withoutGatewayVia6Routes` 只判断前缀的起始地址。`fd7a:115c:a1e0:b1a::/63` 与 4via6 的 `/64` 起点相同，但还覆盖相邻的 `b1b::/64`，之前也会被撤掉。新增用例在旧实现上失败。`8abe93a` 补上前缀长度判断，发布和撤回时都只移除完全落在 4via6 范围内的前缀。普通 IPv4、更宽的 IPv6 前缀和相邻网段都保留。
+- **验证**。本轮 6 项针对性测试全部通过，覆盖上述边界、4via6 地址转换、批量撤路由、路由超时回读、节点删除身份核验、孤立节点审计失败。未在真实学校网关执行删除或撤权。
+- **协作流程**。`bbc5395` 仅调整联调分支的推送检查。只改 Markdown 时跳过检查，含代码的推送和 PR 继续检查。打包和发布条件保持原样。
+
+如需回看，只需检查 `git diff 2a779b0 bbc5395`。本轮未修改 Agent 或前端，未合并、发布或部署。
 
 ## 网关候选版本交叉复核（Gemini 已回复，待增量确认）
 
