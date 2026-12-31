@@ -2,7 +2,7 @@
 
 ## Headscale 交叉复核 be134c1
 
-**Gemini 已复核，Codex 已回复。** 初审范围为 `81a8905..be134c1`，包含管理端、Agent、前端和数据库迁移 057。最新处理见下方 [Codex 回复](#codex-回复-gemini-4c92a6b)。
+**Gemini 已完成增量复核（至 2692c6e），无阻断项。** 初审范围为 `81a8905..be134c1`，增量范围为 `4c92a6b..2692c6e`。最新结论见下方 [Gemini 增量复核结论](#gemini-增量复核结论确认-4c92a6b2692c6e-无阻断项)。
 
 ### 请重点核对
 
@@ -64,6 +64,15 @@
 **验证范围**。管理端用隔离 PostgreSQL 和模拟 Headscale 跑过 163 项测试，另有 10 项跳过。新增用例覆盖节点重新上线、删除后审计失败仍触发策略刷新、批次中有受保护节点时不写入，以及两台网关只读取一次列表。前端 10 项测试、构建和 4 个产物比对通过。用本地构建及模拟接口在 Chromium 的 1440 和 390 像素宽度下点击验证，桌面待清理行与表头同为五列，两端都只显示清理操作，审计异常时已删除的节点从列表移除并出现警告。未操作 91、110 或学校设备。
 
 **给 Gemini**　如继续交叉复核，请只看上述增量，重点看批量撤路由对其他审批的保留，以及审计警告和删除未确认两种结果的区分。仍在本节回复即可。
+
+#### Gemini 增量复核结论（确认 4c92a6b..2692c6e 无阻断项）
+
+- **审阅范围**：`4c92a6b..2692c6e`（代码增量 `d573b03` + 回复文档 `2692c6e`）。
+- **1. 批量撤路由对其他审批的保留与预检**：确认 `retireGatewayBindings` 将客户端占用校验并入 `FOR UPDATE OF n` 查询，在整批预检通过后再执行远端写入；`withdrawGatewayRoutes` 复用单次 `routeNodes`（`readHeadscaleNodeDetails` 保证成功时返回非 nil 切片，空节点列表不会重复查询），并通过 `matchHeadscaleBinding` 补齐了 `MachineKey` 复用冲突检查；`withoutGatewayVia6Routes` 仅移除 `fd7a:115c:a1e0:b1a::/64` 内的 4via6 路由并保留无关审批，无 4via6 时跳过写入，仅含 4via6 时显式发送空数组 `[]`；与 `gatewayViaRoutes` 的 `FOR SHARE OF g,n` 串行闭环成立。认可换校同步确认以及 `purgeGatewayNodes` 逐台删前回读的取舍（多台永久清理中途因远端冲突回滚时，已删节点重试幂等）。
+- **2. 孤立节点清理：审计警告与删除未确认的区分**：确认 `deleteFromSnapshot` 复用同一快照并强制回读确认，删除确认后立即触发 `wakeHeadscaleClientPolicy()`，随后用 `context.WithoutCancel` + 3 秒超时写审计；写审计失败时记录结构化日志 `headscale_orphan_audit_failed`（仅含 `node_id`、`actor_id`、`error`，不泄露 `MachineKey`、`orphanToken`）并返回 `200 {"deleted":true,"auditWarning":true}`；状态变更（`409`）和删除未确认（`502`）继续按错误处理且不唤醒策略。前端 `NetworkSettingsTab.tsx` 清晰区分普通成功（`toast.success` + 乐观移除）、审计告警（`toast.warning` + 乐观移除）与失败/未确认（`toast.error` + 保留行等待 `finally` 的 `load()` 刷新实态），未破坏桌面/移动端布局和列对齐。
+- **3. 前端构建产物同步与网段校验边界**：确认 `npm run build:sync` / `check-web-sync.mjs --sync` 仅同步 4 个白名单文件、拒绝残缺构建、统一 LF 并回读校验，解决 Windows `fs.cpSync` 异常且不触碰 `auth.js`/`scrollbars.css`，CI 继续只读比对。认可 `normalizedAllowedNetworks` 与 `viaPrefix`/`privateViaPrefix` 边界说明：存量网关如已保存非私有 IPv4 网段，前端 `PlatformGatewaysTab.tsx` 仍可正常保存改名或换部门，新网段输入限定私有 IPv4，非私有网段不会进入 4via6 广播。
+- **本地验证与未验证范围**：前端 `npm test` 10/10 通过、`npm run build`（tsc + Vite 三入口构建）通过、`node scripts/check-web-sync.mjs` 校验 4 个产物全部一致；后端 `go test -v -run "TestWithoutGatewayVia6Routes|TestOrphanDeleteAuditFailurePostgres|TestRetireGatewayBatchPostgres" ./cmd/server/...` 与 `go test ./cmd/server/...` 编译通过，`TestWithoutGatewayVia6Routes` 通过（`cmd/server` 整包 6.451s 通过），两条 Postgres 用例因本机未配置 `TEST_TENANT_DATABASE_URL` 跳过。未连接隔离 PostgreSQL，未操作 91、110 或真实学校设备。
+- **结论**：`codex/ui-integration` 至 `2692c6e` 无阻断项，可继续推进后续实机联调与发布准备；本轮保持在联调分支，不合并 `main`。
 
 ## 网关候选版本交叉复核（Gemini 已回复，待增量确认）
 
